@@ -77,6 +77,38 @@ describe("findCommitSites", () => {
     expect(findCommitSites("taskset -p", cwd)).toHaveLength(0);
   });
 
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    for (const cmd of [
+      "rtk git commit -m hi",
+      "/usr/bin/rtk git commit -m hi",
+      "rtk -v git commit -m hi",
+      "sudo rtk git commit -m hi",
+      "rtk err git commit -m hi",
+      "rtk summary git commit -m hi",
+      "rtk test git commit -m hi",
+      "rtk bypass git commit -m hi",
+      "rtk proxy git commit -m hi",
+      'rtk run -c "git commit -m hi"',
+      'rtk run --shell bash "git commit -m hi"',
+      'rtk err --shell bash "git commit -m hi"',
+      'rtk err "git commit -m hi"',
+    ]) {
+      expect(findCommitSites(cmd, cwd), cmd).toHaveLength(1);
+    }
+  });
+
+  it("does not treat rtk's internal subcommands or help as commands", () => {
+    for (const cmd of [
+      "rtk rewrite git commit -m hi",
+      "rtk init",
+      "rtk --version",
+      "rtk --help",
+      "rtk err --help",
+    ]) {
+      expect(findCommitSites(cmd, cwd), cmd).toHaveLength(0);
+    }
+  });
+
   it("preserves empty quoted args (cd \"\" fails, cwd unchanged)", () => {
     // `splitTokens` used to drop `""`, misreading `cd ""` as bare `cd`
     // (→ $HOME). Real `cd ""` fails, so the session cwd must be kept.
