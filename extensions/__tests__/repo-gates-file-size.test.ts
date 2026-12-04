@@ -7,13 +7,15 @@ import { checkFileSize, DEFAULT_FILE_SIZE_CONFIG, type GitRunner } from "../lib/
 
 // `checkFileSize` measures staged files. It used to ask git for one file's
 // size at a time (`git cat-file -s`), which cost one spawn per staged file.
-// It now reads the whole index tree in one call (`git ls-tree -r -l -z`).
+// It now reads the index tree once per batch of staged paths
+// (`git ls-tree -r -l -z -- <paths>`).
 //
-// These tests are differential: the oracle is the real git, and the two
-// implementations must produce the same verdict for the same repository. The
-// interesting cases are the ones where the two could disagree: a path with a
-// non-ASCII byte, a path with a space, a rename, a submodule, and a file
-// that was already over the limit at HEAD.
+// The oracle is the real git: every case builds a repository and asserts the
+// verdict against a hard-coded expectation, so a case that disagrees with git
+// fails here. The interesting cases are the ones where a tree read and a
+// per-file read could disagree - a path with a non-ASCII byte, a path with a
+// space, a path with glob characters, a rename, a submodule, a listing that
+// was cut short, and a file that was already over the limit at HEAD.
 
 const dirs: string[] = [];
 
@@ -56,6 +58,48 @@ afterEach(() => {
 });
 
 describe("checkFileSize - the tree lookup agrees with per-file git", () => {
+  it("measures a staged path that looks like a glob", async () => {
+    // A pathspec is a pattern by default. Without `:(literal)` a file called
+    // `a[1].txt` is read as a character class, matches nothing, and an
+    // oversized file goes unchecked.
+    const dir = scratch();
+    git(dir, "init", "-q");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "T");
+    writeFileSync(join(dir, "a[1].txt"), "x".repeat(100));
+    git(dir, "add", "a[1].txt");
+
+    const verdict = await checkFileSize(realRunner(dir), CONFIG);
+    expect(verdict.blocked.map((f) => f.path)).toEqual(["a[1].txt"]);
+  });
+
+  it("falls back when the listing was cut short", async () => {
+    // The runner stops reading stdout at a fixed cap and flags it. A cut
+    // listing has no entry for the paths past the cap, and a missing entry
+    // reads as "not a blob in the index" - so an oversized file would be
+    // skipped. A truncated read has to mean "ask git again", not "not here".
+    const dir = scratch();
+    git(dir, "init", "-q");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "T");
+    writeFileSync(join(dir, "big.txt"), "x".repeat(100));
+    git(dir, "add", "big.txt");
+
+    const real = realRunner(dir);
+    let truncatedCalls = 0;
+    const runner: GitRunner = async (args) => {
+      const result = await real(args);
+      if (args[0] !== "ls-tree") return result;
+      truncatedCalls += 1;
+      // The listing is cut before it reaches `big.txt`.
+      return { ...result, stdout: "", stdoutTruncated: true };
+    };
+
+    const verdict = await checkFileSize(runner, CONFIG);
+    expect(truncatedCalls).toBeGreaterThan(0);
+    expect(verdict.blocked.map((f) => f.path)).toEqual(["big.txt"]);
+  });
+
   it("blocks a staged file over the limit", async () => {
     const dir = scratch();
     git(dir, "init", "-q");
@@ -170,5 +214,42 @@ describe("checkFileSize - the tree lookup agrees with per-file git", () => {
 
     const verdict = await checkFileSize(runner, CONFIG);
     expect(verdict.blocked.map((f) => f.path)).toEqual(["big.txt"]);
+  });
+
+  it("falls back to a per-file HEAD read when the HEAD tree cannot be listed", async () => {
+    // The other half of the same fallback: the staged tree read succeeds but
+    // the HEAD tree does not. That is the rename and legacy path, which asks
+    // for one blob at HEAD rather than a whole tree.
+    const dir = scratch();
+    git(dir, "init", "-q");
+    git(dir, "config", "user.email", "t@example.com");
+    git(dir, "config", "user.name", "T");
+    writeFileSync(join(dir, "old.txt"), "x".repeat(100));
+    git(dir, "add", "old.txt");
+    git(dir, "commit", "-qm", "init");
+    git(dir, "mv", "old.txt", "new.txt");
+    // 5 bytes of growth: inside the 512-byte tolerance for a file that was
+    // already over the limit at HEAD, so this is a warn and not a block.
+    writeFileSync(join(dir, "new.txt"), "x".repeat(105));
+    git(dir, "add", "new.txt");
+
+    const headTree = git(dir, "rev-parse", "HEAD^{tree}").trim();
+    const indexTree = git(dir, "write-tree").trim();
+    expect(indexTree).not.toBe(headTree); // else the two reads are indistinguishable
+
+    const real = realRunner(dir);
+    const perFileHeadReads: string[] = [];
+    const runner: GitRunner = async (args) => {
+      if (args[0] === "ls-tree" && args.includes(headTree)) {
+        return { code: 128, stdout: "", stderr: "fatal: nope" };
+      }
+      if (args[0] === "cat-file") perFileHeadReads.push(args.join(" "));
+      return real(args);
+    };
+
+    const verdict = await checkFileSize(runner, CONFIG);
+    expect(verdict.blocked).toEqual([]);
+    expect(verdict.warned.map((f) => f.path)).toEqual(["new.txt"]);
+    expect(perFileHeadReads).toContain("cat-file -s HEAD:old.txt");
   });
 });

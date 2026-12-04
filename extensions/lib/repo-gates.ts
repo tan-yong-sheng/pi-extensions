@@ -35,6 +35,8 @@ export interface GitResult {
   code: number;
   stdout: string;
   stderr: string;
+  /** Set by the bounded runner when stdout was cut at its output cap. */
+  stdoutTruncated?: boolean;
 }
 
 /** Runs `git <args>` in the bound repository. Rejects never; failure is a non-zero code. */
@@ -202,12 +204,23 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
   const warned: FileSizeWarned[] = [];
 
   const staged = await stagedFiles(runGit);
+  // Nothing staged means nothing to measure. Without this, a no-op commit
+  // attempt would still write a tree and read it back.
+  if (staged.length === 0) return { blocked, warned };
 
   // One call for every staged size instead of one call per file. The tree
   // lookup is best-effort: when it cannot answer, the per-file lookup below
-  // still does, one file at a time.
+  // still does, one file at a time. The staged paths go in as a pathspec so
+  // the listing follows the commit, not the size of the repository.
   const indexTreeish = await indexTree(runGit);
-  const stagedSizes = indexTreeish === null ? null : await treeBlobSizes(runGit, indexTreeish);
+  const stagedSizes =
+    indexTreeish === null
+      ? null
+      : await treeBlobSizes(
+          runGit,
+          indexTreeish,
+          staged.map((file) => file.path)
+        );
 
   // The same, for the blobs HEAD recorded. Read at most once, and only when
   // a file turns out to be over the limit, because that is the only case
