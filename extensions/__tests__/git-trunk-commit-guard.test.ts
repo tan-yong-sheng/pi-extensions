@@ -89,21 +89,30 @@ describe("findCommitSites", () => {
       "rtk bypass git commit -m hi",
       "rtk proxy git commit -m hi",
       'rtk run -c "git commit -m hi"',
+      'rtk run --command="git commit -m hi"',
       'rtk run --shell bash "git commit -m hi"',
+      'rtk run --shell=bash "git commit -m hi"',
       'rtk err --shell bash "git commit -m hi"',
-      'rtk err "git commit -m hi"',
+      "rtk err -- git commit -m hi",
+      "rtk err rtk git commit -m hi",
+      "rtk bypass --shell bash git commit -m hi",
     ]) {
       expect(findCommitSites(cmd, cwd), cmd).toHaveLength(1);
     }
   });
 
-  it("does not treat rtk's internal subcommands or help as commands", () => {
+  it("does not treat rtk's internal subcommands, help, or quoted argv as commands", () => {
     for (const cmd of [
       "rtk rewrite git commit -m hi",
       "rtk init",
       "rtk --version",
       "rtk --help",
+      "rtk --help git commit -m hi",
       "rtk err --help",
+      // Direct argv execution: a lone quoted string is a program name
+      // with spaces, not a shell command.
+      'rtk err "git commit -m hi"',
+      'rtk err "git commit -m hi" --raw',
     ]) {
       expect(findCommitSites(cmd, cwd), cmd).toHaveLength(0);
     }

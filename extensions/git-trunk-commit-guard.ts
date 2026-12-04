@@ -199,8 +199,8 @@ const RTK_EXECUTOR_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   summary: new Set(["--shell"]),
   test: new Set(["--shell"]),
   run: new Set(["-c", "--command", "--shell"]),
-  bypass: new Set(),
-  proxy: new Set(),
+  bypass: new Set(["--shell"]),
+  proxy: new Set(["--shell"]),
 };
 
 function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | null {
@@ -246,11 +246,10 @@ function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | nu
   const rest = toks.slice(i);
   if (command !== undefined) return { scan: command };
   if (rest.length === 0) return { tokens: [] };
-  // `--shell <sh>` runs the remainder as one command string; a lone
-  // quoted string is one too. Anything else is argv and parses as-is.
-  if (shellString || (rest.length === 1 && /\s/.test(rest[0]))) {
-    return { scan: rest.join(" ") };
-  }
+  // `--shell <sh>` runs the remainder as one command string. Without it
+  // rtk executes argv directly, so a lone quoted string is a program
+  // name with spaces, not shell syntax, and must not be rescanned.
+  if (shellString) return { scan: rest.join(" ") };
   return { tokens: rest };
 }
 

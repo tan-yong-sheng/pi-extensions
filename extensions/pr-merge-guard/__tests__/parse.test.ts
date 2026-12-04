@@ -130,18 +130,22 @@ describe("findMergeSites", () => {
       "rtk test gh pr merge 5",
       "rtk bypass gh pr merge 5",
       'rtk run -c "gh pr merge 5"',
+      'rtk run --command="gh pr merge 5"',
       'rtk err --shell bash "gh pr merge 5"',
+      "rtk err -- gh pr merge 5",
     ]) {
       expect(findMergeSites(cmd, cwd), cmd).toHaveLength(1);
     }
   });
 
-  it("does not treat rtk's internal subcommands as merges", () => {
+  it("does not treat rtk's internal subcommands or quoted argv as merges", () => {
     for (const cmd of [
       "rtk rewrite gh pr merge 5",
       "rtk gh pr view 5",
       "rtk --version",
       "rtk --help",
+      "rtk --help gh pr merge 5",
+      'rtk err "gh pr merge 5"',
     ]) {
       expect(findMergeSites(cmd, cwd), cmd).toHaveLength(0);
     }
