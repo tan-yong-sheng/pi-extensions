@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGh } from "./gh-runner.ts";
@@ -13,29 +13,41 @@ function withGhEnv<T>(value: string, fn: () => Promise<T>): Promise<T> {
 	});
 }
 
+function tempDir(): string {
+	return mkdtempSync(join(tmpdir(), "gh-runner-"));
+}
+
 describe("runGh", () => {
 	it("honors PI_PR_GUARD_GH and merges per-call env", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "gh-runner-"));
-		const bin = join(dir, "fake-gh");
-		writeFileSync(bin, '#!/bin/sh\nprintf "%s|%s" "${GH_HOST:-}" "$1"\n', { mode: 0o755 });
-		chmodSync(bin, 0o755);
+		const dir = tempDir();
+		try {
+			const bin = join(dir, "fake-gh");
+			writeFileSync(bin, '#!/bin/sh\nprintf "%s|%s" "${GH_HOST:-}" "$1"\n', { mode: 0o755 });
+			chmodSync(bin, 0o755);
 
-		await withGhEnv(bin, async () => {
-			const res = await runGh(["api", "repos/x"], dir, {
-				env: { GH_HOST: "ghe.example" },
-				timeoutMs: 1000,
+			await withGhEnv(bin, async () => {
+				const res = await runGh(["api", "repos/x"], dir, {
+					env: { GH_HOST: "ghe.example" },
+					timeoutMs: 1000,
+				});
+				expect(res.ok).toBe(true);
+				expect(res.stdout).toBe("ghe.example|api");
 			});
-			expect(res.ok).toBe(true);
-			expect(res.stdout).toBe("ghe.example|api");
-		});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("surfaces the spawn error when gh cannot be executed", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "gh-runner-"));
-		await withGhEnv(join(dir, "missing-gh"), async () => {
-			const res = await runGh(["version"], dir, { timeoutMs: 1000 });
-			expect(res.ok).toBe(false);
-			expect(res.stderr).toMatch(/ENOENT|missing-gh/);
-		});
+		const dir = tempDir();
+		try {
+			await withGhEnv(join(dir, "missing-gh"), async () => {
+				const res = await runGh(["version"], dir, { timeoutMs: 1000 });
+				expect(res.ok).toBe(false);
+				expect(res.stderr).toMatch(/ENOENT|missing-gh/);
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
