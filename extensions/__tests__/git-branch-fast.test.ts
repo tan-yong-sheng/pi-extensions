@@ -197,6 +197,32 @@ describe("readBranchFromHead - matches git exactly, or declines", () => {
     }
   });
 
+  it("declines a loose ref that is itself a symbolic ref", () => {
+    // git resolves a symbolic loose ref transitively: with HEAD naming `a` and
+    // `refs/heads/a` containing `ref: refs/heads/b`, git reports `b`. Answering
+    // `a` would put the guard on a branch that is not checked out.
+    const dir = repoWithCommit("main");
+    git(dir, "branch", "a");
+    git(dir, "branch", "b");
+    git(dir, "symbolic-ref", "refs/heads/a", "refs/heads/b");
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/a\n");
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBe("b");
+  });
+
+  it("declines a .git directory that is not a repository", () => {
+    // HEAD and a loose ref alone do not make a repository: git exits non-zero
+    // without the object store, so a branch answered from this directory would
+    // name something git says does not exist. The ref is written out so the
+    // loose-ref check cannot be what declines here.
+    const dir = scratch();
+    mkdirSync(join(dir, ".git", "refs", "heads"), { recursive: true });
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(dir, ".git", "refs", "heads", "main"), `${"0".repeat(40)}\n`);
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBeNull();
+  });
+
   it("agrees with git across a batch of branch names", () => {
     const dir = repoWithCommit("main");
     const names = ["feature/x", "release-1.2", "bugfix_42", "a", "wip/scratch/branch"];

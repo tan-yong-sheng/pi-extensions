@@ -427,7 +427,15 @@ describe("the registered handler — the branch lookup honours an injected runne
     // move away from `main` is blocked, a move away from a feature branch is
     // not, so the two answers give opposite verdicts.
     const repo = mkdtempSync(join(tmpdir(), "injected-runner-"));
-    execFileSync("git", ["init", "-q"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
+    // `git init` is the call that picks the ref storage format, so an
+    // operator with `init.defaultRefFormat=reftable` would get a repo with no
+    // loose refs and this fixture would stop reaching the fast path. Pin the
+    // config for init itself.
+    execFileSync("git", ["init", "-q"], {
+      cwd: repo,
+      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+      stdio: "pipe",
+    });
     execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
       cwd: repo,
       env: fixtureEnv(),

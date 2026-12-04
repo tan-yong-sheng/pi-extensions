@@ -96,6 +96,11 @@ export function readBranchFromHead(cwd: string): string | null {
     const stat = statSync(join(cwd, ".git"));
     if (!stat.isDirectory()) return null;
     gitDir = join(cwd, ".git");
+    // A `.git` directory without the object store and the refs tree is not a
+    // repository git accepts: git exits non-zero there, so answering a branch
+    // from it would put the guard on a branch git says does not exist.
+    if (!statSync(join(gitDir, "objects")).isDirectory()) return null;
+    if (!statSync(join(gitDir, "refs")).isDirectory()) return null;
   } catch {
     // No `.git` here: not a repository, or not readable.
     return null;
@@ -130,12 +135,18 @@ export function readBranchFromHead(cwd: string): string | null {
   // `packed-refs`, and the precedence between a loose ref and a packed one
   // is git's business. An absent loose ref therefore proves nothing, so the
   // answer is deferred to git.
+  let content: string;
   try {
-    const refStat = statSync(join(gitDir, "refs", "heads", ...branch.split("/")));
-    if (!refStat.isFile()) return null;
+    // A directory here throws, which is the same decline as an absent file.
+    content = readFileSync(join(gitDir, "refs", "heads", ...branch.split("/")), "utf8");
   } catch {
     return null;
   }
+  // A loose ref normally holds an object id, but git also accepts a symbolic
+  // ref there: `refs/heads/a` containing `ref: refs/heads/b` makes git answer
+  // `b` while HEAD names `a`. Answering `a` would put the guard on the wrong
+  // branch, so a symbolic loose ref defers to git.
+  if (content.startsWith("ref:")) return null;
 
   return branch;
 }

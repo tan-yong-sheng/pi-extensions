@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -8,6 +8,7 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { currentGitBranch, execGit, isBashToolCall } from "./bash-tool-call.ts";
+import { readBranchFromHead } from "./git-branch-fast.ts";
 import { fixtureEnv } from "./git-env.ts";
 
 const hasGit = (() => {
@@ -23,7 +24,15 @@ const dirs: string[] = [];
 const tempDir = (init: boolean): string => {
   const dir = mkdtempSync(join(tmpdir(), "btc-"));
   dirs.push(dir);
-  if (init) execFileSync("git", ["init", "-q"], { cwd: dir, env: fixtureEnv(), stdio: "pipe" });
+  // `git init` picks the ref storage format, so an operator with
+  // `init.defaultRefFormat=reftable` would produce a repo with no loose refs
+  // and every fast-path fixture below would silently stop reaching it.
+  if (init)
+    execFileSync("git", ["init", "-q"], {
+      cwd: dir,
+      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+      stdio: "pipe",
+    });
   return dir;
 };
 
@@ -91,12 +100,30 @@ describe("currentGitBranch", () => {
     // expects every read to go through it - otherwise a test, or a caller
     // working against a different repository, silently gets the branch on
     // disk.
+    //
+    // The repo needs a real commit: the fast path only answers a LOOSE ref, so
+    // without one it declines on its own and this test would pass even with
+    // the injected-runner gate removed.
     const repo = tempDir(true);
+    writeFileSync(join(repo, "a.txt"), "a");
+    execFileSync("git", ["add", "a.txt"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
+    execFileSync("git", ["update-ref", "refs/heads/on-disk", "HEAD"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
     execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
       cwd: repo,
       env: fixtureEnv(),
       stdio: "pipe",
     });
+    // Prove the fixture reaches the fast path before asserting it stands down.
+    expect(readBranchFromHead(repo)).toBe("on-disk");
     const runner = async (): Promise<ExecResult> => ({
       stdout: "injected\n",
       stderr: "",
