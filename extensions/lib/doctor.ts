@@ -8,7 +8,6 @@
  *
  *   bun run lib/doctor.ts            # report, exit 1 if a required binary is missing
  *   bun run lib/doctor.ts --json     # machine-readable
- *   bun run lib/doctor.ts --all      # include managed binaries in the failure check
  *
  * Exit codes: 0 all good, 1 a required binary is missing, 2 usage error.
  */
@@ -29,9 +28,7 @@ interface Report {
 	purpose: string;
 	degradeMode: string | null;
 	/** Whether this machine can install the binary: an install method AND a
-	 * release asset for the current platform. herdr and nono ship Linux-only
-	 * assets, so "installable" is false on macOS even though a recipe
-	 * exists. */
+	 * release asset for the current platform. */
 	installable: boolean;
 	version: string | null;
 }
@@ -80,15 +77,14 @@ function buildReport(): Report[] {
 }
 
 const args = process.argv.slice(2);
-const KNOWN_FLAGS = new Set(["--json", "--all", "--help", "-h"]);
+const KNOWN_FLAGS = new Set(["--json", "--help", "-h"]);
 
 if (args.includes("--help") || args.includes("-h")) {
 	console.log(
 		[
-			"Usage: bun run lib/doctor.ts [--json] [--all]",
+			"Usage: bun run lib/doctor.ts [--json]",
 			"",
 			"  --json   emit JSON instead of a table",
-			"  --all    treat managed binaries as required for the exit code",
 			"",
 			"Reports whether the external binaries the extensions depend on are",
 			"present. Exits 1 when a required one is missing.",
@@ -103,7 +99,7 @@ if (args.includes("--help") || args.includes("-h")) {
 const unknown = args.filter((a) => !KNOWN_FLAGS.has(a));
 if (unknown.length > 0) {
 	console.error(`Unknown option: ${unknown.join(", ")}`);
-	console.error("Usage: bun run lib/doctor.ts [--json] [--all]");
+	console.error("Usage: bun run lib/doctor.ts [--json]");
 	process.exit(2);
 }
 
@@ -123,21 +119,12 @@ if (args.includes("--json")) {
 	}
 	const missingRequired = reports.filter((r) => r.severity === "required" && !r.found);
 	const missingOptional = reports.filter((r) => r.severity === "optional" && !r.found);
-	const missingManaged = reports.filter((r) => r.severity === "managed" && !r.found);
 	console.log("");
 	console.log(`  required: ${missingRequired.length} missing`);
 	console.log(`  optional: ${missingOptional.length} absent`);
-	console.log(`  managed : ${missingManaged.length} absent (owned by a third-party tool)`);
 }
 
-// Exit code. `--all` promotes managed binaries to required, for a machine
-// that is supposed to be a full peer of the hub.
-const treatManagedAsRequired = args.includes("--all");
-const failing = reports.filter(
-	(r) =>
-		!r.found &&
-		(r.severity === "required" || (treatManagedAsRequired && r.severity === "managed")),
-);
+const failing = reports.filter((r) => !r.found && r.severity === "required");
 
 if (failing.length > 0) {
 	console.error("");

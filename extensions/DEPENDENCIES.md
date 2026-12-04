@@ -17,7 +17,6 @@ All paths are relative to this directory (the installed Pi extensions package).
 |---|---|---|
 | `required` | the extension's protection or capability silently stops working | the extension does nothing, and nothing tells the user |
 | `optional` | one feature degrades and the extension says so itself | a warning at `session_start`; the rest of the extension still works |
-| `managed` | a third-party tool owns both the binary and the extension file | installing it here would fight that tool; we only report it |
 
 `dcg` is the case that matters. `dcg-guard.ts` fails **open** by design — a
 broken install must never wedge Pi — so on a machine without `dcg` every
@@ -40,7 +39,6 @@ destructive command runs unguarded and the user is never told. That is why
 ```sh
 bun run doctor          # report what is present, and the impact of what is not
 bun run doctor --json   # machine-readable
-bun run doctor --all    # treat managed binaries as required too
 ```
 
 `doctor` resolves each binary through the same `resolveExecutable` seam the
@@ -83,7 +81,7 @@ existing one alone.
 
 ## Shared platform dependency
 
-All extensions import the Pi platform packages, which ship with Pi itself (no separate install). The authoritative list is `HOST_PACKAGES` in `lib/managed.ts` — it is the single source of truth for both the SDK gate and the drift watcher:
+All extensions import the Pi platform packages, which ship with Pi itself (no separate install). The authoritative list is `HOST_PACKAGES` in `lib/host.ts` — it is the single source of truth for both the SDK gate and the drift watcher:
 
 - `@earendil-works/pi-coding-agent` (extension API)
 - `@earendil-works/pi-tui` (`Text` and friends, used by `task-orchestrator/`)
@@ -91,6 +89,6 @@ All extensions import the Pi platform packages, which ship with Pi itself (no se
 - `@earendil-works/pi-agent-core` (`AgentToolResult`, `ThinkingLevel`)
 - `typebox` (tool parameter schemas, e.g. `task-orchestrator/subagents/subagent.ts`)
 
-Do not copy this list into another file. Add a package to `HOST_PACKAGES` in `lib/managed.ts` and both the gate and the watcher pick it up; a second hand-maintained copy is how `dcg-guard.ts` drifted out of the exclusion set.
+Do not copy this list into another file. Add a package to `HOST_PACKAGES` in `lib/host.ts` and both the gate and the watcher pick it up; a second hand-maintained copy is how `dcg-guard.ts` drifted out of the exclusion set.
 
 Install location of Pi: `npm i -g @earendil-works/pi-coding-agent` (already installed here under `node_modules` of the global npm prefix).

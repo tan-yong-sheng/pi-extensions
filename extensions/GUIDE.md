@@ -29,7 +29,7 @@ binary resolution. This is an **alternative**, not a replacement.
 - **`sudo`, `dpkg-deb` and `dpkg`** are only needed if a dependency ships
   as a `.deb` package — none of the current binaries do; the installer
   still supports that path (`dpkg-deb -x` extracts, `sudo dpkg -i`
-  installs) for managed binaries added later.
+  installs) for a binary added later.
 
 ## Quick start
 
@@ -43,9 +43,6 @@ bun lib/install-deps.ts --dry-run
 
 # Install every required binary
 bun lib/install-deps.ts
-
-# --include-managed installs binaries marked `managed` in the contract;
-# none are defined today, so the flag currently changes nothing
 
 # Install just one binary
 bun lib/install-deps.ts --only dcg
@@ -77,7 +74,6 @@ Expected output looks like:
 
   required: 1 missing
   optional: 1 absent
-  managed : 0 absent (owned by a third-party tool)
 ```
 
 Exit code `0` means every **required** binary is present; exit `1` means at
@@ -90,7 +86,6 @@ degrade.
 |---|---|
 | (none) | Install all **required** binaries that are missing. |
 | `--dry-run` | Print the install plan (URLs) without downloading or writing anything. |
-| `--include-managed` | Also try to install binaries marked `managed` in the dependency contract. None are defined today — a third-party tool owns both the binary and the extension file when one is added, so they are skipped by default. |
 | `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`node`, `gh`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
 | `--help`, `-h` | Print usage. |
 
