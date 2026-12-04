@@ -885,9 +885,12 @@ function quotedSpan(command: string, i: number, quote: string): { text: string; 
  * separately by `extractInnerCommands`, since single-quoted `$()` must not
  * expand while double-quoted `$()` must.
  */
-export function splitSegments(command: string): string[] {
+/** A segment with the separator that preceded it in the source. */
+export function splitSegments(command: string, seps?: string[]): string[] {
   const out: string[] = [];
   let cur = "";
+  // The separator before the next emitted segment, reported in `seps`.
+  let pendingSep = "";
   // True when the next character starts a word. A `#` begins a comment only
   // at a word start, so `feat#x` keeps its hash and `feat # x` does not.
   let wordStart = true;
@@ -896,7 +899,10 @@ export function splitSegments(command: string): string[] {
   let heredocs: PendingHeredoc[] = [];
   const push = (): void => {
     const s = cur.trim();
-    if (s) out.push(s);
+    if (s) {
+      out.push(s);
+      seps?.push(pendingSep);
+    }
     cur = "";
     wordStart = true;
   };
@@ -969,7 +975,10 @@ export function splitSegments(command: string): string[] {
         // can be scanned: as a segment `'git switch feat'` is a single
         // argument whose base name is the whole string, not `git`.
         const value = splitTokens(command.slice(k, target))[0];
-        if (value !== undefined && value.length > 0) out.push(value);
+        if (value !== undefined && value.length > 0) {
+          out.push(value);
+          seps?.push(";");
+        }
         i = target - 1;
         wordStart = false;
         continue;
@@ -1024,18 +1033,22 @@ export function splitSegments(command: string): string[] {
       const after = i + 1 >= command.length ? " " : command[i + 1];
       if (isTokenDelimiter(before) && isTokenDelimiter(after)) {
         push();
+        pendingSep = "";
         continue;
       }
     }
     const end = segmentEndAt(command, i);
     if (end === "push2") {
       push();
+      pendingSep = command.slice(i, i + 2);
       i++;
       continue;
     }
     if (end === "paren") {
       push();
       out.push(ch);
+      seps?.push(pendingSep);
+      pendingSep = "";
       continue;
     }
     if (end === "push") {
@@ -1044,11 +1057,14 @@ export function splitSegments(command: string): string[] {
         const skipped = skipHeredocBodies(command, i + 1, heredocs);
         // An unquoted body is expanded, so the substitutions inside it run.
         out.push(...skipped.inners);
+        seps?.push(...skipped.inners.map(() => ";"));
         i = skipped.end - 1;
         heredocs = [];
+        pendingSep = "\n";
         continue;
       }
       push();
+      pendingSep = ch;
       continue;
     }
     cur += ch;

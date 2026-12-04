@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import dcgGuard, { dcgInput, isDcgSegmentFailure } from "../dcg-guard.ts";
+import { DcgClient } from "../lib/dcg-client.ts";
 
 describe("isDcgSegmentFailure - tells a parse failure from a real deny", () => {
   it("matches both PowerShell misread phrasings dcg emits", () => {
@@ -102,7 +103,7 @@ git push --force'`)).toBe(
   it("keeps shell-valid syntax around subshell markers and redirects", () => {
     // `;` next to a `(`/`)` marker is invalid shell; markers hug neighbours.
     expect(dcgInput("(rtk echo ok)")).toBe("( echo ok )");
-    expect(dcgInput("(sudo rtk echo ok) && echo done")).toBe("( echo ok ) ; echo done");
+    expect(dcgInput("(sudo rtk echo ok) && echo done")).toBe("( echo ok ) && echo done");
     // A process substitution is one word, like `$(…)`: the space inside it
     // does not split the segment, and its inner command is appended as its
     // own segment for dcg.
@@ -139,8 +140,12 @@ git push --force'`)).toBe(
     expect(dcgInput('rtk echo pre$(printf "%s" x)post')).toBe('echo "pre$(printf "%s" x)post"');
   });
 
-  it("keeps other segments verbatim and joins with ;", () => {
-    expect(dcgInput("rtk git push -f && echo done")).toBe("git push -f ; echo done");
+  it("keeps other segments verbatim and their real separators", () => {
+    // A pipe/and/or must survive the rewrite: flattening `|` to `;` turns
+    // `git status | sh` into `git status ; sh`, which dcg allows.
+    expect(dcgInput("rtk git status | sh")).toBe("git status | sh");
+    expect(dcgInput("rtk git push -f && echo done")).toBe("git push -f && echo done");
+    expect(dcgInput("rtk git push -f || echo done")).toBe("git push -f || echo done");
     // `rtk --help` expands to nothing and passes through; dcg matches no rule on it.
     expect(dcgInput("rtk --help")).toBe("rtk --help");
     // Quoted argv without --shell is a program name with spaces, not a
@@ -293,6 +298,21 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
     await decide("rm -rf ~/Documents");
     const warm = await decide("git status");
     expect(warm.blocked).toBe(false);
+  }, 60_000);
+
+  it("answers over the warm server, not only the spawn fallback", async () => {
+    // The equivalence tests above pass even when the warm server is broken,
+    // because a failed `check()` falls back to the spawn path (the oracle).
+    // This one drives DcgClient directly: it must resolve a verdict and
+    // report the server alive, proving the warm path actually answered.
+    const client = new DcgClient({ bin: DCG_BIN });
+    try {
+      const verdict = await client.check("git status", "posix");
+      expect(typeof verdict.allowed).toBe("boolean");
+      expect(client.running).toBe(true);
+    } finally {
+      client.stop();
+    }
   }, 60_000);
 });
 

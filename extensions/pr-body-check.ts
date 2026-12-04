@@ -35,7 +35,7 @@ import { runGh } from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
-import { expandRtk, RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./lib/rtk-command.ts";
+import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./lib/rtk-command.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;

@@ -234,6 +234,15 @@ function liveQuote(text: string): string {
   return out;
 }
 
+/** A segment and the separator before it in the source. */
+type SegmentWithSep = { text: string; sep: string };
+
+/** `splitSegments` with each segment's preceding separator (`|`, `&&`, ...). */
+function splitWithSeps(command: string): SegmentWithSep[] {
+  const seps: string[] = [];
+  return splitSegments(command, seps).map((text, i) => ({ text, sep: seps[i] ?? "" }));
+}
+
 /** Join rewritten segments back into one command line. `splitSegments`
  * emits bare `(` and `)` as marker segments for subshells and process
  * substitutions; a `;` next to a marker (`( ; cmd ; )`, `cat < ; ( …`)
@@ -244,35 +253,45 @@ function liveQuote(text: string): string {
  * whose target is a subshell: `<(`/`>(` is one token, and a space there
  * makes bash reject the line (`echo < ( cmd )`) or changes what runs.
  * The matching `)` must hug back for the same reason. */
-function joinSegments(segments: string[]): string {
+function joinSegments(segments: SegmentWithSep[]): string {
   let out = "";
   let prev = "";
   // One entry per open paren: true when it opened a process substitution.
   const hugClose: boolean[] = [];
   segments.forEach((seg, idx) => {
+    const text = seg.text;
     if (idx === 0) {
-      out = seg;
-      prev = seg;
+      out = text;
+      prev = text;
       return;
     }
-    if (seg === "(") {
+    if (text === "(") {
       const hug = /[<>]$/.test(prev);
       hugClose.push(hug);
-      out += (hug ? "" : " ") + seg;
-    } else if (seg === ")") {
-      out += (hugClose.pop() === true ? "" : " ") + seg;
+      out += (hug ? "" : " ") + text;
+    } else if (text === ")") {
+      out += (hugClose.pop() === true ? "" : " ") + text;
     } else {
-      const sep = prev === "(" || /[<>]$/.test(prev) ? " " : " ; ";
-      out += sep + seg;
+      // Keep a real pipe/and/or separator: flattening it to `;` turns
+      // `git status | sh` into `git status ; sh`, which dcg allows.
+      let sep: string;
+      if (seg.sep === "|" || seg.sep === "&&" || seg.sep === "||" || seg.sep === "&") {
+        sep = ` ${seg.sep} `;
+      } else if (prev === "(" || /[<>]$/.test(prev)) {
+        sep = " ";
+      } else {
+        sep = " ; ";
+      }
+      out += sep + text;
     }
-    prev = seg;
+    prev = text;
   });
   return out;
 }
 
 export function dcgInput(command: string): string {
   let changed = false;
-  const out: string[] = [];
+  const out: SegmentWithSep[] = [];
 
   /** Rewrite one segment, returning the segment(s) dcg should see. A
    * `-c`/`--shell` payload is a script, so it is split into its own
@@ -284,8 +303,8 @@ export function dcgInput(command: string): string {
    * A multi-command payload is wrapped in a brace group before the outer
    * segment's redirections are re-appended, so `> log` still applies to the
    * whole script and not only to its last command. */
-  const rewrite = (seg: string): string[] => {
-    let current = seg;
+  const rewrite = (seg: SegmentWithSep): SegmentWithSep[] => {
+    let current = seg.text;
     let segChanged = false;
     // Redirections dropped by each descent: the outer segment's tail, then
     // the payload's own tail. Both still apply to what finally runs, so
@@ -303,7 +322,7 @@ export function dcgInput(command: string): string {
       segChanged = true;
       const scan = unwrapped.scans[0];
       if (scan !== undefined) {
-        const parts = splitSegments(scan);
+        const parts = splitWithSeps(scan);
         if (parts.length > 1) {
           const inner = parts.flatMap((part) => rewrite(part));
           const tail = redirectTail(current);
@@ -313,7 +332,7 @@ export function dcgInput(command: string): string {
           // own lines. Inside the group the parts are joined with the same
           // marker-aware rule as top-level segments, so a process
           // substitution in the payload stays valid shell.
-          return [withTails(`{\n${joinSegments(inner)}\n}`)];
+          return [{ text: withTails(`{\n${joinSegments(inner)}\n}`), sep: seg.sep }];
         }
         if (scan === current) break; // no progress: stop instead of looping
         const outerTail = redirectTail(current);
@@ -342,19 +361,19 @@ export function dcgInput(command: string): string {
       const ownTail = redirectTail(before);
       if (ownTail !== "") tails.push(ownTail);
     }
-    if (!segChanged) return [seg];
-    return [withTails(current)];
+    if (!segChanged) return [{ text: seg.text, sep: seg.sep }];
+    return [{ text: withTails(current), sep: seg.sep }];
   };
 
-  for (const seg of splitSegments(command)) out.push(...rewrite(seg));
+  for (const seg of splitWithSeps(command)) out.push(...rewrite(seg));
   // A substitution runs its command even when the outer word is quoted, so
   // an rtk inside `$(…)`/backticks still executes: rewrite those inner
   // commands too and append them as extra segments for dcg to judge.
-  const extras: string[] = [];
+  const extras: SegmentWithSep[] = [];
   for (const seg of out) {
-    for (const inner of extractInnerCommands(seg)) {
+    for (const inner of extractInnerCommands(seg.text)) {
       const rewritten = dcgInput(inner);
-      if (rewritten !== inner) extras.push(rewritten);
+      if (rewritten !== inner) extras.push({ text: rewritten, sep: ";" });
     }
   }
   if (!changed && extras.length === 0) return command;
