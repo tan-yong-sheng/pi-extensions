@@ -497,7 +497,17 @@ export function buildPueueShellCommand(command: string, args: string[]): string 
 	// Use script PTY (util-linux) to force TTY line-buffered stdout for `node pi --mode json`.
 	// Direct `node` stdout is block-buffered on pipe (pueued) → `pueue log len 0` until exit/kill,
 	// but sync on TTY per Node docs. `stdbuf -oL` fails via LD_PRELOAD under pueued, so use PTY.
-	return `script -q -c ${shellQuote(inner)} /dev/null`;
+	//
+	// `< /dev/null` is not cosmetic. Pueue gives the task an open stdin pipe
+	// that never reaches EOF, so a child that reads stdin blocks forever:
+	// confirmed by forensics (sessions 01a232c2, pueue:158/159 hung 2h47m at
+	// 0% CPU) and reproduced here -- `script -q -c 'head /dev/stdin' /dev/null`
+	// under pueue never returns, the same script with `< /dev/null` exits at
+	// once. A subagent that reaches an approval gate waits for a reply that
+	// can never arrive, so it must see EOF on stdin instead. The redirection
+	// is on `script`, so the child's stdin is /dev/null (EOF immediately) and
+	// its stdout stays the PTY the log reader needs.
+	return `script -q -c ${shellQuote(inner)} /dev/null < /dev/null`;
 }
 
 export type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
