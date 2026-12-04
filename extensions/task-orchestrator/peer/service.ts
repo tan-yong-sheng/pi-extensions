@@ -379,6 +379,7 @@ export function createPeerService(opts: {
 					typeof r.sender?.instanceId !== "string" ||
 					typeof r.frame?.messageId !== "string" ||
 					typeof r.details?.text !== "string" ||
+					typeof r.details?.summary !== "string" ||
 					typeof r.createdAt !== "number"
 				) {
 					continue;
@@ -390,6 +391,9 @@ export function createPeerService(opts: {
 				// The file is data on disk, not a trusted channel: re-apply the
 				// wire limits a live send would have enforced, so a tampered or
 				// corrupt queue cannot smuggle an oversized message back in.
+				// Same well-formedness the wire path's isMessage enforces: a
+				// lone surrogate would reach the agent as U+FFFD on write.
+				if (!isWellFormedText(r.details.text) || !isWellFormedText(r.details.summary)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				// UTF-16 length bounds the code-point count from below by
 				// half, so a row over twice the limit is certainly over —
