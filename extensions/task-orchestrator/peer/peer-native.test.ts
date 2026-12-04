@@ -823,6 +823,11 @@ describe("peer service end to end", () => {
 					// Under the char limit but over the frame byte limit: 400k
 					// euro signs are 400k code points yet ~1.2 MB on the wire.
 					row("m-frame", "€".repeat(400_000)),
+					// Malformed rows the wire path's isMessage would refuse:
+					// a lone surrogate and a missing summary.
+					row("m-surrogate", "\ud800"),
+					{ ...row("m-nosummary", "no summary"), details: { from: sender, text: "no summary", messageId: "m-nosummary", sentAt: Date.now() } },
+					{ ...row("m-longsummary", "x"), details: { from: sender, text: "x", summary: "s".repeat(201), messageId: "m-longsummary", sentAt: Date.now() } },
 					row("m-ok", "still valid"),
 				],
 			}),

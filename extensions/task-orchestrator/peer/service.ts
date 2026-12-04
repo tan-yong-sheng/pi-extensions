@@ -393,7 +393,17 @@ export function createPeerService(opts: {
 				// corrupt queue cannot smuggle an oversized message back in.
 				// Same well-formedness the wire path's isMessage enforces: a
 				// lone surrogate would reach the agent as U+FFFD on write.
-				if (!isWellFormedText(r.details.text) || !isWellFormedText(r.details.summary)) continue;
+				// The summary gets isMessage's 200-code-point cap and
+				// non-blank rule too, so a tampered row cannot smuggle a
+				// multi-MB summary into history and the inbox.
+				if (
+					!isWellFormedText(r.details.text) ||
+					!isWellFormedText(r.details.summary) ||
+					r.details.summary.trim() === "" ||
+					codePointLength(r.details.summary) > 200
+				) {
+					continue;
+				}
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				// UTF-16 length bounds the code-point count from below by
 				// half, so a row over twice the limit is certainly over —
