@@ -75,16 +75,35 @@ describe("JsonRpcClient", () => {
     client.stop();
   }, 15_000);
 
+  it("skips a server notification without failing the call in flight", async () => {
+    // A notification has no id, so an envelope check that only counted
+    // result/error would reject it as malformed and fail the request it
+    // interrupted. The answer that follows must still reach the caller.
+    const client = new JsonRpcClient({
+      command: "/bin/sh",
+      args: [
+        "-c",
+        `echo '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'; echo '{"jsonrpc":"2.0","id":"r1","result":{"ok":true}}'`,
+      ],
+      timeoutMs: 2000,
+    });
+    await expect(client.call("initialize", {})).resolves.toEqual({ ok: true });
+    client.stop();
+  }, 15_000);
+
   it("rejects a line that is not a JSON-RPC 2.0 response", async () => {
-    // `null` and `[]` throw on the first property read, which would escape a
-    // stream listener as an uncaught exception; a response with no result and
-    // no error, or with both, has nothing to deliver. Every one of them must
-    // fail the pending call instead of settling it with garbage.
+    // `null` throws on its first property read, which would escape a stream
+    // listener as an uncaught exception; `[]` reads as `undefined` fields and
+    // is rejected by the array check. The rest have nothing to deliver: no
+    // result and no error, both, a null error that would resolve `undefined`,
+    // or a 1.0 envelope.
     const lines = [
       "null",
       "[]",
       '{"jsonrpc":"2.0","id":"r1"}',
+      '{"jsonrpc":"2.0","id":"r1","method":"server/request","params":{}}',
       '{"jsonrpc":"2.0","id":"r1","result":1,"error":{"code":1,"message":"x"}}',
+      '{"jsonrpc":"2.0","id":"r1","error":null}',
       '{"jsonrpc":"1.0","id":"r1","result":1}',
     ];
     for (const line of lines) {

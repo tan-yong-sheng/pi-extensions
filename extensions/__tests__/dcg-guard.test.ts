@@ -192,9 +192,11 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
   }, 60_000);
 
   it("keeps answering on the same guard instance after one command was denied", async () => {
-    // One wire() for both calls. With a fresh guard per call this would pass
-    // even if a deny wedged the shared server, which is the case it exists
-    // to rule out.
+    // This exercises the guard's own server singleton across two calls: a
+    // fresh guard per call would rebuild it. It does NOT prove the server
+    // survived the deny - a wedged server still answers correctly because
+    // the guard falls back to spawning. "keeps the same server alive across
+    // a deny" below is the test that proves survival.
     const { handlers, shutdown } = wire();
     const run = async (command: string) =>
       (await handlers[0]?.({ toolName: "bash", input: { command } }, ctx)) as

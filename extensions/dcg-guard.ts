@@ -14,6 +14,10 @@ import { boundedText } from "./lib/output-limits.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 
 let resolvedBin: string | null = null;
+let missedAt = 0;
+
+/** How long a failed lookup is trusted before resolving again, in ms. */
+const MISS_RETRY_MS = 60_000;
 
 /** The declared dependency, so the override name has one definition. */
 const DCG = findBinaryDependency("dcg");
@@ -23,12 +27,17 @@ const DCG_NAME = DCG?.name ?? "dcg";
 /** dcg's reason reaches the model, so it is bounded like any other notice. */
 const MAX_REASON_CHARS = 1200;
 
+/** Longest rule id kept: it is an identifier, not prose. */
+const MAX_RULE_ID_CHARS = 120;
+
 /** The denial text shown to the model: the reason, its rule id, and a bound. */
 function denialReason(reason: string, ruleId?: string | null): string {
-  // Bound the reason itself, then append the rule id, so the id always
-  // survives: it is short, and it is what a user quotes in a bug report.
+  // Bound both halves: a huge reason would hide the id, and a huge id would
+  // sail past the bound the reason just got.
   const bounded = boundedText(reason, MAX_REASON_CHARS, "dcg reason");
-  return ruleId ? `${bounded} [${ruleId}]` : bounded;
+  if (!ruleId) return bounded;
+  const id = boundedText(ruleId, MAX_RULE_ID_CHARS, "dcg rule id");
+  return `${bounded} [${id}]`;
 }
 
 /**
@@ -47,14 +56,21 @@ function denialReason(reason: string, ruleId?: string | null): string {
 function dcgBin(): string {
   const override = process.env[DCG_ENV_VAR]?.trim();
   if (override) return override;
-  if (resolvedBin === null) {
-    // Only a hit is cached: a miss is worth retrying once the user installs
-    // dcg mid-session, and a stale miss would pin the bare name for good.
-    const found = resolveExecutable({ names: DCG_NAME });
-    if (found === null) return DCG_NAME;
-    resolvedBin = found;
+  if (resolvedBin !== null) return resolvedBin;
+  // A miss is cached briefly rather than forever: `resolveExecutable` ends in
+  // a synchronous PATH lookup, and the guard asks for the binary twice per
+  // bash call, so re-resolving every time would block the event loop on a
+  // machine without dcg. The window is short enough that installing dcg
+  // mid-session is picked up.
+  const now = Date.now();
+  if (missedAt !== 0 && now - missedAt < MISS_RETRY_MS) return DCG_NAME;
+  const found = resolveExecutable({ names: DCG_NAME });
+  if (found === null) {
+    missedAt = now;
+    return DCG_NAME;
   }
-  return resolvedBin;
+  resolvedBin = found;
+  return found;
 }
 
 type Decision = { deny: boolean; reason: string };
