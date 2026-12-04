@@ -322,8 +322,12 @@ export function createPeerService(opts: {
 	function loadPending() {
 		ensurePendingDirMode();
 		try {
-			chmodSync(pendingFile, 0o600);
 			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			try {
+				chmodSync(pendingFile, 0o600);
+			} catch {
+				// A mode change must never suppress rows that are already on disk.
+			}
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {

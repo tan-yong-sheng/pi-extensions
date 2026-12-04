@@ -1,14 +1,16 @@
 # Contributor quality
 
 Track non-owner pull-request authors whose submissions fail or risk failing
-review, verification, or safety checks. `watch` can start from a single bad
-submission; `blocked` is for repeated or malicious patterns. This file is
-operational policy for automated reviewers, not a public hall of fame.
+review, verification, or safety checks. Every non-owner PR needs explicit
+owner approval before fetch/run/merge; this file records risk flags, not
+approvals. `watch` can start from a single bad submission; `blocked` is for
+repeated or malicious patterns. This file is operational policy for
+automated reviewers, not a public hall of fame.
 
 ## Statuses
 
 - `watch` — one low-quality, unverifiable, or closed-unmerged submission, or a
-  submission that needs explicit owner approval before merge.
+  pattern that should make owner approval harder, not easier.
 - No entry — unvetted, not approved. Every non-owner PR still needs explicit
   owner approval before fetch/run/merge.
 - `blocked` — repeated low-quality submissions, malicious content, credential
