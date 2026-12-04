@@ -1,7 +1,7 @@
 # Pi Extensions
 
 Personal collection of [Pi](https://pi.dev) extensions. Each file (or folder)
-adds behavior to Pi: safety guards, background tasks, browser automation,
+adds behavior to Pi: safety guards, background tasks,
 secret scanning, perf display, and dev-time SDK checks.
 
 This repository is a collection of extensions you can choose to install
@@ -97,14 +97,12 @@ Rules (per [Pi docs](https://pi.dev)):
   Example: copy the whole `task-orchestrator/` folder.
 - No compilation step — Pi runs TypeScript via `jiti`.
 
-> **Several copyable extensions need `lib/` too.** They import a helper
-> from it — `bash-timeout.ts`, `sleep-guard.ts`, `git-trunk-commit-guard.ts`,
-> `git-branch-move-guard.ts`, `protected-paths.ts`,
-> `task-orchestrator/`, `web-browser/`, `scheduler.ts`. Copy the
-> whole `lib/` directory alongside them. Without it you get
-> `Cannot find module '../lib/…'` at load and the extension silently does
-> nothing. `git-repo-gates.ts` needs more: it imports both `lib/repo-gates.ts`
-> and the sibling `git-trunk-commit-guard.ts`, so copy all three.
+> **Most copyable extensions need `lib/` too.** They import helpers
+> from it, so copy the whole `lib/` directory alongside them. Without it
+> you get `Cannot find module '../lib/…'` at load and the extension
+> silently does nothing. `git-repo-gates.ts` needs more: it imports both
+> `lib/repo-gates.ts` and the sibling `git-trunk-commit-guard.ts`, so copy
+> all three.
 
 - Extra locations can be listed in the `extensions` array in
   `~/.pi/agent/settings.json` (supports `!exclusion` globs).
@@ -143,10 +141,10 @@ binary either degrades or blocks.
 | `issue-template-gate.ts` | Observe mode: warns once per repo when `gh issue create` targets a repo with Issues enabled but no `.github/ISSUE_TEMPLATE/` files | a one-time steer warning | `gh`, `lib/` helpers | warns that it cannot check; creation allowed |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` (vendored from dcg's Pi recipe; dcg has no Pi installer) | a refusal on the command | `dcg` | warns, runs without (fails open) |
 | `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
-| `web-browser/` | Browser automation (`open`, `snapshot`, `click`, `fill`, …), agent-browser or Orca backend | tools reachable through the `web_browser` loader | `agent-browser` + Chrome, or Orca IDE | startup warning, tools unavailable |
 | `sdk-presence.ts` | Startup check that the Pi SDK symbols used here exist at runtime | a warning listing any missing symbol | nothing | — |
 | `skill-inline-autocomplete.ts` | Completes `/skill:` inline (mid-sentence) with the loaded skill list; no file/folder suggestions for `/` | an autocomplete popup as you type | nothing | — |
 | `queue-steer/` | Queues and steers follow-up messages across compaction boundaries (vendored from `@tmustier/pi-queue-steer` v0.2.2) | a queue timeline widget; follow-ups sent in order | nothing | — |
+| `todo/` | A `todo` tool for tracking multi-step work, with a dock widget showing the checklist | a `todo` tool and a status dock | `lib/` helpers | — |
 
 Not extensions at all:
 
@@ -172,7 +170,6 @@ individual files, install only what your chosen extensions need. Full map:
 ```sh
 brew install pueue                                    # task-orchestrator/
 brew install dicklesworthstone/tap/dcg                # dcg-guard.ts
-npm i -g agent-browser && agent-browser install       # web-browser/ (agent-browser backend)
 brew install lefthook                                 # dev only: git hooks
 ```
 
@@ -199,11 +196,7 @@ Binaries resolve lazily: an env-var override wins, then known bin dirs and
 | Binary | Override |
 |---|---|
 | `pueue` / `pueued` | `BG_TASKS_PUEUE_BIN` / `BG_TASKS_PUEUED_BIN` |
-| `agent-browser` | `WEB_BROWSER_TOOL_BIN` |
-| Chrome/Chromium | `WEB_BROWSER_TOOL_CHROME_BIN` |
-| `orca-ide` | `WEB_BROWSER_TOOL_ORCA_BIN` |
 | `dcg` | `DCG_BIN` |
-| `vp` | `VP_BIN` |
 
 Other knobs: `PI_BASH_DEFAULT_TIMEOUT` (seconds, default 120),
 `PI_SLEEP_GUARD_MIN_S` (seconds, 0 disables the foreground-sleep block, default 2),
@@ -219,9 +212,7 @@ stop the session),
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
 PR needs), `PI_PR_HEALTH_WARN=0` (disables the advisory
 push-time PR-health warning in `git-repo-gates.ts`),
-`WEB_BROWSER_TOOL_BACKEND=auto|agent-browser|orca`, `BG_TASKS_*`
-(see header of `task-orchestrator/index.ts`). Backend/selection details:
-`web-browser/README.md`.
+`BG_TASKS_*` (see header of `task-orchestrator/index.ts`).
 
 ## Verify it worked
 
@@ -236,8 +227,6 @@ Five minutes, in order:
    scratch repo on `main` (for `git-trunk-commit-guard.ts`), or ask the agent to run a
    long `sleep` (for `bash-timeout.ts`).
 4. Look at the footer. `pi-perf.ts` and `task-orchestrator/` both report there.
-5. For `web-browser/`, ask the agent for a browser tool by capability rather
-   than by name — it should come back through the `web_browser` loader.
 
 A missing binary shows up as a startup warning, not a crash. If an extension
 seems to do nothing, check that you copied `lib/` (see
@@ -279,7 +268,7 @@ For code and extension conventions, see
 - `README.md` (this file) — install and use.
 - `AGENTS.md` — contributor/plugin-development guide.
 - `DEPENDENCIES.md` — which file needs which binary, and how binaries resolve.
-- `web-browser/README.md`, `task-orchestrator/plan.md` — per-extension depth.
+- `task-orchestrator/plan.md` — per-extension depth.
 
 ## Security notes
 
