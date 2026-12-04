@@ -9,13 +9,14 @@
 // without a Pi runtime and reused by any host that implements the seams.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	DeliveryError,
 	HEARTBEAT_MS,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_REGISTRATION_BYTES,
 	MAX_SEEN_INBOX_ROWS,
 	LATCH_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
@@ -334,11 +335,25 @@ export function createPeerService(opts: {
 		try {
 			fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 		} catch {
-			// Missing file, or a symlink (ELOOP): nothing pending.
-			return;
+			// A file left at mode 000 cannot be opened read-only, so its rows
+			// would never load. Tighten it via the path first — but only after
+			// lstat proves it is not a symlink, since chmod follows links; the
+			// O_NOFOLLOW open below still guards the read against a swap.
+			try {
+				const st = lstatSync(pendingFile);
+				if (st.isSymbolicLink() || !st.isFile()) return;
+				chmodSync(pendingFile, 0o600);
+				fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+			} catch {
+				// Missing file, a symlink (ELOOP), or still unreadable: nothing pending.
+				return;
+			}
 		}
 		try {
-			if (!fstatSync(fd).isFile()) return;
+			const stat = fstatSync(fd);
+			// The queue is at most MAX_PENDING small rows; a larger file is
+			// not ours, so bound the read instead of buffering it whole.
+			if (!stat.isFile() || stat.size > MAX_REGISTRATION_BYTES * 4) return;
 			try {
 				// Tighten the mode before reading: an unreadable or corrupt
 				// file must not keep loose permissions just because the parse
@@ -380,7 +395,13 @@ export function createPeerService(opts: {
 		} catch {
 			// Missing or corrupt file: start with an empty queue.
 		} finally {
-			closeSync(fd);
+			// closeSync can throw on an already-bad descriptor; a cleanup
+			// failure must not take down service start.
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
 		}
 	}
 

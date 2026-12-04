@@ -730,6 +730,56 @@ describe("peer service end to end", () => {
 		expect(statSync(target).mode & 0o777).toBe(0o644);
 	});
 
+	test("a mode-000 pending file is tightened and its rows still load", async () => {
+		const dir = tempDir("peer-e2e-pending-mode-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const pendingPath = join(pendingDir, pendingName);
+		writeFileSync(
+			pendingPath,
+			JSON.stringify({
+				sessionId,
+				rows: [
+					{
+						key: "k1",
+						sender,
+						frame: { v: 1, type: "message", requestId: "r1", messageId: "m1", text: "queued", summary: "queued", sentAt: Date.now() },
+						details: { from: sender, text: "queued", summary: "queued", messageId: "m1", sentAt: Date.now() },
+						createdAt: Date.now(),
+						attempts: 0,
+					},
+				],
+			}),
+		);
+		chmodSync(pendingPath, 0o000);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(1);
+		expect(statSync(pendingPath).mode & 0o777).toBe(0o600);
+	});
+
 	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {
 		// Production names are session-id prefixes (8 hex chars) and ids are
 		// full uuids, so a bare name must not be read as an instanceId prefix.

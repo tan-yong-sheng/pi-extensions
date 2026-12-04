@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGh } from "./gh-runner.ts";
@@ -55,7 +55,11 @@ describe("runGh", () => {
 		const dir = tempDir();
 		try {
 			const bin = join(dir, "fake-gh");
-			writeFileSync(bin, "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+			const marker = join(dir, "started");
+			// The marker proves the script actually ran: on a noexec mount the
+			// spawn fails EACCES before the shell starts, and the timeout
+			// assertions below would pass on a guard that never ran.
+			writeFileSync(bin, `#!/bin/sh\ntouch "${marker}"\nsleep 5\n`, { mode: 0o755 });
 			chmodSync(bin, 0o755);
 
 			await withGhEnv(bin, async () => {
@@ -64,6 +68,7 @@ describe("runGh", () => {
 				// A timeout kill reports no exit code; a spawn failure would.
 				expect(res.code).toBeNull();
 				expect(res.stderr).not.toMatch(/ENOENT|missing-gh/);
+				expect(existsSync(marker)).toBe(true);
 			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
