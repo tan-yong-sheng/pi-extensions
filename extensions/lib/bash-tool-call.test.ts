@@ -85,6 +85,28 @@ describe("currentGitBranch", () => {
     expect(await currentGitBranch({ cwd: repo })).toBe("feature/x");
   });
 
+  it.skipIf(!hasGit)("uses the injected runner instead of reading .git/HEAD", async () => {
+    // The fast path reads the real filesystem, so it may only answer when the
+    // caller asked about the real filesystem. A caller that injected a runner
+    // expects every read to go through it - otherwise a test, or a caller
+    // working against a different repository, silently gets the branch on
+    // disk.
+    const repo = tempDir(true);
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
+    const runner = async (): Promise<ExecResult> => ({
+      stdout: "injected\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+      truncated: false,
+    });
+    expect(await currentGitBranch({ cwd: repo }, runner)).toBe("injected");
+  });
+
   it("returns null when git succeeds with whitespace-only output", async () => {
     const runner = async (): Promise<ExecResult> => ({
       stdout: "  \n\t",

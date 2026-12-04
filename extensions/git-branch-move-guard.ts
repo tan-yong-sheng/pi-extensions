@@ -2359,7 +2359,10 @@ export default function protectBranchSwitching(
     // spawning git. `readBranchFromHead` returns null in every case where
     // git has to decide, so the fast path never disagrees with the spawn.
     const branchAt = (repo: { cwd: string; gitDir?: string }): Promise<string | null> => {
-      if (repo.gitDir === undefined) {
+      // The fast path reads the real filesystem, so it may only answer when the
+      // caller is asking about the real filesystem: a test or another caller
+      // that injected its own runner expects every read to go through it.
+      if (runGit === execGit && repo.gitDir === undefined) {
         const fast = readBranchFromHead(repo.cwd);
         if (fast !== null) return Promise.resolve(fast);
       }

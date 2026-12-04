@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fixtureEnv } from "../lib/git-env.ts";
 import { hasRepoLocalEnv, readBranchFromHead } from "../lib/git-branch-fast.ts";
 
 // The fast path reads `.git/HEAD` instead of spawning `git symbolic-ref`.
@@ -26,7 +27,10 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+    // `fixtureEnv` drops every repository-local variable, so a run started
+    // from a git hook or a configured shell cannot retarget these fixtures
+    // through `GIT_DIR` and friends.
+    env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
   });
 }
 
@@ -37,7 +41,7 @@ function gitBranch(cwd: string): string | null {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
     });
     const name = out.trim();
     return name.length > 0 ? name : null;
@@ -154,6 +158,43 @@ describe("readBranchFromHead - matches git exactly, or declines", () => {
     const dir = repoWithCommit("main");
     writeFileSync(join(dir, ".git", "HEAD"), "not a ref\n");
     expect(readBranchFromHead(dir)).toBeNull();
+  });
+
+  it("never claims a branch git refuses to name", () => {
+    // Each of these is a HEAD git will not read as a branch: leading
+    // whitespace, a component that starts with `.`, a component that ends in
+    // `.lock`. Answering one of them would put the guard on a branch git says
+    // does not exist, so the only safe answer is null.
+    const cases = [
+      { name: "leading space", head: " ref: refs/heads/main\n", ref: "main" },
+      { name: "leading tab", head: "\tref: refs/heads/main\n", ref: "main" },
+      { name: "dot-prefixed component", head: "ref: refs/heads/.hidden\n", ref: ".hidden" },
+      { name: "lock-suffixed component", head: "ref: refs/heads/main.lock\n", ref: "main.lock" },
+      { name: "nested dot component", head: "ref: refs/heads/feat/.x\n", ref: "feat/.x" },
+    ];
+    for (const c of cases) {
+      const dir = repoWithCommit("main");
+      const sha = git(dir, "rev-parse", "HEAD").trim();
+      writeFileSync(join(dir, ".git", "HEAD"), c.head);
+      // The loose ref exists, so only the name itself can make this decline.
+      mkdirSync(join(dir, ".git", "refs", "heads", ...c.ref.split("/").slice(0, -1)), { recursive: true });
+      writeFileSync(join(dir, ".git", "refs", "heads", ...c.ref.split("/")), `${sha}\n`);
+
+      const fast = readBranchFromHead(dir);
+      expect({ case: c.name, fast }).toEqual({ case: c.name, fast: null });
+      expect(gitBranch(dir)).toBeNull();
+    }
+  });
+
+  it("answers a HEAD that git writes, including its trailing whitespace", () => {
+    // The mirror of the case above: a normal line, and one with the trailing
+    // whitespace git tolerates, must still be answered.
+    for (const head of ["ref: refs/heads/main\n", "ref: refs/heads/main", "ref: refs/heads/main   \n", "ref: refs/heads/main\r\n"]) {
+      const dir = repoWithCommit("main");
+      writeFileSync(join(dir, ".git", "HEAD"), head);
+      expect({ head, fast: readBranchFromHead(dir) }).toEqual({ head, fast: "main" });
+      expect(gitBranch(dir)).toBe("main");
+    }
   });
 
   it("agrees with git across a batch of branch names", () => {

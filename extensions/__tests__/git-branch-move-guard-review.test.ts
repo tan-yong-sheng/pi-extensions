@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fixtureEnv } from "../lib/git-env.ts";
+import { readBranchFromHead } from "../lib/git-branch-fast.ts";
 import { join, relative, resolve } from "node:path";
 import {
   decideBranchGuard,
@@ -410,5 +413,58 @@ describe("an orphan creation", () => {
     expect(decision.blocked && decision.reason).toContain(
       "git worktree add --detach .worktrees/feat main && git -C .worktrees/feat switch --orphan feat",
     );
+  });
+});
+
+describe("the registered handler — the branch lookup honours an injected runner", () => {
+  it("uses the runner, not the branch on disk, when one is supplied", async () => {
+    // The fast path reads the real `.git/HEAD`. A caller that injected a
+    // runner did so precisely because it wants every read to go through that
+    // runner, so the fast path must stand down - otherwise a test, or a caller
+    // working against another repository, is judged against this one's HEAD.
+    //
+    // The repo on disk sits on a feature branch; the runner says `main`. A
+    // move away from `main` is blocked, a move away from a feature branch is
+    // not, so the two answers give opposite verdicts.
+    const repo = mkdtempSync(join(tmpdir(), "injected-runner-"));
+    execFileSync("git", ["init", "-q"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
+    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
+    // A commit, so the loose ref exists and the fast path WOULD answer. Without
+    // it the fast path declines on its own and this test proves nothing.
+    writeFileSync(join(repo, "a.txt"), "a");
+    execFileSync("git", ["add", "a.txt"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
+    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init"], {
+      cwd: repo,
+      env: fixtureEnv(),
+      stdio: "pipe",
+    });
+    expect(readBranchFromHead(repo)).toBe("on-disk");
+
+    let handler:
+      | ((event: unknown, ctx: { cwd: string }) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(_event: string, registered: typeof handler) {
+        handler = registered;
+      },
+    };
+    const runGit = (_ctx: { cwd: string }, args: string[]) =>
+      Promise.resolve(
+        args[0] === "symbolic-ref"
+          ? { code: 0, stdout: "main\n", stderr: "" }
+          : { code: 1, stdout: "", stderr: "" },
+      );
+    protectBranchSwitching(pi as never, () => [], runGit as never);
+
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git switch feature-task" } },
+      { cwd: repo },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("protected");
   });
 });

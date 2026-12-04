@@ -34,7 +34,7 @@
  * git must agree, and refuses to guess everywhere else.
  */
 import { readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 /**
  * Repository-local environment variables that make a working directory's
@@ -108,10 +108,15 @@ export function readBranchFromHead(cwd: string): string | null {
     return null;
   }
 
-  const line = head.split("\n", 1)[0]?.trim() ?? "";
+  const line = head.split("\n", 1)[0] ?? "";
+  // The prefix is matched before any trimming: git rejects leading whitespace
+  // in HEAD, and `symbolic-ref` then reports no branch at all. Trimming first
+  // would answer a branch where git answers none, which is the one thing this
+  // fast path must never do. Only trailing whitespace is dropped, because git
+  // tolerates it.
   if (!line.startsWith(HEAD_REF_PREFIX)) return null;
 
-  const ref = line.slice(HEAD_REF_PREFIX.length).trim();
+  const ref = line.slice(HEAD_REF_PREFIX.length).replace(/\s+$/, "");
   if (!ref.startsWith(HEADS_PREFIX)) return null;
 
   const branch = ref.slice(HEADS_PREFIX.length);
@@ -145,21 +150,16 @@ function isValidBranchName(branch: string): boolean {
   if (branch.startsWith("-")) return false;
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f ~^:?*[\\]/.test(branch)) return false;
+  // Per-component rules, checked here rather than as one regex over the whole
+  // name: git rejects a component that begins with `.` or ends with `.lock`,
+  // and accepts the same characters anywhere else. `refs/heads/.hidden` and
+  // `refs/heads/main.lock` are names git refuses, so HEAD cannot legitimately
+  // hold them - and `symbolic-ref` answers neither, so claiming one would put
+  // the fast path on a branch git says does not exist.
+  for (const component of branch.split("/")) {
+    if (component.startsWith(".")) return false;
+    if (component.endsWith(".lock")) return false;
+  }
   return true;
 }
 
-/**
- * The git directory for a working directory, when it is a plain one.
- *
- * Exposed for the fallback path: a linked worktree's `.git` file names its
- * git dir, which the caller may want to pass as `--git-dir`.
- */
-export function plainGitDir(cwd: string): string | null {
-  try {
-    const stat = statSync(resolve(cwd, ".git"));
-    if (!stat.isDirectory()) return null;
-    return resolve(cwd, ".git");
-  } catch {
-    return null;
-  }
-}
