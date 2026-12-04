@@ -1,3 +1,5 @@
+import { consumerCommandWord } from "./heredoc-consumer.ts";
+
 /**
  * Shell tokenizer shared by the git guards.
  *
@@ -486,9 +488,12 @@ interface PendingHeredoc {
   feedsInterpreter: boolean;
 }
 
-/** Commands whose standard input is executed as shell input. A here-document
+/**
+ * Commands whose standard input is executed as shell input. A here-document
  * feeding one of them is a command, not data, so its body has to be scanned
- * even when the delimiter was quoted and no expansion happened. */
+ * even when the delimiter was quoted and no expansion happened. `rtk` is in
+ * the set: `rtk bypass bash <<EOF` still feeds the body to bash.
+ */
 const STDIN_INTERPRETERS = new Set([
   "bash", "sh", "dash", "zsh", "ksh", "csh", "tcsh", "ash",
 ]);
@@ -542,24 +547,9 @@ function heredocCommandWord(prefix: string): string {
   const words = (commands[commands.length - 1] ?? "")
     .split(/[ \t]+/)
     .filter((w) => w.length > 0);
-  let skipNext = false;
-  for (const word of words) {
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (isEnvAssignmentWord(word)) continue;
-    // A redirection operator, and the word it redirects to, are not the
-    // command. `>out.txt` and `2>&1` carry their target in the same word.
-    if (/^[0-9]*(?:>>|<|>|<>|&>|&>>)/.test(word)) {
-      const target = /^[0-9]*(?:>>|<|>|<>|&>|&>>)(.*)$/.exec(word);
-      if (target !== null && target[1].length === 0) skipNext = true;
-      continue;
-    }
-    const slash = word.lastIndexOf("/");
-    return slash === -1 ? word : word.slice(slash + 1);
-  }
-  return "";
+  // The reader can sit behind a prefix (`sudo bash`, `rtk bypass bash`),
+  // so the prefix is unwrapped before the command is named.
+  return consumerCommandWord(words);
 }
 
 

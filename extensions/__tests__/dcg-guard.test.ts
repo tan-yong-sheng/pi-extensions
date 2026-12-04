@@ -116,6 +116,17 @@ git push --force'`)).toBe(
     expect(dcgInput("rtk git commit -m x <<'EOF'\nbody\nEOF")).toBe(
       "git commit -m x <<'EOF'"
     );
+    // A here-document fed to an rtk-wrapped shell is that shell's program:
+    // the consumer is `bash`, so the body stays visible to dcg.
+    expect(dcgInput("rtk bypass bash <<'EOF'\ngit push --force\nEOF")).toBe(
+      "bash <<'EOF' ; git push --force"
+    );
+    expect(dcgInput("rtk run bash <<'EOF'\ngit push --force\nEOF")).toBe(
+      "bash <<'EOF' ; git push --force"
+    );
+    // A body fed to a non-interpreter is data, dropped like any other
+    // rewrite's heredoc body.
+    expect(dcgInput("rtk bypass cat <<'EOF'\nhello\nEOF")).toBe("cat <<'EOF'");
   });
 
   it("keeps live expansions live instead of single-quoting them", () => {
