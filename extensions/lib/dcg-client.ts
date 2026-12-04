@@ -18,10 +18,12 @@
  *      equivalence is verified by `dcg-guard.test.ts`.
  *   2. A broken server must never turn into a blocked tool call. The guard
  *      fails open by design, and this client keeps that promise: every
- *      transport failure is reported to the caller as "no decision", and the
- *      caller falls back to the spawn path, then to fail-open.
+ *      transport failure, every unexpected payload shape, and every error
+ *      result is reported to the caller as "no decision", and the caller
+ *      falls back to the spawn path, then to fail-open. A verdict is only
+ *      ever produced from a payload that actually says `allowed: true|false`.
  */
-import { JsonRpcClient, isJsonRpcError, type JsonRpcResponseLike } from "./json-rpc-client.ts";
+import { JsonRpcClient } from "./json-rpc-client.ts";
 
 /** dcg's verdict for one command. */
 export type DcgVerdict = {
@@ -46,9 +48,20 @@ type DcgCheckPayload = {
   rule_id?: unknown;
 };
 
+/**
+ * Turn dcg's payload into a verdict.
+ *
+ * Throws when `allowed` is missing or not a boolean. Guessing `false` here
+ * would block a command on a malformed response, and guessing `true` would
+ * allow one; both are worse than reporting "no decision" and letting the
+ * caller fall back to the spawn path.
+ */
 function toVerdict(payload: DcgCheckPayload): DcgVerdict {
+  if (typeof payload.allowed !== "boolean") {
+    throw new Error("dcg check_command payload has no boolean `allowed`");
+  }
   return {
-    allowed: payload.allowed === true,
+    allowed: payload.allowed,
     reason: typeof payload.reason === "string" ? payload.reason : null,
     ruleId: typeof payload.rule_id === "string" ? payload.rule_id : null,
   };
@@ -65,6 +78,8 @@ function toVerdict(payload: DcgCheckPayload): DcgVerdict {
 export class DcgClient {
   private client: JsonRpcClient | null = null;
   private initialized = false;
+  /** The handshake in flight, so concurrent checks share one server. */
+  private starting: Promise<void> | null = null;
 
   constructor(private readonly options: DcgClientOptions) {}
 
@@ -84,16 +99,17 @@ export class DcgClient {
     const client = this.client;
     if (!client) throw new Error("dcg server is not running");
 
-    const response: JsonRpcResponseLike = await client.call("tools/call", {
+    const result = (await client.call("tools/call", {
       name: "check_command",
       arguments: { command, dialect },
-    });
+    })) as { content?: { text?: unknown }[]; isError?: unknown } | undefined;
 
-    if (isJsonRpcError(response)) {
-      throw new Error(`dcg check_command failed: ${response.error.message}`);
+    // MCP reports a tool-level failure with `isError`, and its `content` can
+    // still hold prose. That is not a verdict.
+    if (result?.isError === true) {
+      throw new Error("dcg check_command reported a tool error");
     }
 
-    const result = response.result as { content?: { text?: unknown }[]; isError?: unknown } | undefined;
     const text = result?.content?.[0]?.text;
     if (typeof text !== "string") {
       throw new Error("dcg check_command returned no content");
@@ -113,24 +129,37 @@ export class DcgClient {
     this.client?.stop();
     this.client = null;
     this.initialized = false;
+    this.starting = null;
   }
 
   private async ensureInitialized(): Promise<void> {
     if (this.initialized && this.client?.running) return;
+    if (this.starting) return this.starting;
 
+    const start = this.start().finally(() => {
+      if (this.starting === start) this.starting = null;
+    });
+    this.starting = start;
+    return start;
+  }
+
+  private async start(): Promise<void> {
     this.client?.stop();
-    this.client = new JsonRpcClient({
+    const client = new JsonRpcClient({
       command: this.options.bin,
       args: ["mcp-server"],
       timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     });
+    this.client = client;
 
-    // The MCP handshake must complete before `tools/call` is accepted.
-    await this.client.call("initialize", {
+    // The MCP handshake: initialize, then the notification that tells the
+    // server the client is ready. `tools/call` before that is refused.
+    await client.call("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
       clientInfo: { name: "pi-dcg-guard", version: "1.0" },
     });
+    client.notify("notifications/initialized");
     this.initialized = true;
   }
 }
