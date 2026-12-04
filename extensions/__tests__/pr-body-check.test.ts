@@ -383,6 +383,14 @@ describe("createArgs", () => {
     expect(createTexts('rtk bypass "$TOOL" pr create --fill')).toEqual([]);
     // The expansion can hide behind a prefix too.
     expect(createTexts('rtk bypass env "$TOOL" pr create --fill')).toEqual([]);
+    // env -S re-parses its payload as the command line.
+    expect(createTexts('env -S "$CMD" gh pr create --fill')).toEqual([]);
+    expect(createTexts('env --split-string="$CMD gh pr create"')).toEqual([]);
+    expect(createTexts('rtk bypass env -iS "$CMD" gh pr create --fill')).toEqual([]);
+    // A non-expanding -S payload is re-parsed as the command line, with
+    // operands after it appended.
+    expect(createTexts("env -S 'gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -S 'gh pr' create --fill")).toEqual(["--fill"]);
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

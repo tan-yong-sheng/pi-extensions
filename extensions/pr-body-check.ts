@@ -231,6 +231,49 @@ function skipPrefixes(words: ShellWord[]): number {
   }
 }
 
+/** env's `-S`/`--split-string` payload is re-parsed as the command line,
+ * so it decides what actually runs. Collect each payload's text and
+ * whether the shell expands it — including short-option clusters like
+ * `-iS`, where the first value-taking letter (u/C/S) owns the rest of
+ * the token. */
+function splitStringPayloads(
+  words: ShellWord[],
+  end: number,
+): { text: string; expands: boolean }[] {
+  const out: { text: string; expands: boolean }[] = [];
+  for (let k = 0; k < end; k++) {
+    const word = words[k];
+    const w = word?.text ?? "";
+    if (w === "-S" || w === "--split-string") {
+      const p = words[k + 1];
+      if (p !== undefined) out.push({ text: p.text, expands: p.expands === true });
+      continue;
+    }
+    if (w.startsWith("--split-string=")) {
+      out.push({ text: w.slice("--split-string=".length), expands: word?.expands === true });
+      continue;
+    }
+    if (w.startsWith("-") && !w.startsWith("--") && w.length > 1) {
+      const chars = w.slice(1);
+      for (let c = 0; c < chars.length; c++) {
+        const ch = chars[c];
+        if (ch === "u" || ch === "C") break;
+        if (ch === "S") {
+          const attached = chars.slice(c + 1);
+          if (attached !== "") {
+            out.push({ text: attached, expands: word?.expands === true });
+          } else {
+            const p = words[k + 1];
+            if (p !== undefined) out.push({ text: p.text, expands: p.expands === true });
+          }
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** The command a shell's `-c` flag carries, if this segment is one. */
 function shellScript(words: ShellWord[], start: number): string | undefined {
   for (let i = start + 1; i < words.length; i++) {
@@ -246,6 +289,19 @@ function createInSegment(
   cwd: string,
 ): ParsedCreate | undefined {
   const i = skipPrefixes(words);
+  const splitPayloads = splitStringPayloads(words, i);
+  if (splitPayloads.some((p) => p.expands)) {
+    // `env -S "$CMD" gh pr create` — the payload names the real command;
+    // fail closed like an expanding command word.
+    return { args: [], cwd };
+  }
+  if (splitPayloads.length > 0) {
+    // env -S splits its payload into the command and its leading args;
+    // operands after it are appended. Recurse on the joined word list so
+    // `env -S 'gh pr' create --fill` is inspected like the real argv.
+    const inner = splitPayloads.flatMap((p) => splitWords(p.text));
+    return createInSegment([...inner, ...words.slice(i)], cwd);
+  }
   if (baseName(words[i]?.text ?? "") === "rtk") {
     return createInRtk(words, i, cwd);
   }

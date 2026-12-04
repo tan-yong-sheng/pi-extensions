@@ -1088,12 +1088,7 @@ function skipWrapper(
       // `env` short options cluster (`-iu GIT_DIR`, `-iC/dir`): walk the
       // letters so `-i` and a value-taking `-u`/`-C`/`-S` inside one token
       // are all honoured instead of the token ending the scan early.
-      if (
-        captureEnv &&
-        a.length > 2 &&
-        !a.startsWith("--") &&
-        /^-[A-Za-z0-9]+$/.test(a)
-      ) {
+      if (captureEnv && a.length > 2 && !a.startsWith("--")) {
         const chars = a.slice(1);
         let ok = true;
         let k = 0;
