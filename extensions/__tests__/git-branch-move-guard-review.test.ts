@@ -429,27 +429,23 @@ describe("the registered handler — the branch lookup honours an injected runne
     const repo = mkdtempSync(join(tmpdir(), "injected-runner-"));
     // `git init` is the call that picks the ref storage format, so an
     // operator with `init.defaultRefFormat=reftable` would get a repo with no
-    // loose refs and this fixture would stop reaching the fast path. Pin the
-    // config for init itself.
-    execFileSync("git", ["init", "-q"], {
-      cwd: repo,
-      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
-      stdio: "pipe",
-    });
-    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
-      cwd: repo,
-      env: fixtureEnv(),
-      stdio: "pipe",
-    });
+    // loose refs and this fixture would stop reaching the fast path. The
+    // commit below would fail outright under `commit.gpgSign=true`. Pin the
+    // global and system config for every call this fixture makes.
+    const gitIn = (...args: string[]): void => {
+      execFileSync("git", args, {
+        cwd: repo,
+        env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+        stdio: "pipe",
+      });
+    };
+    gitIn("init", "-q");
+    gitIn("symbolic-ref", "HEAD", "refs/heads/on-disk");
     // A commit, so the loose ref exists and the fast path WOULD answer. Without
     // it the fast path declines on its own and this test proves nothing.
     writeFileSync(join(repo, "a.txt"), "a");
-    execFileSync("git", ["add", "a.txt"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
-    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init"], {
-      cwd: repo,
-      env: fixtureEnv(),
-      stdio: "pipe",
-    });
+    gitIn("add", "a.txt");
+    gitIn("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
     expect(readBranchFromHead(repo)).toBe("on-disk");
 
     let handler:
