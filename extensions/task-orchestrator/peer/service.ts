@@ -361,13 +361,15 @@ export function createPeerService(opts: {
 			} catch {
 				// Best-effort: a mode change must never suppress rows on disk.
 			}
-			// Each pending row stores the frame and details (including text)
-			// separately. The frame itself is bounded by MAX_FRAME_BYTES and
-			// the sender metadata by MAX_REGISTRATION_BYTES; allow both copies
-			// for every row plus top-level JSON overhead, without a small cap
-			// that can discard a valid confirmed queue on restart.
+			// Each pending row stores the sender twice — `sender` and
+			// `details.from` serialize as two copies — plus the frame and
+			// details (including text) separately. The frame itself is
+			// bounded by MAX_FRAME_BYTES and each sender copy by
+			// MAX_REGISTRATION_BYTES; budget both copies for every row plus
+			// top-level JSON overhead, without a small cap that can discard
+			// a valid confirmed queue on restart.
 			const maxPendingBytes =
-				MAX_PENDING * (2 * MAX_FRAME_BYTES + MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
+				MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
 			if (stat.size > maxPendingBytes) return;
 			const raw = JSON.parse(readFileSync(fd, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
@@ -400,10 +402,16 @@ export function createPeerService(opts: {
 					!isWellFormedText(r.details.text) ||
 					!isWellFormedText(r.details.summary) ||
 					r.details.summary.trim() === "" ||
-					codePointLength(r.details.summary) > 200
+					// 200 code points is at most 400 UTF-16 units, so a longer
+					// string is certainly over — reject before counting.
+					r.details.summary.length > 400 ||
+					(r.details.summary.length > 200 && codePointLength(r.details.summary) > 200)
 				) {
 					continue;
 				}
+				// flushPendingOnce delivers details.text, not the frame, so
+				// bound its wire size the same way encodeFrame bounds a frame.
+				if (Buffer.byteLength(r.details.text) + 1 > MAX_FRAME_BYTES) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				// UTF-16 length bounds the code-point count from below by
 				// half, so a row over twice the limit is certainly over —
