@@ -26,9 +26,10 @@ binary resolution. This is an **alternative**, not a replacement.
 - **`tar` with xz support** — needed to extract `dcg` on **both** macOS and
   Linux. It ships with macOS and is usually present on Linux; without xz
   support the extraction fails.
-- **`sudo` + `dpkg`** are only needed for dependencies that ship as `.deb`
-  packages — none of the current binaries do; the installer still supports
-  that path for managed binaries added later.
+- **`sudo`, `dpkg-deb` and `dpkg`** are only needed if a dependency ships
+  as a `.deb` package — none of the current binaries do; the installer
+  still supports that path (`dpkg-deb -x` extracts, `sudo dpkg -i`
+  installs) for managed binaries added later.
 
 ## Quick start
 
@@ -43,8 +44,8 @@ bun lib/install-deps.ts --dry-run
 # Install every required binary
 bun lib/install-deps.ts
 
-# --include-managed exists for third-party-owned binaries (herdr, nono, …);
-# the contract defines none today, so the flag currently changes nothing
+# --include-managed installs binaries marked `managed` in the contract;
+# none are defined today, so the flag currently changes nothing
 
 # Install just one binary
 bun lib/install-deps.ts --only dcg
