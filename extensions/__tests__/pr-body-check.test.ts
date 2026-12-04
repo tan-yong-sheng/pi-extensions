@@ -396,6 +396,16 @@ describe("createArgs", () => {
     expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
     // sudo's -S is --stdin, not a split-string: the gate still sees gh.
     expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
+    // Other env options that take a value via `=` assign it to the option;
+    // they are not split-string payloads, so the create stays visible
+    // (regression: `env --chdir=/tmp gh pr create` hid the create and the
+    // blocking gate allowed it).
+    expect(createTexts("env --chdir=/tmp gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env --unset=FOO gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env --chdir=/tmp gh pr create --body-file b.md")).toEqual([
+      "--body-file",
+      "b.md",
+    ]);
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

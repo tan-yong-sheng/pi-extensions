@@ -264,9 +264,16 @@ function splitStringPayloads(words: ShellWord[]): {
       const eq = text.indexOf("=");
       const flag = eq > 0 ? text.slice(0, eq) : text;
       if (active === "env") {
+        // Only `--split-string=<payload>` carries a payload inline: every
+        // other env option that takes a value (`--chdir=/tmp`,
+        // `--unset=FOO`) assigns that value to the option, so treating it
+        // as a command line would splice the value in front of the real
+        // command and hide a `gh pr create` behind it.
         const payload =
           eq > 0
-            ? { text: text.slice(eq + 1), expands: word?.expands === true, wordIndex: -1 }
+            ? flag === "--split-string"
+              ? { text: text.slice(eq + 1), expands: word?.expands === true, wordIndex: -1 }
+              : undefined
             : flag === "-S" || flag === "--split-string"
               ? words[i + 1] === undefined
                 ? undefined
