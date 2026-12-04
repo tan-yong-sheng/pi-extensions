@@ -95,7 +95,7 @@ import {
   PROTECTED_BRANCHES,
 } from "./lib/git-command.ts";
 import { extractInnerCommands } from "./lib/shell-tokenize.ts";
-import { expandRtk } from "./git-trunk-commit-guard.ts";
+import { expandRtk } from "./lib/rtk-command.ts";
 
 export { PROTECTED_BRANCHES };
 
@@ -1049,18 +1049,25 @@ function updateRefMove(rest: string[]): Omit<BranchMove, "repo"> | null {
  * assignments seen in the wrapper prefix are carried: `GIT_DIR=` applies to
  * the nested git call (`sudo env GIT_DIR=/x git switch feat` targets /x),
  * and other assignments are dropped (they cannot redirect git). `env -C
- * <dir>` is carried through to the git parsing as `workDir`. */
+ * <dir>` is carried through to the git parsing as `workDir`. `envGitDir` is
+ * the segment's `GIT_DIR=` prefix and `carry` accumulates context across
+ * nested wrappers so it also reaches a wrapped `rtk` payload, which runs in
+ * the same environment. */
 function skipWrapper(
   toks: string[],
   i: number,
   head: string,
   movesOut: BranchMove[],
   segmentCwd: CwdState,
+  envGitDir: string | undefined,
+  carry: CarryCtx,
 ): number {
   const valueFlags = WRAPPER_VALUE_FLAGS[head] ?? new Set<string>();
   let j = i + 1;
-  let wrappedGitDir: string | undefined;
-  let workDir: string | undefined;
+  // Inherit what outer wrappers already carried (`env -C /a sudo env -C /b`):
+  // -C dirs accumulate onto the chain and an inner env GIT_DIR= overrides.
+  let wrappedGitDir = carry.envGitDir;
+  let workDir = carry.workDir;
   // True once a value-taking flag has consumed the positional that a slot
   // wrapper would otherwise eat. `taskset -c 0` fills the mask slot with `0`,
   // so the token after it is the wrapped command, not another positional.
@@ -1077,9 +1084,9 @@ function skipWrapper(
       j++; // past the flag token itself
       const slot = payloadSlot(head, a, valueFlags);
       if (slot !== undefined && slot !== null) {
-        movesOut.push(...findBranchMovesIn(slot, segmentCwd));
+        movesOut.push(...findBranchMovesIn(slot, cwdWithWorkDir(segmentCwd, workDir), wrappedGitDir ?? envGitDir));
       } else if (slot === null) {
-        movesOut.push(...findBranchMovesIn(toks[j] ?? "", segmentCwd));
+        movesOut.push(...findBranchMovesIn(toks[j] ?? "", cwdWithWorkDir(segmentCwd, workDir), wrappedGitDir ?? envGitDir));
         j++; // consume the payload token
       } else if (captureEnv && (name === "-C" || name === "--chdir")) {
         // `env -C <dir>` sets the working directory for the command.
@@ -1119,7 +1126,7 @@ function skipWrapper(
       if (head === "flock" && (toks[j] === "-c" || toks[j] === "--command")) {
         const script = toks[j + 1];
         if (script !== undefined) {
-          movesOut.push(...evalPayloadMoves(script, segmentCwd));
+          movesOut.push(...evalPayloadMoves(script, cwdWithWorkDir(segmentCwd, workDir), wrappedGitDir ?? envGitDir));
         }
         return toks.length;
       }
@@ -1134,17 +1141,17 @@ function skipWrapper(
     }
     break;
   }
-  // The wrapped command is `git` with a carried GIT_DIR: parse it as one.
-  // Pass workDir too when `-C` was also captured.
-  if (wrappedGitDir !== undefined && baseName(toks[j] ?? "") === "git") {
-    parseGitCallWithWorkDir(toks, j, movesOut, wrappedGitDir, workDir, segmentCwd);
-    return toks.length;
-  }
-  // The wrapped command may also be `git` with a carried workDir from `env -C`.
+  // The wrapped command is `git`: parse it with the carried GIT_DIR (an
+  // inner env assignment wins over the segment prefix) and the accumulated
+  // `env -C` chain.
   if (baseName(toks[j] ?? "") === "git") {
-    parseGitCallWithWorkDir(toks, j, movesOut, wrappedGitDir, workDir, segmentCwd);
+    parseGitCallWithWorkDir(toks, j, movesOut, wrappedGitDir ?? envGitDir, workDir, segmentCwd);
     return toks.length;
   }
+  // Not git: hand the accumulated context to the wrapped command — an rtk
+  // payload or a nested wrapper runs in the same environment.
+  carry.envGitDir = wrappedGitDir;
+  carry.workDir = workDir;
   return j;
 }
 
@@ -1159,21 +1166,11 @@ function isEnvAssignment(t: string): boolean {
 
 /** Parse the git invocation starting at toks[i]; append its branch move, if any.
  * `envGitDir` is a `GIT_DIR=` prefix seen earlier in the segment; an explicit
- * `-C`/`--git-dir` wins over it. `segmentCwd` is the shell cwd the move runs
- * under (after `cd`/`pushd` tracking). The alias table comes from the call's
- * own `-c alias.name=...` globals (shared helper: same expansion as the
- * trunk guard, so `git -c alias.co='checkout feat' co` is seen as a move). */
-function parseGitCall(
-  toks: string[],
-  i: number,
-  out: BranchMove[],
-  envGitDir: string | undefined,
-  segmentCwd: CwdState,
-): void {
-  parseGitCallWithWorkDir(toks, i, out, envGitDir, undefined, segmentCwd);
-}
-
-/** Like parseGitCall, but with an initial workDir from `env -C`. */
+ * `-C`/`--git-dir` wins over it. `envWorkDir` is an `env -C` chain carried
+ * through wrappers. `segmentCwd` is the shell cwd the move runs under (after
+ * `cd`/`pushd` tracking). The alias table comes from the call's own
+ * `-c alias.name=...` globals (shared helper: same expansion as the trunk
+ * guard, so `git -c alias.co='checkout feat' co` is seen as a move). */
 function parseGitCallWithWorkDir(
   toks: string[],
   i: number,
@@ -1471,18 +1468,42 @@ const SHELL_KEYWORDS = new Set([
  * Both the top-level scanner and the inner scanner used for payloads and
  * `$(...)` route through here, so neither path can skip the check.
  */
-function evalPayloadMoves(payload: string, cwd: CwdState): BranchMove[] {
+/** Repo context carried through wrapper chains (`env -C`, `env GIT_DIR=`,
+ * `sudo env …`) into the command they wrap — including an rtk payload,
+ * which runs in the same environment and working directory. */
+interface CarryCtx {
+  /** GIT_DIR= carried by an env wrapper; an inner assignment overrides. */
+  envGitDir?: string;
+  /** Accumulated `env -C` chain; relative entries resolve against the
+   * segment cwd, absolute entries reset (same rule as git `-C`). */
+  workDir?: string;
+}
+
+/** The cwd a wrapped command's payload runs under once carried `env -C`
+ * dirs are applied. Opaque dirs fail closed; an already-unresolved base
+ * stays unresolved. */
+function cwdWithWorkDir(cwd: CwdState, workDir: string | undefined): CwdState {
+  if (workDir === undefined) return cwd;
+  if (isOpaque(workDir)) {
+    return { path: cwd.path, unresolved: cwd.unresolved ?? "unresolvable repository target" };
+  }
+  if (cwd.unresolved !== undefined) return cwd;
+  if (cwd.path === "") return { path: workDir };
+  return { path: resolve(cwd.path, workDir) };
+}
+
+function evalPayloadMoves(payload: string, cwd: CwdState, inheritedGitDir?: string): BranchMove[] {
   if (isOpaque(payload)) {
     return [
       {
         target: "an eval payload with unresolved expansion",
         landsOnProtected: null,
         unknownLanding: true,
-        repo: { cwd: cwd.path },
+        repo: { cwd: cwd.path, gitDir: inheritedGitDir },
       },
     ];
   }
-  return findBranchMovesIn(payload, cwd);
+  return findBranchMovesIn(payload, cwd, inheritedGitDir);
 }
 
 /**
@@ -1493,14 +1514,31 @@ function evalPayloadMoves(payload: string, cwd: CwdState): BranchMove[] {
  * executor `-c`/`--shell` payloads are rescanned as shell text like
  * `eval`. Help/version flags print and exit, ending the scan.
  */
-function expandRtkMove(toks: string[], i: number, moves: BranchMove[], cur: CwdState): number {
+function expandRtkMove(
+  toks: string[],
+  i: number,
+  moves: BranchMove[],
+  cur: CwdState,
+  envGitDir: string | undefined,
+  carry: CarryCtx,
+): number {
   const expanded = expandRtk(toks.slice(i));
   if (expanded === null) return toks.length;
   if ("scan" in expanded) {
-    moves.push(...evalPayloadMoves(expanded.scan, cur));
+    // The payload shell inherits rtk's environment: `env -C`/`GIT_DIR=`
+    // carried into rtk apply inside it too.
+    moves.push(
+      ...evalPayloadMoves(
+        expanded.scan,
+        cwdWithWorkDir(cur, carry.workDir),
+        carry.envGitDir ?? envGitDir,
+      ),
+    );
     return toks.length;
   }
   if (expanded.tokens.length === 0) return toks.length;
+  // Executor argv splices back into the walk, so the carried context and the
+  // segment envGitDir reach the inner command through the normal dispatch.
   toks.splice(i, toks.length - i, ...expanded.tokens);
   return i;
 }
@@ -1539,6 +1577,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
     const toks = splitTokens(seg);
     let i = 0;
     let envGitDir: string | undefined; // GIT_DIR= prefix applying to this segment
+    const carry: CarryCtx = {}; // env -C/GIT_DIR carried through wrappers into the command
     while (i < toks.length) {
       const t = toks[i];
       if (isEnvAssignment(t)) {
@@ -1551,19 +1590,19 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         continue;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
-        cur = applyCd(toks.slice(i), cur);
+        cur = applyCd(toks.slice(i), cwdWithWorkDir(cur, carry.workDir));
         break;
       }
       if (baseName(t) === "git") {
-        parseGitCall(toks, i, out, envGitDir, cur);
+        parseGitCallWithWorkDir(toks, i, out, carry.envGitDir ?? envGitDir, carry.workDir, cur);
         break;
       }
       if (baseName(t) === "rtk") {
-        i = expandRtkMove(toks, i, out, cur);
+        i = expandRtkMove(toks, i, out, cur, envGitDir, carry);
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
-        i = skipWrapper(toks, i, t, out, cur);
+        i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
       }
       // A bare word that is a shell with a command payload (bash/sh/dash/zsh):
@@ -1573,7 +1612,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         // `eval` takes the rest of the tokens as a command (no flag needed).
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
-          out.push(...evalPayloadMoves(rest, cur));
+          out.push(...evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carry.envGitDir ?? envGitDir));
           break;
         }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
@@ -1581,7 +1620,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
           const a = toks[k];
           const slot = payloadSlot(t, a, valueFlags);
           if (slot !== undefined) {
-            out.push(...findBranchMovesIn(slot ?? toks[k + 1] ?? "", cur));
+            out.push(...findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carry.envGitDir ?? envGitDir));
             break;
           }
           if (a.startsWith("-") && a !== "-") {
@@ -1608,8 +1647,10 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
   return out;
 }
 
-/** Inner scan used for payloads and `$(...)`: same segment walk, fresh entry. */
-function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
+/** Inner scan used for payloads and `$(...)`: same segment walk, fresh entry.
+ * `inheritedGitDir` is a GIT_DIR carried into the payload's environment (an
+ * `env GIT_DIR=` wrapper around the shell), applying to every segment. */
+function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: string): BranchMove[] {
   const out: BranchMove[] = [];
   let cur: CwdState = { ...start };
   const stack: CwdState[] = [];
@@ -1625,12 +1666,15 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
     if (seg === "{") continue;
     for (const inner of extractInnerCommands(seg)) {
       const saved = cur;
-      for (const move of findBranchMovesIn(inner, cur)) out.push(move);
+      for (const move of findBranchMovesIn(inner, cur, inheritedGitDir)) out.push(move);
       cur = saved;
     }
     const toks = splitTokens(seg);
     let i = 0;
-    let envGitDir: string | undefined;
+    // A GIT_DIR carried into this payload's environment applies to every
+    // segment; a segment's own `GIT_DIR=` prefix overrides it.
+    let envGitDir: string | undefined = inheritedGitDir;
+    const carry: CarryCtx = {};
     while (i < toks.length) {
       const t = toks[i];
       if (isEnvAssignment(t)) {
@@ -1643,19 +1687,19 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
         continue;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
-        cur = applyCd(toks.slice(i), cur);
+        cur = applyCd(toks.slice(i), cwdWithWorkDir(cur, carry.workDir));
         break;
       }
       if (baseName(t) === "git") {
-        parseGitCall(toks, i, out, envGitDir, cur);
+        parseGitCallWithWorkDir(toks, i, out, carry.envGitDir ?? envGitDir, carry.workDir, cur);
         break;
       }
       if (baseName(t) === "rtk") {
-        i = expandRtkMove(toks, i, out, cur);
+        i = expandRtkMove(toks, i, out, cur, envGitDir, carry);
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
-        i = skipWrapper(toks, i, t, out, cur);
+        i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
       }
       const payloadFlags = PAYLOAD_FLAGS[t];
@@ -1664,7 +1708,7 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
           const saved = cur;
-          for (const move of evalPayloadMoves(rest, cur)) out.push(move);
+          for (const move of evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carry.envGitDir ?? envGitDir)) out.push(move);
           cur = saved;
           break;
         }
@@ -1674,7 +1718,7 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
           const slot = payloadSlot(t, a, valueFlags);
           if (slot !== undefined) {
             const saved = cur;
-            for (const move of findBranchMovesIn(slot ?? toks[k + 1] ?? "", cur)) out.push(move);
+            for (const move of findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carry.envGitDir ?? envGitDir)) out.push(move);
             cur = saved;
             break;
           }

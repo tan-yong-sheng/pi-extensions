@@ -106,12 +106,18 @@ export function dcgInput(command: string): string {
   const segments = splitSegments(command);
   let changed = false;
   const out = segments.map((seg) => {
-    const unwrapped = unwrapPrefixes(splitTokens(seg));
-    if (!unwrapped.rtk) return seg;
-    changed = true;
-    if (unwrapped.scans.length > 0) return unwrapped.scans.join(" ; ");
-    if (unwrapped.rest.length === 0) return ":"; // help/version: runs nothing
-    return unwrapped.rest.map(shellQuote).join(" ");
+    let current = seg;
+    for (;;) {
+      const unwrapped = unwrapPrefixes(splitTokens(current));
+      if (!unwrapped.rtk) return current;
+      changed = true;
+      if (unwrapped.scans.length > 0) {
+        current = unwrapped.scans.join(" ; ");
+        continue;
+      }
+      if (unwrapped.rest.length === 0) return ":"; // help/version: runs nothing
+      current = unwrapped.rest.map(shellQuote).join(" ");
+    }
   });
   return changed ? out.join(" ; ") : command;
 }

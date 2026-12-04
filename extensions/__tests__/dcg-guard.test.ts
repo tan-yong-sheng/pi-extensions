@@ -52,6 +52,14 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
     expect(dcgInput(`rtk err --shell bash "chmod -R 777 /tmp/x"`)).toBe("chmod -R 777 /tmp/x");
   });
 
+  it("expands nested rtk inside an rtk shell payload", () => {
+    expect(dcgInput(`rtk run -c 'rtk git push --force'`)).toBe("git push --force");
+    expect(dcgInput(`rtk run -c 'rtk run -c "git reset --hard"'`)).toBe("git reset --hard");
+    expect(dcgInput(`rtk err --shell bash 'echo $(rtk git push --force)'`)).toBe(
+      "echo $(rtk git push --force)"
+    );
+  });
+
   it("keeps other segments verbatim and joins with ;", () => {
     expect(dcgInput("rtk git push -f && echo done")).toBe("git push -f ; echo done");
     // `rtk --help` expands to nothing and passes through; dcg matches no rule on it.

@@ -35,7 +35,7 @@ import { runGh } from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
-import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./git-trunk-commit-guard.ts";
+import { expandRtk, RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./lib/rtk-command.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;
@@ -269,8 +269,8 @@ function createInSegment(
  * tool's words straight through (`rtk gh pr create`), executor argv forms
  * run the words after their flags (`rtk bypass gh pr create`), and
  * `-c`/`--command` or `--shell` forms carry the command as one string.
- * The flag tables are shared with git-trunk-commit-guard so the two
- * parsers cannot drift on what rtk accepts.
+ * The flag tables live in lib/rtk-command.ts so standalone consumers do
+ * not have to load git-trunk-commit-guard.ts.
  */
 function createInRtk(
   words: ShellWord[],
@@ -285,8 +285,14 @@ function createInRtk(
     if (!t.startsWith("-") || t === "-") break;
     j++;
   }
-  const sub = baseName(words[j]?.text ?? "");
+  const commandWord = words[j];
+  const sub = baseName(commandWord?.text ?? "");
   if (j >= words.length || sub === "") return undefined;
+  if (commandWord?.expands === true) {
+    // A shell-expanded command word (`rtk "$TOOL" pr create`) cannot be
+    // inspected; fail closed like an expanding `-c` payload.
+    return { args: [], cwd };
+  }
   if (!RTK_EXECUTORS.has(sub)) {
     // Proxy subcommand: the named tool is the command (`rtk gh pr create`).
     return createInSegment(words.slice(j), cwd);

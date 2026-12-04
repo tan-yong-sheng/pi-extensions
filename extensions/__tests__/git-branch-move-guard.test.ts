@@ -506,6 +506,16 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(targetOf("rtk err --help")).toBe(null);
     // Quoted argv without --shell is a program name with spaces.
     expect(targetOf(`rtk err "git switch feat"`)).toBe(null);
+    // Executor payloads can nest another rtk invocation.
+    expect(targetOf(`rtk run -c 'rtk git switch feat'`)).toBe("feat");
+    expect(targetOf(`rtk run -c 'rtk run -c "git switch feat"'`)).toBe("feat");
+    // `env -C`/`GIT_DIR=` prefixes reach the wrapped git through rtk.
+    expect(
+      findBranchMoves("env -C /proj rtk git switch feat", "/sess").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    expect(
+      findBranchMoves("GIT_DIR=/proj/.git rtk git switch feat", "/sess").map((m) => m.repo.gitDir)
+    ).toEqual(["/proj/.git"]);
   });
   it("carries GIT_DIR through env wrappers", () => {
     // `env` wrapping git (directly or under sudo) must not drop the
