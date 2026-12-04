@@ -24,8 +24,8 @@ history. Keep it lean. Promote first, trim second.
   fixed 51 minutes later in #261) and one with no review at all (#196, four
   defects fixed three days later in #285). Review status did not predict
   rework: 59% reviewed vs 41% unreviewed.
-- 2026-11-30 -> 2026-12-04: 33 commits, 22 merged PRs (#292-#317; #306 was
-  closed unmerged). The reviewed-through marker still pointed at rewritten-away
+- 2026-11-30 -> 2026-12-04: 33 commits, 22 merged PRs (#292-#317; #294-296 are
+  issues, #306 was closed unmerged). The reviewed-through marker still pointed at rewritten-away
   95e6806; packaging (#311-#316) needed same-day follow-ups; several
   policy-sensitive PRs merged without formal review. This pass fixed a
   cross-repo/enterprise repo bug in pr-body-check and tightened peer-pending

@@ -83,8 +83,8 @@ describe("ciNotice", () => {
     const note = ciNotice({ number: 232, slug: "o/r" }, "push");
     expect(note).toContain("PR #232 (o/r)");
     // Env-independent: the command is plain `gh pr checks --watch`.
-    expect(note).toContain("gh pr checks 232 --repo o/r --watch");
-    expect(note).toContain("--repo o/r");
+    expect(note).toContain("gh pr checks 232 --repo github.com/o/r --watch");
+    expect(note).toContain("--repo github.com/o/r");
     expect(note).toContain("do not poll");
   });
 
@@ -137,7 +137,7 @@ describe("pr-ci-notice tool_result hook", () => {
     };
     expect(out.content).toHaveLength(2);
     expect(out.content[1].text).toContain("PR #232");
-    expect(out.content[1].text).toContain("gh pr checks 232 --repo tan-yong-sheng/pi-extensions --watch");
+    expect(out.content[1].text).toContain("gh pr checks 232 --repo github.com/tan-yong-sheng/pi-extensions --watch");
     expect(out.structuredContent).toEqual({ exit_code: 0 });
   });
 

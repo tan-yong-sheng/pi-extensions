@@ -233,7 +233,7 @@ describe("prBodyNote", () => {
 describe("pr-body-check tool_result handler", () => {
   it("appends a note naming the missing sections", async () => {
     const { result, calls } = await fireCreate("## Summary\n\nAdds a thing.\n");
-    expect(calls).toEqual([["pr", "view", "42", "--json", "body", "--repo", "acme/widgets"]]);
+    expect(calls).toEqual([["pr", "view", "42", "--json", "body", "--repo", "github.com/acme/widgets"]]);
     const text = textOf(result);
     expect(text).toContain("PR #42");
     expect(text).toContain("Evidence, Testing, Risk, How to revert, Merge Danger");

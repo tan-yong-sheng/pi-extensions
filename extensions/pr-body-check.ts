@@ -609,9 +609,9 @@ export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunG
     const created = prFromCreateOutput(bashOutputText(event));
     if (!created) return;
 
-    const repo = created.host && created.host !== "github.com"
-      ? `${created.host}/${created.slug}`
-      : created.slug;
+    // Always pass HOST/OWNER/REPO: a bare OWNER/REPO would be resolved against
+    // GH_HOST when the create ran under `GH_HOST=ghe ...`.
+    const repo = `${created.host}/${created.slug}`;
     const body = await fetchPrBody(created.number, ctx.cwd, runGh, repo);
     if (body === undefined) return;
 

@@ -125,7 +125,8 @@ export async function pushedPr(cwd: string, runGh: RunGh): Promise<NoticedPr | u
 export function ciNotice(pr: NoticedPr, source: "push" | "create"): string {
   const where = pr.slug ? ` (${pr.slug})` : "";
   const verb = source === "create" ? "opened" : "pushed";
-  const repo = pr.slug ? (pr.host ? `${pr.host}/${pr.slug}` : pr.slug) : undefined;
+  // HOST/OWNER/REPO keeps `gh pr checks` on the same host even when GH_HOST is set.
+  const repo = pr.slug ? `${pr.host ?? "github.com"}/${pr.slug}` : undefined;
   return (
     `[pr-ci-notice] PR #${pr.number}${where} ${verb}; CI runs now. ` +
     `Wait for it before merging: \`${prWaitCommand(pr.number, repo)}\`. ` +
