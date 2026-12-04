@@ -95,7 +95,7 @@ describe("findCommitSites", () => {
       'rtk err --shell bash "git commit -m hi"',
       "rtk err -- git commit -m hi",
       "rtk err rtk git commit -m hi",
-      "rtk bypass --shell bash git commit -m hi",
+      "rtk bypass --skip-env git commit -m hi",
     ]) {
       expect(findCommitSites(cmd, cwd), cmd).toHaveLength(1);
     }
@@ -113,6 +113,11 @@ describe("findCommitSites", () => {
       // with spaces, not a shell command.
       'rtk err "git commit -m hi"',
       'rtk err "git commit -m hi" --raw',
+      // bypass/proxy have no --shell flag (verified against `rtk bypass
+      // --help`): rtk rejects the invocation, and the parser skips
+      // `--shell` as an unknown flag so `bash` becomes the head — no
+      // commit site is reported for a command that never runs.
+      "rtk bypass --shell bash git commit -m hi",
     ]) {
       expect(findCommitSites(cmd, cwd), cmd).toHaveLength(0);
     }

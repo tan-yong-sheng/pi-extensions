@@ -199,8 +199,8 @@ const RTK_EXECUTOR_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   summary: new Set(["--shell"]),
   test: new Set(["--shell"]),
   run: new Set(["-c", "--command", "--shell"]),
-  bypass: new Set(["--shell"]),
-  proxy: new Set(["--shell"]),
+  // bypass/proxy take only --skip-env; `--shell` is not a value flag there,
+  // so it is skipped like any unknown flag and the argv after it is scanned.
 };
 
 function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | null {
