@@ -230,7 +230,12 @@ export class JsonRpcClient {
     }) as ChildProcessWithoutNullStreams;
 
     proc.stdout.setEncoding("utf8");
-    proc.stdout.on("data", (chunk: string) => this.onData(chunk));
+    // Gated like the exit handlers: a chunk from a stopped process must not
+    // reach the buffer of the process that replaced it.
+    proc.stdout.on("data", (chunk: string) => {
+      if (this.proc !== proc) return;
+      this.onData(chunk);
+    });
 
     // stderr is drained so a chatty peer cannot fill the pipe buffer and
     // deadlock the process. Its content is not part of the contract.
@@ -281,12 +286,20 @@ export class JsonRpcClient {
       let response: JsonRpcResponseLike;
       try {
         const parsed: unknown = JSON.parse(line);
-        // `null`, a number or a bare array parses cleanly and then throws on
-        // the first property read. That read happens in a stream listener, so
-        // the throw would escape as an uncaught exception: the pending call
-        // would never settle and the host could go down with it.
+        // A number or a string parses cleanly and then reads as `undefined`
+        // fields, so the shape checks below catch it; `null` and an array
+        // throw on the first property read, and that read happens in a stream
+        // listener, where the throw would escape as an uncaught exception and
+        // leave the pending call unsettled.
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
           throw new Error("not a json-rpc object");
+        }
+        const envelope = parsed as Record<string, unknown>;
+        // A response that is not JSON-RPC 2.0, or that carries both a result
+        // and an error, is not a response this client can deliver.
+        if (envelope.jsonrpc !== "2.0") throw new Error("not json-rpc 2.0");
+        if (("result" in envelope) === ("error" in envelope)) {
+          throw new Error("response needs exactly one of result and error");
         }
         response = parsed as JsonRpcResponseLike;
       } catch {

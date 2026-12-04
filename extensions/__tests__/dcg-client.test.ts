@@ -75,6 +75,29 @@ describe("JsonRpcClient", () => {
     client.stop();
   }, 15_000);
 
+  it("rejects a line that is not a JSON-RPC 2.0 response", async () => {
+    // `null` and `[]` throw on the first property read, which would escape a
+    // stream listener as an uncaught exception; a response with no result and
+    // no error, or with both, has nothing to deliver. Every one of them must
+    // fail the pending call instead of settling it with garbage.
+    const lines = [
+      "null",
+      "[]",
+      '{"jsonrpc":"2.0","id":"r1"}',
+      '{"jsonrpc":"2.0","id":"r1","result":1,"error":{"code":1,"message":"x"}}',
+      '{"jsonrpc":"1.0","id":"r1","result":1}',
+    ];
+    for (const line of lines) {
+      const client = new JsonRpcClient({
+        command: "/bin/sh",
+        args: ["-c", `echo '${line}'`],
+        timeoutMs: 2000,
+      });
+      await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+      client.stop();
+    }
+  }, 15_000);
+
   it("rejects when the peer never answers", async () => {
     const client = new JsonRpcClient({
       command: "/bin/sh",
@@ -87,15 +110,22 @@ describe("JsonRpcClient", () => {
 
   it("rejects an in-flight request when stop() is called", async () => {
     // session_shutdown stops the client. A decision still in flight must
-    // settle, or the guard hangs on a shutdown that races a tool call.
+    // settle, or the guard hangs on a shutdown that races a tool call. The
+    // request has to be on the wire before stop() runs: without the wait the
+    // queue has not even reached `callOnce`, and the rejection would come
+    // from the closed-client guard rather than from stop() settling it.
     const client = new JsonRpcClient({
       command: "/bin/sh",
       args: ["-c", "sleep 10"],
       timeoutMs: 60_000,
     });
     const pending = client.call("initialize", {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const startedAt = Date.now();
     client.stop();
     await expect(pending).rejects.toThrow(/stopped/);
+    // 60 s timeout, so a prompt rejection is stop() doing the settling.
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
   }, 15_000);
 
   it("serialises concurrent calls so each one gets its own response", async () => {

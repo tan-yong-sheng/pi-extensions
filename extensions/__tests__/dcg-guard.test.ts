@@ -191,10 +191,36 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
     expect(warm.reason).toBe("");
   }, 60_000);
 
-  it("keeps answering after one command was denied", async () => {
-    await decide("rm -rf ~/Documents");
-    const warm = await decide("git status");
-    expect(warm.blocked).toBe(false);
+  it("keeps answering on the same guard instance after one command was denied", async () => {
+    // One wire() for both calls. With a fresh guard per call this would pass
+    // even if a deny wedged the shared server, which is the case it exists
+    // to rule out.
+    const { handlers, shutdown } = wire();
+    const run = async (command: string) =>
+      (await handlers[0]?.({ toolName: "bash", input: { command } }, ctx)) as
+        | { block?: boolean }
+        | undefined;
+    try {
+      expect((await run("rm -rf ~/Documents"))?.block).toBe(true);
+      expect((await run("git status"))?.block).toBeFalsy();
+    } finally {
+      shutdown();
+    }
+  }, 60_000);
+
+  it("keeps the same server alive across a deny", async () => {
+    // The guard falls back to spawning when the warm path throws, so the
+    // guard-level test above cannot tell a surviving server from a rebuilt
+    // one. `running` can: a deny that killed the process would clear it.
+    const client = new DcgClient({ bin: DCG_BIN });
+    try {
+      expect((await client.check("rm -rf ~/Documents")).allowed).toBe(false);
+      expect(client.running).toBe(true);
+      expect((await client.check("git status")).allowed).toBe(true);
+      expect(client.running).toBe(true);
+    } finally {
+      client.stop();
+    }
   }, 60_000);
 });
 

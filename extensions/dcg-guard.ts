@@ -25,8 +25,10 @@ const MAX_REASON_CHARS = 1200;
 
 /** The denial text shown to the model: the reason, its rule id, and a bound. */
 function denialReason(reason: string, ruleId?: string | null): string {
-  const full = ruleId ? `${reason} [${ruleId}]` : reason;
-  return boundedText(full, MAX_REASON_CHARS, "dcg reason");
+  // Bound the reason itself, then append the rule id, so the id always
+  // survives: it is short, and it is what a user quotes in a bug report.
+  const bounded = boundedText(reason, MAX_REASON_CHARS, "dcg reason");
+  return ruleId ? `${bounded} [${ruleId}]` : bounded;
 }
 
 /**
@@ -45,7 +47,13 @@ function denialReason(reason: string, ruleId?: string | null): string {
 function dcgBin(): string {
   const override = process.env[DCG_ENV_VAR]?.trim();
   if (override) return override;
-  if (resolvedBin === null) resolvedBin = resolveExecutable({ names: DCG_NAME }) ?? DCG_NAME;
+  if (resolvedBin === null) {
+    // Only a hit is cached: a miss is worth retrying once the user installs
+    // dcg mid-session, and a stale miss would pin the bare name for good.
+    const found = resolveExecutable({ names: DCG_NAME });
+    if (found === null) return DCG_NAME;
+    resolvedBin = found;
+  }
   return resolvedBin;
 }
 
@@ -103,8 +111,11 @@ function dcgServer(): DcgClient {
  * is the caller's signal to fall back to the spawn path.
  */
 async function dcgDecisionFromServer(command: string): Promise<Decision | null> {
+  // Hold the instance: a concurrent call can replace `server` while this one
+  // is waiting, and the failure path must not stop the replacement.
+  const instance = dcgServer();
   try {
-    const verdict = await dcgServer().check(command, "posix");
+    const verdict = await instance.check(command, "posix");
     if (verdict.allowed) return { deny: false, reason: "" };
     const reason = verdict.reason ?? "Blocked by dcg (destructive command).";
     // A parse failure is not evidence of a destructive command; fail open.
@@ -113,8 +124,8 @@ async function dcgDecisionFromServer(command: string): Promise<Decision | null> 
   } catch {
     // The server is unreachable or misbehaving. Drop it so the next call
     // rebuilds it, and let the caller fall back.
-    server?.stop();
-    server = null;
+    instance.stop();
+    if (server === instance) server = null;
     return null;
   }
 }
