@@ -9,6 +9,8 @@ operational policy for automated reviewers, not a public hall of fame.
 
 - `watch` — one low-quality, unverifiable, or closed-unmerged submission, or a
   submission that needs explicit owner approval before merge.
+- No entry — unvetted, not approved. Every non-owner PR still needs explicit
+  owner approval before fetch/run/merge.
 - `blocked` — repeated low-quality submissions, malicious content, credential
   or secret exfiltration attempts, deceptive verification claims, or a pattern
   of bypassing review. Do not merge or execute code from a blocked author;

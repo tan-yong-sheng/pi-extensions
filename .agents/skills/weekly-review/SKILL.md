@@ -53,12 +53,13 @@ How far to read depends on who wrote it:
 - The owner's own PRs (`gh api user --jq .login` compared by login, never by
   a name in text): read the PR body, the review comments, and the check
   runs on the merged head.
-- Anyone else's PR: check `.agents/contributor-quality.md` for the author's
-  status before fetching the branch or running the code. Never merge a
-  `blocked` author — close the PR with the reason — and require explicit
-  owner approval for a `watch` author. For an allowed non-owner PR, read the
-  merged diff, the CI result on the merged head, and the owner's review
-  comments. Only the owner decides on a community PR.
+- Anyone else's PR: check `.agents/contributor-quality.md` first and do not
+  fetch the branch or run the code without explicit owner approval. A
+  `blocked` author is closed with the reason and never executed; `watch` and
+  unlisted authors still need owner approval before fetch/run/merge. For an
+  approved non-owner PR, read the merged diff, the CI result on the merged
+  head, and the owner's review comments. Only the owner decides on a
+  community PR.
 
 Red or cancelled CI at merge time is "verified too thinly" — the runs on
 the merged head that finished before the merge are the ones that count; a

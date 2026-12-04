@@ -9,7 +9,7 @@
 // without a Pi runtime and reused by any host that implements the seams.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	DeliveryError,
@@ -288,16 +288,15 @@ export function createPeerService(opts: {
 		`${opts.session.id.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(opts.session.id).digest("hex").slice(0, 12)}.json`,
 	);
 
-	function restrictPendingPermissions() {
+	let pendingDirModeEnsured = false;
+
+	function ensurePendingDirMode() {
+		if (pendingDirModeEnsured) return;
 		try {
 			chmodSync(pendingDir, 0o700);
-			for (const name of readdirSync(pendingDir)) {
-				if (name.endsWith(".json") || name.endsWith(".tmp")) {
-					chmodSync(join(pendingDir, name), 0o600);
-				}
-			}
+			pendingDirModeEnsured = true;
 		} catch {
-			// Best-effort: a missing dir or unreadable entry must not stop the service.
+			// Best-effort: a missing dir must not stop the service.
 		}
 	}
 
@@ -305,11 +304,11 @@ export function createPeerService(opts: {
 		try {
 			if (pending.length === 0) {
 				rmSync(pendingFile, { force: true });
-				restrictPendingPermissions();
+				ensurePendingDirMode();
 				return;
 			}
 			mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
-			restrictPendingPermissions();
+			ensurePendingDirMode();
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
 			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
@@ -321,8 +320,9 @@ export function createPeerService(opts: {
 	}
 
 	function loadPending() {
-		restrictPendingPermissions();
+		ensurePendingDirMode();
 		try {
+			chmodSync(pendingFile, 0o600);
 			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
