@@ -32,8 +32,15 @@ describe("peerActivityAnnotations", () => {
 		const annotations = peerActivityAnnotations(peers, tasks);
 		expect(annotations.get("inst-a")).toBe(" activity=running:1,queued:1");
 		expect(annotations.get("inst-b")).toBe(" activity=paused:1,stashed:1");
-		expect(annotations.get("inst-c")).toBe(" activity=none");
-		expect(annotations.get("inst-d")).toBe(" activity=none");
+		// A peer with no active managed tasks gets NO entry — the row stays
+		// clean rather than reporting an "activity=none" placeholder.
+		expect(annotations.has("inst-c")).toBe(false);
+		expect(annotations.has("inst-d")).toBe(false);
+	});
+
+	test("returns no entries when no peer has active tasks", () => {
+		const tasks = [task(1, "pi-session:peer-a;completion:follow-up", { Done: { result: "success" } })];
+		expect(peerActivityAnnotations(peers, tasks).size).toBe(0);
 	});
 
 	test("counts subagent tasks under their parent session label", () => {
