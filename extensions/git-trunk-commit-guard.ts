@@ -191,10 +191,10 @@ function slotWrapperInner(
  * subcommands (`rewrite`, `init`, …) keep their own head and match
  * nothing; `-h`/`--help` and `-V`/`--version` print and exit.
  */
-const RTK_EXECUTORS = new Set(["err", "summary", "test", "run", "bypass", "proxy"]);
+export const RTK_EXECUTORS = new Set(["err", "summary", "test", "run", "bypass", "proxy"]);
 
 /** Executor subcommand flags that consume a following value token. */
-const RTK_EXECUTOR_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
+export const RTK_EXECUTOR_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   err: new Set(["--shell"]),
   summary: new Set(["--shell"]),
   test: new Set(["--shell"]),
@@ -203,7 +203,7 @@ const RTK_EXECUTOR_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
   // so it is skipped like any unknown flag and the argv after it is scanned.
 };
 
-function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | null {
+export function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | null {
   let i = 1;
   // Global flags sit before the subcommand.
   while (i < toks.length) {
@@ -259,12 +259,20 @@ function expandRtk(toks: string[]): { tokens: string[] } | { scan: string } | nu
  * `taskset <mask> cmd`) similarly wrap a full inner command, and `rtk`
  * proxies or executes the command behind its subcommand.
  */
-function expandPrefixes(toks: string[]): { tokens: string[] } | { scan: string } | null {
+function expandPrefixes(
+  toks: string[],
+): { tokens: string[]; rtk?: boolean } | { scan: string; rtk?: boolean } | null {
   const head = base(toks[0]);
   if (head === "eval") {
     return toks.length > 1 ? { scan: toks.slice(1).join(" ") } : null;
   }
-  if (head === "rtk") return expandRtk(toks);
+  if (head === "rtk") {
+    const expanded = expandRtk(toks);
+    if (!expanded) return null;
+    return "scan" in expanded
+      ? { scan: expanded.scan, rtk: true }
+      : { tokens: expanded.tokens, rtk: true };
+  }
   if (SLOT_WRAPPERS.has(head)) {
     const inner = slotWrapperInner(head, toks);
     if (!inner) return null;
@@ -279,19 +287,29 @@ function expandPrefixes(toks: string[]): { tokens: string[] } | { scan: string }
  * `eval flock …`). Terminates: each pass strictly shortens the list or
  * returns a rescan string.
  */
-export function unwrapPrefixes(toks: string[]): { rest: string[]; scans: string[]; env: Record<string, string> } {
+export function unwrapPrefixes(toks: string[]): {
+  rest: string[];
+  scans: string[];
+  env: Record<string, string>;
+  /** True when an `rtk` wrapper was unwrapped along the way. Callers that
+   * feed the result to another parser (dcg) use it to know the original
+   * command text no longer shows the real command. */
+  rtk: boolean;
+} {
   let cur = toks;
   const scans: string[] = [];
   let merged: Record<string, string> = {};
+  let rtk = false;
   for (;;) {
     const { rest, env } = stripPrefixes(cur);
     merged = { ...merged, ...env };
-    if (rest.length === 0) return { rest, scans, env: merged };
+    if (rest.length === 0) return { rest, scans, env: merged, rtk };
     const expanded = expandPrefixes(rest);
-    if (!expanded) return { rest, scans, env: merged };
+    if (!expanded) return { rest, scans, env: merged, rtk };
+    if (expanded.rtk === true) rtk = true;
     if ("scan" in expanded) {
       scans.push(expanded.scan);
-      return { rest: [], scans, env: merged };
+      return { rest: [], scans, env: merged, rtk };
     }
     cur = expanded.tokens;
   }

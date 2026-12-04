@@ -362,6 +362,26 @@ describe("createArgs", () => {
     expect(createArgs(`bash -c 'cd $REPO && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
     expect(createArgs(`bash -c 'cd ~/src && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
   });
+
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    // Regression: the rtk extension rewrites `gh pr create` to
+    // `rtk gh pr create` before this gate runs, and the argv walk used to
+    // stop at `rtk`, so the create returned undefined and skipped the gate.
+    expect(createTexts("rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("/usr/bin/rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk -v gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("sudo rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk bypass gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk err gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts(`rtk run -c "gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts(`rtk run --command="gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts(`rtk err --shell bash "gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts("rtk err -- gh pr create --fill")).toEqual(["--fill"]);
+    // rtk's internal subcommands run nothing.
+    expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
+    expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();
+    expect(createArgs("rtk err --help", "/repo")).toBeUndefined();
+  });
 });
 
 const FULL_BODY =

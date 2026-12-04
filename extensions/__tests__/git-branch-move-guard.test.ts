@@ -483,6 +483,30 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(targetOf("env -uS git switch feat")).toBe("feat"); // attached wrapper value must not eat the command
     expect(targetOf("env --argv0=sh git switch feat")).toBe("feat");
   });
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    // Regression: the rtk extension rewrites git commands before this
+    // guard runs, and this file has its own wrapper walk, so
+    // `rtk git switch feat` used to report no move at all.
+    expect(targetOf("rtk git switch feat")).toBe("feat");
+    expect(targetOf("/usr/bin/rtk git switch feat")).toBe("feat");
+    expect(targetOf("rtk -v git switch feat")).toBe("feat");
+    expect(targetOf("sudo rtk git switch feat")).toBe("feat");
+    expect(targetOf("rtk err git switch feat")).toBe("feat");
+    expect(targetOf("rtk summary git switch feat")).toBe("feat");
+    expect(targetOf("rtk test git switch feat")).toBe("feat");
+    expect(targetOf("rtk bypass git switch feat")).toBe("feat");
+    expect(targetOf("rtk proxy git switch feat")).toBe("feat");
+    expect(targetOf(`rtk run -c "git switch feat"`)).toBe("feat");
+    expect(targetOf(`rtk run --command="git switch feat"`)).toBe("feat");
+    expect(targetOf(`rtk err --shell bash "git switch feat"`)).toBe("feat");
+    expect(targetOf("rtk err -- git switch feat")).toBe("feat");
+    // rtk's internal subcommands and help run nothing.
+    expect(targetOf("rtk rewrite git switch feat")).toBe(null);
+    expect(targetOf("rtk --help git switch feat")).toBe(null);
+    expect(targetOf("rtk err --help")).toBe(null);
+    // Quoted argv without --shell is a program name with spaces.
+    expect(targetOf(`rtk err "git switch feat"`)).toBe(null);
+  });
   it("carries GIT_DIR through env wrappers", () => {
     // `env` wrapping git (directly or under sudo) must not drop the
     // assignment: it selects the repo the move runs against.

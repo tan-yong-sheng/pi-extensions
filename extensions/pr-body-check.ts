@@ -35,6 +35,7 @@ import { runGh } from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
+import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./git-trunk-commit-guard.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;
@@ -245,6 +246,9 @@ function createInSegment(
   cwd: string,
 ): ParsedCreate | undefined {
   const i = skipPrefixes(words);
+  if (baseName(words[i]?.text ?? "") === "rtk") {
+    return createInRtk(words, i, cwd);
+  }
   if (
     baseName(words[i]?.text ?? "") === "gh" &&
     words[i + 1]?.text === "pr" &&
@@ -257,6 +261,86 @@ function createInSegment(
     if (script !== undefined) return createInScript(script, cwd);
   }
   return undefined;
+}
+
+/**
+ * `rtk` rewrites `gh pr create` before this gate runs, so the create hides
+ * behind rtk's own subcommand syntax: proxy subcommands pass the named
+ * tool's words straight through (`rtk gh pr create`), executor argv forms
+ * run the words after their flags (`rtk bypass gh pr create`), and
+ * `-c`/`--command` or `--shell` forms carry the command as one string.
+ * The flag tables are shared with git-trunk-commit-guard so the two
+ * parsers cannot drift on what rtk accepts.
+ */
+function createInRtk(
+  words: ShellWord[],
+  i: number,
+  cwd: string,
+): ParsedCreate | undefined {
+  let j = i + 1;
+  // Global flags sit before the subcommand; help/version print and exit.
+  while (j < words.length) {
+    const t = words[j]?.text ?? "";
+    if (t === "-h" || t === "--help" || t === "-V" || t === "--version") return undefined;
+    if (!t.startsWith("-") || t === "-") break;
+    j++;
+  }
+  const sub = baseName(words[j]?.text ?? "");
+  if (j >= words.length || sub === "") return undefined;
+  if (!RTK_EXECUTORS.has(sub)) {
+    // Proxy subcommand: the named tool is the command (`rtk gh pr create`).
+    return createInSegment(words.slice(j), cwd);
+  }
+  j++;
+  const valueFlags = RTK_EXECUTOR_VALUE_FLAGS[sub] ?? new Set<string>();
+  let script: string | undefined;
+  let scriptExpands = false;
+  let shellJoined = false;
+  for (; j < words.length; j++) {
+    const word = words[j];
+    const t = word?.text ?? "";
+    if (t === "-h" || t === "--help") return undefined;
+    if (t === "--") {
+      j++;
+      break;
+    }
+    if (!t.startsWith("-") || t === "-") break;
+    const eq = t.indexOf("=");
+    const name = eq > 0 ? t.slice(0, eq) : t;
+    const inline = eq > 0 ? t.slice(eq + 1) : undefined;
+    if (valueFlags.has(name)) {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: word?.expands === true }
+          : (() => {
+              const next = words[j + 1];
+              j++;
+              return next === undefined ? undefined : { text: next.text, expands: next.expands === true };
+            })();
+      if (value === undefined) return undefined; // rtk rejects a missing value
+      if (name === "-c" || name === "--command") {
+        script = value.text;
+        scriptExpands = value.expands;
+      }
+      if (name === "--shell") shellJoined = true;
+      continue;
+    }
+    // --skip-env and unknown flags are boolean for rtk; skip them.
+  }
+  const rest = words.slice(j);
+  if (script !== undefined) {
+    // A payload the shell expands (`rtk run -c "$CMD"`) cannot be
+    // inspected: fail closed by reporting a create with no body source.
+    if (scriptExpands) return { args: [], cwd };
+    return createInScript(script, cwd);
+  }
+  if (rest.length === 0) return undefined; // executor with no command: rtk errors
+  if (shellJoined) {
+    // `--shell` runs the remaining words joined as one command string.
+    if (rest.some((w) => w?.expands === true)) return { args: [], cwd };
+    return createInScript(rest.map((w) => w?.text ?? "").join(" "), cwd);
+  }
+  return createInSegment(rest, cwd);
 }
 
 /**

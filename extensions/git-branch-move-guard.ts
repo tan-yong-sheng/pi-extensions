@@ -95,6 +95,7 @@ import {
   PROTECTED_BRANCHES,
 } from "./lib/git-command.ts";
 import { extractInnerCommands } from "./lib/shell-tokenize.ts";
+import { expandRtk } from "./git-trunk-commit-guard.ts";
 
 export { PROTECTED_BRANCHES };
 
@@ -1485,6 +1486,26 @@ function evalPayloadMoves(payload: string, cwd: CwdState): BranchMove[] {
 }
 
 /**
+ * `rtk <tool> …` runs the command behind its subcommand, so the wrapped
+ * command must be scanned like a bare one — the same expansion the shared
+ * `unwrapPrefixes` applies. Proxy subcommands and executor argv forms
+ * splice the inner tokens back into `toks` for the walk to continue at;
+ * executor `-c`/`--shell` payloads are rescanned as shell text like
+ * `eval`. Help/version flags print and exit, ending the scan.
+ */
+function expandRtkMove(toks: string[], i: number, moves: BranchMove[], cur: CwdState): number {
+  const expanded = expandRtk(toks.slice(i));
+  if (expanded === null) return toks.length;
+  if ("scan" in expanded) {
+    moves.push(...evalPayloadMoves(expanded.scan, cur));
+    return toks.length;
+  }
+  if (expanded.tokens.length === 0) return toks.length;
+  toks.splice(i, toks.length - i, ...expanded.tokens);
+  return i;
+}
+
+/**
  * Every branch move in a command. Pure: no git, no fs, no Pi. That is what
  * makes the guard auditable against plain strings. Threads shell `cd`/`pushd`
  * state per segment (shared `applyCd` helper) so each move carries the cwd
@@ -1536,6 +1557,10 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
       if (baseName(t) === "git") {
         parseGitCall(toks, i, out, envGitDir, cur);
         break;
+      }
+      if (baseName(t) === "rtk") {
+        i = expandRtkMove(toks, i, out, cur);
+        continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
         i = skipWrapper(toks, i, t, out, cur);
@@ -1624,6 +1649,10 @@ function findBranchMovesIn(command: string, start: CwdState): BranchMove[] {
       if (baseName(t) === "git") {
         parseGitCall(toks, i, out, envGitDir, cur);
         break;
+      }
+      if (baseName(t) === "rtk") {
+        i = expandRtkMove(toks, i, out, cur);
+        continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
         i = skipWrapper(toks, i, t, out, cur);

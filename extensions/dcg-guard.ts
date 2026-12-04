@@ -8,6 +8,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { shellQuote } from "./lib/shell-quote.ts";
+import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
+import { unwrapPrefixes } from "./git-trunk-commit-guard.ts";
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
 
@@ -89,6 +92,30 @@ function dcgDecision(command: string): Promise<Decision> {
   });
 }
 
+/**
+ * The `rtk` extension rewrites recognised commands before this handler
+ * runs, and dcg has no `rtk` wrapper rule: `rtk git push --force` parses
+ * as the program `rtk` and every structured deny is missed. Rewrite only
+ * the segments rtk touched — proxy passthrough and executor argv forms
+ * become the inner command, `-c`/`--shell` payloads become their script
+ * text — and leave every other segment byte-identical for dcg's own
+ * parser. Segments joined with `;` keep every simple command dcg would
+ * have seen; operators between them do not change deny matching.
+ */
+export function dcgInput(command: string): string {
+  const segments = splitSegments(command);
+  let changed = false;
+  const out = segments.map((seg) => {
+    const unwrapped = unwrapPrefixes(splitTokens(seg));
+    if (!unwrapped.rtk) return seg;
+    changed = true;
+    if (unwrapped.scans.length > 0) return unwrapped.scans.join(" ; ");
+    if (unwrapped.rest.length === 0) return ":"; // help/version: runs nothing
+    return unwrapped.rest.map(shellQuote).join(" ");
+  });
+  return changed ? out.join(" ; ") : command;
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event) => {
     if (!isBashToolCall(event)) return;
@@ -97,7 +124,7 @@ export default function (pi: ExtensionAPI) {
 
     let decision: Decision;
     try {
-      decision = await dcgDecision(command);
+      decision = await dcgDecision(dcgInput(command));
     } catch {
       // Anything unexpected inside the guard is a guard failure, not a
       // reason to abort the tool call.
