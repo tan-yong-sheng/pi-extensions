@@ -352,6 +352,19 @@ describe("the pueue shell command", () => {
 		expect(shell.startsWith("script -q -c ")).toBe(true);
 		expect(shell).toContain("runner.ts");
 	});
+
+	test("gives the child EOF on stdin so a blocked read cannot hang forever", () => {
+		// Pueue hands a task an open stdin pipe that never reaches EOF. A
+		// subagent that reaches an approval gate would wait for a reply that
+		// can never arrive (forensics: pueue:158/159 hung 2h47m at 0% CPU).
+		// The redirection must be on `script`, so the child's stdin is
+		// /dev/null while its stdout stays the PTY the log reader needs.
+		const inv = getRunnerInvocation(["--mode", "json", "-p", "--no-session", "hi"]);
+		expect(inv.ok).toBe(true);
+		if (!inv.ok) return;
+		const shell = buildPueueShellCommand(inv.command, inv.args);
+		expect(shell.endsWith(" < /dev/null")).toBe(true);
+	});
 });
 
 describe("shell tasks never resolve to the runner", () => {
