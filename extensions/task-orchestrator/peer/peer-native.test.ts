@@ -5,6 +5,7 @@
 // agent dir - the same layout two Pi sessions share in production.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +13,8 @@ import {
 	CAPABILITY,
 	DeliveryError,
 	MAX_FRAME_BYTES,
+	MAX_MESSAGE_CHARS,
+	MAX_PENDING,
 	encodeFrame,
 	frameReader,
 	isHello,
@@ -645,14 +648,21 @@ describe("peer service end to end", () => {
 		await a.start();
 		await b.start();
 
-		const receipt = await a.send({ target: "beta", text: "queued across restart" });
-		expect(receipt.status).toBe("queued");
-		expect(b.inbox().pending.count).toBe(1);
-		const pendingDir = join(dir, "peer-pending");
-		const pendingFiles = readdirSync(pendingDir).filter((name) => name.endsWith(".json"));
-		expect(pendingFiles).toHaveLength(1);
-		expect(statSync(pendingDir).mode & 0o777).toBe(0o700);
-		expect(statSync(join(pendingDir, pendingFiles[0]!)).mode & 0o777).toBe(0o600);
+		// Pin the umask the mode assertions were written against, so the
+		// 0o600 check cannot pass or fail because of the caller's umask.
+		const previousUmask = process.umask(0o022);
+		try {
+			const receipt = await a.send({ target: "beta", text: "x".repeat(200_000) });
+			expect(receipt.status).toBe("queued");
+			expect(b.inbox().pending.count).toBe(1);
+			const pendingDir = join(dir, "peer-pending");
+			const pendingFiles = readdirSync(pendingDir).filter((name) => name.endsWith(".json"));
+			expect(pendingFiles).toHaveLength(1);
+			expect(statSync(pendingDir).mode & 0o777).toBe(0o700);
+			expect(statSync(join(pendingDir, pendingFiles[0]!)).mode & 0o777).toBe(0o600);
+		} finally {
+			process.umask(previousUmask);
+		}
 
 		await b.stop();
 		canSubmit = true;
@@ -662,9 +672,221 @@ describe("peer service end to end", () => {
 		});
 		await b2.start();
 		expect(b2.inbox().pending.count).toBe(1);
+		expect(b2.inbox().pending.rows[0]?.text).toBe("x".repeat(200_000));
 		await b2.flushPending();
 		expect(received).toHaveLength(1);
-		expect(received[0].text).toBe("queued across restart");
+		expect(received[0].text).toBe("x".repeat(200_000));
+	});
+
+	test("a symlinked pending file is ignored and its target is left alone", async () => {
+		const dir = tempDir("peer-e2e-pending-link-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		// The pending filename is derived from the session id the same way
+		// service.ts derives it.
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const target = join(dir, "elsewhere.json");
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		writeFileSync(
+			target,
+			JSON.stringify({
+				sessionId,
+				rows: [
+					{
+						key: "k1",
+						sender,
+						frame: { v: 1, type: "message", requestId: "r1", messageId: "m1", text: "planted", summary: "planted", sentAt: Date.now() },
+						details: { from: sender, text: "planted", summary: "planted", messageId: "m1", sentAt: Date.now() },
+						createdAt: Date.now(),
+						attempts: 0,
+					},
+				],
+			}),
+		);
+		chmodSync(target, 0o644);
+		symlinkSync(target, join(pendingDir, pendingName));
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		// The link is never followed: no rows replay, and the target keeps
+		// its mode (a followed chmod would have tightened it to 0o600).
+		expect(b.inbox().pending.count).toBe(0);
+		expect(statSync(target).mode & 0o777).toBe(0o644);
+	});
+
+	test.skipIf(process.getuid?.() === 0)("a mode-000 pending file is tightened and its rows still load", async () => {
+		const dir = tempDir("peer-e2e-pending-mode-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const pendingPath = join(pendingDir, pendingName);
+		writeFileSync(
+			pendingPath,
+			JSON.stringify({
+				sessionId,
+				rows: [
+					{
+						key: "k1",
+						sender,
+						frame: { v: 1, type: "message", requestId: "r1", messageId: "m1", text: "queued", summary: "queued", sentAt: Date.now() },
+						details: { from: sender, text: "queued", summary: "queued", messageId: "m1", sentAt: Date.now() },
+						createdAt: Date.now(),
+						attempts: 0,
+					},
+				],
+			}),
+		);
+		chmodSync(pendingPath, 0o000);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(1);
+		expect(statSync(pendingPath).mode & 0o777).toBe(0o600);
+	});
+
+	test("pending rows past the wire limits are dropped on load", async () => {
+		const dir = tempDir("peer-e2e-pending-oversize-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const row = (messageId: string, text: string) => ({
+			key: messageId,
+			sender,
+			frame: { v: 1, type: "message", requestId: `r-${messageId}`, messageId, text, summary: text.slice(0, 80), sentAt: Date.now() },
+			details: { from: sender, text, summary: text.slice(0, 80), messageId, sentAt: Date.now() },
+			createdAt: Date.now(),
+			attempts: 0,
+		});
+		writeFileSync(
+			join(pendingDir, pendingName),
+			JSON.stringify({
+				sessionId,
+				rows: [
+					// A live send would have refused this text; a hand-edited or
+					// corrupt file must not smuggle it back in on restart.
+					row("m-big", "x".repeat(MAX_MESSAGE_CHARS + 1)),
+					// Under the char limit but over the frame byte limit: 400k
+					// euro signs are 400k code points yet ~1.2 MB on the wire.
+					row("m-frame", "€".repeat(400_000)),
+					// Malformed rows the wire path's isMessage would refuse:
+					// a lone surrogate and a missing summary.
+					row("m-surrogate", "\ud800"),
+					{ ...row("m-nosummary", "no summary"), details: { from: sender, text: "no summary", messageId: "m-nosummary", sentAt: Date.now() } },
+					{ ...row("m-longsummary", "x"), details: { from: sender, text: "x", summary: "s".repeat(201), messageId: "m-longsummary", sentAt: Date.now() } },
+					row("m-ok", "still valid"),
+				],
+			}),
+		);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(1);
+		expect(b.inbox().pending.rows[0]?.text).toBe("still valid");
+	});
+
+	test("pending load stops at MAX_PENDING rows", async () => {
+		const dir = tempDir("peer-e2e-pending-cap-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const row = (n: number) => ({
+			key: `m-${n}`,
+			sender,
+			frame: { v: 1, type: "message", requestId: `r-${n}`, messageId: `m-${n}`, text: `msg ${n}`, summary: `msg ${n}`, sentAt: Date.now() },
+			details: { from: sender, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
+			createdAt: Date.now(),
+			attempts: 0,
+		});
+		writeFileSync(
+			join(pendingDir, pendingName),
+			JSON.stringify({
+				sessionId,
+				rows: Array.from({ length: MAX_PENDING + 5 }, (_, n) => row(n)),
+			}),
+		);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(MAX_PENDING);
 	});
 
 	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {

@@ -9,13 +9,15 @@
 // without a Pi runtime and reused by any host that implements the seams.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	DeliveryError,
 	HEARTBEAT_MS,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_REGISTRATION_BYTES,
+	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
 	LATCH_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
@@ -312,7 +314,12 @@ export function createPeerService(opts: {
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
 			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
-			chmodSync(tmp, 0o600);
+			try {
+				chmodSync(tmp, 0o600);
+			} catch {
+				// writeFileSync's mode is best-effort; a failed chmod must not
+				// drop the persist and lose the queued rows.
+			}
 			renameSync(tmp, pendingFile);
 		} catch {
 			// Best-effort: the in-memory queue still works without it.
@@ -321,13 +328,50 @@ export function createPeerService(opts: {
 
 	function loadPending() {
 		ensurePendingDirMode();
+		// Open through a descriptor with O_NOFOLLOW and tighten the mode via
+		// fchmod: chmod/readFileSync on the path both follow symlinks, and a
+		// planted link must not replay its target's rows into the queue (peer
+		// files reject symlinks everywhere else — link.ts, registry.ts).
+		let fd: number;
 		try {
-			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+		} catch {
+			// A file left at mode 000 cannot be opened read-only, so its rows
+			// would never load. Tighten it via the path first — but only after
+			// lstat proves it is not a symlink, since chmod follows links; the
+			// O_NOFOLLOW open below still guards the read against a swap.
 			try {
+				const st = lstatSync(pendingFile);
+				if (st.isSymbolicLink() || !st.isFile()) return;
 				chmodSync(pendingFile, 0o600);
+				fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 			} catch {
-				// A mode change must never suppress rows that are already on disk.
+				// Missing file, a symlink (ELOOP), or still unreadable: nothing pending.
+				return;
 			}
+		}
+		try {
+			const stat = fstatSync(fd);
+			if (!stat.isFile()) return;
+			try {
+				// Tighten permissions before any early return (including an
+				// oversized file) and before parsing. A corrupt file must not
+				// keep loose permissions just because parsing fails.
+				fchmodSync(fd, 0o600);
+			} catch {
+				// Best-effort: a mode change must never suppress rows on disk.
+			}
+			// Each pending row stores the sender twice — `sender` and
+			// `details.from` serialize as two copies — plus the frame and
+			// details (including text) separately. The frame itself is
+			// bounded by MAX_FRAME_BYTES and each sender copy by
+			// MAX_REGISTRATION_BYTES; budget both copies for every row plus
+			// top-level JSON overhead, without a small cap that can discard
+			// a valid confirmed queue on restart.
+			const maxPendingBytes =
+				MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
+			if (stat.size > maxPendingBytes) return;
+			const raw = JSON.parse(readFileSync(fd, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {
@@ -337,6 +381,7 @@ export function createPeerService(opts: {
 					typeof r.sender?.instanceId !== "string" ||
 					typeof r.frame?.messageId !== "string" ||
 					typeof r.details?.text !== "string" ||
+					typeof r.details?.summary !== "string" ||
 					typeof r.createdAt !== "number"
 				) {
 					continue;
@@ -345,6 +390,42 @@ export function createPeerService(opts: {
 				// A held row waited on the latch, so it keeps the long TTL.
 				const ttl = r.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 				if (now - r.createdAt > ttl) continue;
+				// The file is data on disk, not a trusted channel: re-apply the
+				// wire limits a live send would have enforced, so a tampered or
+				// corrupt queue cannot smuggle an oversized message back in.
+				// Same well-formedness the wire path's isMessage enforces: a
+				// lone surrogate would reach the agent as U+FFFD on write.
+				// The summary gets isMessage's 200-code-point cap and
+				// non-blank rule too, so a tampered row cannot smuggle a
+				// multi-MB summary into history and the inbox.
+				if (
+					!isWellFormedText(r.details.text) ||
+					!isWellFormedText(r.details.summary) ||
+					r.details.summary.trim() === "" ||
+					// 200 code points is at most 400 UTF-16 units, so a longer
+					// string is certainly over — reject before counting.
+					r.details.summary.length > 400 ||
+					(r.details.summary.length > 200 && codePointLength(r.details.summary) > 200)
+				) {
+					continue;
+				}
+				// flushPendingOnce delivers details.text, not the frame, so
+				// bound its wire size the same way encodeFrame bounds a frame.
+				if (Buffer.byteLength(r.details.text) + 1 > MAX_FRAME_BYTES) continue;
+				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
+				// UTF-16 length bounds the code-point count from below by
+				// half, so a row over twice the limit is certainly over —
+				// reject it without materializing the whole string.
+				if (
+					r.details.text.length > 2 * MAX_MESSAGE_CHARS ||
+					(r.details.text.length > MAX_MESSAGE_CHARS &&
+						codePointLength(r.details.text) > MAX_MESSAGE_CHARS)
+				) {
+					continue;
+				}
+				// encodeFrame counts the trailing LF, so the JSON alone must
+				// leave one byte of headroom under MAX_FRAME_BYTES.
+				if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) continue;
 				pending.push({
 					key: r.key,
 					sender: r.sender,
@@ -359,6 +440,14 @@ export function createPeerService(opts: {
 			persistPending();
 		} catch {
 			// Missing or corrupt file: start with an empty queue.
+		} finally {
+			// closeSync can throw on an already-bad descriptor; a cleanup
+			// failure must not take down service start.
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore
+			}
 		}
 	}
 
