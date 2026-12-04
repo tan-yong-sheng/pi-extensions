@@ -1,3 +1,6 @@
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { JsonRpcClient, isJsonRpcError } from "../lib/json-rpc-client.ts";
 import { DcgClient } from "../lib/dcg-client.ts";
@@ -6,6 +9,41 @@ import { DcgClient } from "../lib/dcg-client.ts";
 // as a failure and never as a verdict. A request that never settles would
 // hang the tool call forever, so the rejection path is tested directly.
 
+/**
+ * A tiny JSON-RPC peer for the tests that need a live server: it echoes each
+ * request's params back as the result, after `params.delay` ms. Running it on
+ * the same runtime as the tests keeps the suite free of a fixture binary.
+ */
+const ECHO_SERVER = `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    const req = JSON.parse(line);
+    if (req.id === undefined) continue; // a notification has no response
+    const delay = req.params && req.params.delay ? req.params.delay : 0;
+    setTimeout(() => {
+      process.stdout.write(
+        JSON.stringify({ jsonrpc: "2.0", id: req.id, result: req.params }) + "\\n"
+      );
+    }, delay);
+  }
+});
+`;
+
+function echoClient(): JsonRpcClient {
+  return new JsonRpcClient({
+    command: process.execPath,
+    args: ["-e", ECHO_SERVER],
+    timeoutMs: 5_000,
+  });
+}
+
 describe("JsonRpcClient", () => {
   it("rejects when the binary does not exist", async () => {
     const client = new JsonRpcClient({
@@ -13,7 +51,7 @@ describe("JsonRpcClient", () => {
       args: ["mcp-server"],
       timeoutMs: 2000,
     });
-    await expect(client.call("initialize", {})).rejects.toThrow();
+    await expect(client.call("initialize", {})).rejects.toThrow(/ENOENT|closed/);
     client.stop();
   }, 15_000);
 
@@ -23,7 +61,7 @@ describe("JsonRpcClient", () => {
       args: ["-c", "exit 0"],
       timeoutMs: 2000,
     });
-    await expect(client.call("initialize", {})).rejects.toThrow();
+    await expect(client.call("initialize", {})).rejects.toThrow(/closed/);
     client.stop();
   }, 15_000);
 
@@ -33,7 +71,7 @@ describe("JsonRpcClient", () => {
       args: ["-c", "echo 'not json'"],
       timeoutMs: 2000,
     });
-    await expect(client.call("initialize", {})).rejects.toThrow();
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
     client.stop();
   }, 15_000);
 
@@ -59,6 +97,64 @@ describe("JsonRpcClient", () => {
     client.stop();
     await expect(pending).rejects.toThrow(/stopped/);
   }, 15_000);
+
+  it("serialises concurrent calls so each one gets its own response", async () => {
+    // The wire has one pending slot. Without the queue, the second call
+    // overwrites the first, the first never settles and the second can be
+    // answered with the first one's response - a crossed verdict for a guard.
+    const client = echoClient();
+    const [first, second] = await Promise.all([
+      client.call("a", { tag: "first", delay: 60 }),
+      client.call("b", { tag: "second", delay: 0 }),
+    ]);
+    expect(first).toEqual({ tag: "first", delay: 60 });
+    expect(second).toEqual({ tag: "second", delay: 0 });
+    client.stop();
+  }, 15_000);
+
+  it("drops a response whose id does not match the request in flight", async () => {
+    // A late answer to a request that already timed out must not be handed to
+    // the request that replaced it.
+    const strayServer = `
+      let buf = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (chunk) => {
+        buf += chunk;
+        const i = buf.indexOf("\\n");
+        if (i < 0) return;
+        const req = JSON.parse(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: "stale", result: "wrong" }) + "\\n");
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: "right" }) + "\\n");
+      });
+    `;
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", strayServer],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).resolves.toBe("right");
+    client.stop();
+  }, 15_000);
+
+  it("rejects a JSON-RPC error response instead of resolving it", async () => {
+    const errorServer = `
+      process.stdin.setEncoding("utf8");
+      process.stdin.once("data", (chunk) => {
+        const req = JSON.parse(chunk.toString().split("\\n")[0]);
+        process.stdout.write(
+          JSON.stringify({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: "nope" } }) + "\\n"
+        );
+      });
+    `;
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", errorServer],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/-32601/);
+    client.stop();
+  }, 15_000);
 });
 
 describe("isJsonRpcError", () => {
@@ -68,10 +164,49 @@ describe("isJsonRpcError", () => {
   });
 });
 
+/**
+ * A stand-in for the dcg binary whose `check_command` answer is scripted.
+ *
+ * The real client is exercised end to end: spawn, initialize, the
+ * `notifications/initialized` handshake, then `tools/call`.
+ */
+function fakeDcg(payload: unknown): string {
+  const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
+  const js = join(dir, "server.js");
+  const answer = JSON.stringify(JSON.stringify(payload));
+  writeFileSync(
+    js,
+    [
+      'process.stdin.setEncoding("utf8");',
+      'let buf = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      "  let i;",
+      '  while ((i = buf.indexOf("\\n")) >= 0) {',
+      "    const line = buf.slice(0, i);",
+      "    buf = buf.slice(i + 1);",
+      "    if (!line.trim()) continue;",
+      "    const req = JSON.parse(line);",
+      "    if (req.id === undefined) continue;",
+      '    const result = req.method === "initialize"',
+      '      ? { protocolVersion: "2024-11-05", capabilities: {} }',
+      `      : { content: [{ type: "text", text: ${answer} }] };`,
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      "  }",
+      "});",
+      "",
+    ].join("\n")
+  );
+  const bin = join(dir, "dcg");
+  writeFileSync(bin, ["#!/bin/sh", `exec "${process.execPath}" "${js}"`, ""].join("\n"));
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
 describe("DcgClient", () => {
   it("throws rather than answering when the server cannot start", async () => {
     const client = new DcgClient({ bin: "/nonexistent/dcg-binary", timeoutMs: 2000 });
-    await expect(client.check("git status", "posix")).rejects.toThrow();
+    await expect(client.check("git status", "posix")).rejects.toThrow(/ENOENT|closed/);
     client.stop();
   }, 15_000);
 
@@ -80,4 +215,24 @@ describe("DcgClient", () => {
     client.stop();
     expect(client.running).toBe(false);
   });
+
+  it("reports a payload without a boolean `allowed` as no decision", async () => {
+    // Guessing `false` would block a command and guessing `true` would allow
+    // one. A malformed payload is "unknown", so the caller falls back.
+    const client = new DcgClient({ bin: fakeDcg({ reason: "no allowed field" }) });
+    await expect(client.check("git status", "posix")).rejects.toThrow(/boolean/);
+    client.stop();
+  }, 15_000);
+
+  it("reads a well-formed payload into a verdict", async () => {
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: false, reason: "nope", rule_id: "r.1" }),
+    });
+    await expect(client.check("rm -rf /", "posix")).resolves.toEqual({
+      allowed: false,
+      reason: "nope",
+      ruleId: "r.1",
+    });
+    client.stop();
+  }, 15_000);
 });

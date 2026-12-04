@@ -153,7 +153,10 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
       const oracle = await spawnDecision(command);
       const warm = await decide(command);
       expect({ command, blocked: warm.blocked }).toEqual({ command, blocked: oracle.blocked });
-      expect({ command, blocked: blocked }).toEqual({ command, blocked });
+      // The table is the expectation; the oracle is real dcg. Keeping both
+      // assertions means a dcg rule-pack change shows up here instead of
+      // silently redefining what the test expects.
+      expect({ command, blocked: oracle.blocked }).toEqual({ command, blocked });
     }
   }, 120_000);
 

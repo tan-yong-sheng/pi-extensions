@@ -9,10 +9,28 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
+import { resolveExecutable } from "./lib/resolve-bin.ts";
 
-/** The dcg executable. Read at use time so a changed DCG_BIN is honoured. */
+let resolvedBin: string | null = null;
+
+/**
+ * The dcg executable.
+ *
+ * An explicit `DCG_BIN` wins unchanged, so a caller that points at a specific
+ * build still gets exactly that. Without one, `resolveExecutable` checks the
+ * platform bin directories (`~/.local/bin`, Homebrew) before PATH, because a
+ * dcg installed there is invisible to a bare `spawn("dcg")` and the guard
+ * would fail open without ever saying so. The bare name stays as the last
+ * resort: if nothing resolves, spawning it produces the ENOENT that fails
+ * open, which is the documented behaviour.
+ *
+ * Read at use time so a changed `DCG_BIN` is honoured.
+ */
 function dcgBin(): string {
-  return process.env.DCG_BIN ?? "dcg";
+  const override = process.env.DCG_BIN?.trim();
+  if (override) return override;
+  if (resolvedBin === null) resolvedBin = resolveExecutable({ names: "dcg" }) ?? "dcg";
+  return resolvedBin;
 }
 
 type Decision = { deny: boolean; reason: string };
@@ -48,9 +66,19 @@ export function isDcgSegmentFailure(reason: string): boolean {
  * verdict; `dcg-guard.test.ts` holds that equivalence in place.
  */
 let server: DcgClient | null = null;
+let serverBin: string | null = null;
 
+/** The server for the current `DCG_BIN`, replaced when that value changes. */
 function dcgServer(): DcgClient {
-  if (!server) server = new DcgClient({ bin: dcgBin() });
+  const bin = dcgBin();
+  if (server && serverBin !== bin) {
+    server.stop();
+    server = null;
+  }
+  if (!server) {
+    server = new DcgClient({ bin });
+    serverBin = bin;
+  }
   return server;
 }
 
