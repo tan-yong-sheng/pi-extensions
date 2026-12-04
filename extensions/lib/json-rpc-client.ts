@@ -295,9 +295,9 @@ export class JsonRpcClient {
           throw new Error("not a json-rpc object");
         }
         const envelope = parsed as Record<string, unknown>;
-        // A notification, or a request the server sends the client, carries a
-        // method and is not the answer to anything. Skipping it here keeps a
-        // chatty server from failing the call in flight.
+        // A notification (no id) is not the answer to anything. Skipping it
+        // keeps a chatty server from failing the call in flight. A server
+        // request with an id is not skipped and rejects the call as malformed.
         if (!("id" in envelope) && "method" in envelope) continue;
         // A response that is not JSON-RPC 2.0, or that carries both a result
         // and an error, is not a response this client can deliver. A null

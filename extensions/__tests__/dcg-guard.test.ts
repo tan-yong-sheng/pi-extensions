@@ -4,8 +4,36 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import dcgGuard, { isDcgSegmentFailure } from "../dcg-guard.ts";
+import dcgGuard, { createDcgBinResolver, isDcgSegmentFailure } from "../dcg-guard.ts";
 import { DcgClient } from "../lib/dcg-client.ts";
+
+describe("dcg binary lookup retry", () => {
+  it("retries a cached miss after the one-minute window", () => {
+    let currentTime = 1_000;
+    let found: string | null = null;
+    let lookups = 0;
+    const lookup = createDcgBinResolver(
+      () => {
+        lookups += 1;
+        return found;
+      },
+      () => currentTime,
+      () => undefined,
+    );
+
+    expect(lookup()).toBe("dcg");
+    expect(lookups).toBe(1);
+    currentTime += 59_999;
+    expect(lookup()).toBe("dcg");
+    expect(lookups).toBe(1);
+    found = "/tmp/dcg";
+    currentTime += 1;
+    expect(lookup()).toBe("/tmp/dcg");
+    expect(lookups).toBe(2);
+    expect(lookup()).toBe("/tmp/dcg");
+    expect(lookups).toBe(2);
+  });
+});
 
 describe("isDcgSegmentFailure - tells a parse failure from a real deny", () => {
   it("matches both PowerShell misread phrasings dcg emits", () => {
@@ -91,7 +119,7 @@ describe("dcg denial reason bounds", () => {
   it("keeps the rule id suffix inside the total character limit", async () => {
     const dir = mkdtempSync(join(tmpdir(), "dcg-reason-"));
     const bin = join(dir, "dcg");
-    const response = JSON.stringify({ reason: "r".repeat(1300), rule_id: "i".repeat(1300) });
+    const response = JSON.stringify({ reason: "r".repeat(1300), rule_id: `\n\u001b[31m${"i".repeat(1300)}` });
     writeFileSync(
       bin,
       `#!/bin/sh\nif [ "$1" = "mcp-server" ]; then exit 1; fi\nprintf '%s\\n' '${response}'\nexit 1\n`,
@@ -107,6 +135,11 @@ describe("dcg denial reason bounds", () => {
       expect(result?.block).toBe(true);
       expect(result?.reason?.length).toBeLessThanOrEqual(1200);
       expect(result?.reason).toContain("dcg rule id truncated");
+      const idStart = (result?.reason?.lastIndexOf(" [") ?? -1) + 2;
+      const boundedId = result?.reason?.slice(idStart, -1) ?? "";
+      const visibleId = boundedId.split("\n\n[dcg rule id truncated:")[0] ?? "";
+      expect(visibleId).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+      expect(boundedId).toHaveLength(120);
     } finally {
       shutdown();
       if (saved === undefined) delete process.env.DCG_BIN;

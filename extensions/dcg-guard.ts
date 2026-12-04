@@ -10,11 +10,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
-import { boundedText } from "./lib/output-limits.ts";
+import { boundedText, plainText } from "./lib/output-limits.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
-
-let resolvedBin: string | null = null;
-let missedAt = 0;
 
 /** How long a failed lookup is trusted before resolving again, in ms. */
 const MISS_RETRY_MS = 60_000;
@@ -24,6 +21,42 @@ const DCG = findBinaryDependency("dcg");
 const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
 const DCG_NAME = DCG?.name ?? "dcg";
 
+/**
+ * Resolve dcg with a short negative cache so a missing binary does not cause a
+ * synchronous PATH lookup on every bash call. Explicit `DCG_BIN` wins unchanged;
+ * the injected clock and resolver keep the retry window directly testable.
+ */
+export function createDcgBinResolver(
+  resolve: typeof resolveExecutable = resolveExecutable,
+  now: () => number = Date.now,
+  readOverride: () => string | undefined = () => process.env[DCG_ENV_VAR],
+): () => string {
+  let resolvedBin: string | null = null;
+  let missedAt = 0;
+
+  return () => {
+    const override = readOverride()?.trim();
+    if (override) return override;
+    if (resolvedBin !== null) return resolvedBin;
+    // A miss is cached briefly rather than forever: `resolveExecutable` ends in
+    // a synchronous PATH lookup, and the guard asks for the binary twice per
+    // bash call, so re-resolving every time would block the event loop on a
+    // machine without dcg. The window is short enough that installing dcg
+    // mid-session is picked up.
+    const currentTime = now();
+    if (missedAt !== 0 && currentTime - missedAt < MISS_RETRY_MS) return DCG_NAME;
+    const found = resolve({ names: DCG_NAME });
+    if (found === null) {
+      missedAt = currentTime;
+      return DCG_NAME;
+    }
+    resolvedBin = found;
+    return found;
+  };
+}
+
+const dcgBin = createDcgBinResolver();
+
 /** dcg's reason reaches the model, so it is bounded like any other notice. */
 const MAX_REASON_CHARS = 1200;
 
@@ -32,45 +65,13 @@ const MAX_RULE_ID_CHARS = 120;
 
 /** The denial text shown to the model: the reason, its rule id, and a bound. */
 function denialReason(reason: string, ruleId?: string | null): string {
-  const id = ruleId ? boundedText(ruleId, MAX_RULE_ID_CHARS, "dcg rule id") : "";
+  const cleanId = ruleId ? plainText(ruleId) : "";
+  const id = cleanId ? boundedText(cleanId, MAX_RULE_ID_CHARS, "dcg rule id") : "";
   const suffix = id ? ` [${id}]` : "";
   // Reserve room for the id so the complete model-visible denial stays within
   // the reason limit, even when both inputs are long or hostile.
   const bounded = boundedText(reason, MAX_REASON_CHARS - suffix.length, "dcg reason");
   return `${bounded}${suffix}`;
-}
-
-/**
- * The dcg executable.
- *
- * An explicit `DCG_BIN` wins unchanged, so a caller that points at a specific
- * build still gets exactly that. Without one, `resolveExecutable` checks the
- * platform bin directories (`~/.local/bin`, Homebrew) before PATH, because a
- * dcg installed there is invisible to a bare `spawn("dcg")` and the guard
- * would fail open without ever saying so. The bare name stays as the last
- * resort: if nothing resolves, spawning it produces the ENOENT that fails
- * open, which is the documented behaviour.
- *
- * Read at use time so a changed `DCG_BIN` is honoured.
- */
-function dcgBin(): string {
-  const override = process.env[DCG_ENV_VAR]?.trim();
-  if (override) return override;
-  if (resolvedBin !== null) return resolvedBin;
-  // A miss is cached briefly rather than forever: `resolveExecutable` ends in
-  // a synchronous PATH lookup, and the guard asks for the binary twice per
-  // bash call, so re-resolving every time would block the event loop on a
-  // machine without dcg. The window is short enough that installing dcg
-  // mid-session is picked up.
-  const now = Date.now();
-  if (missedAt !== 0 && now - missedAt < MISS_RETRY_MS) return DCG_NAME;
-  const found = resolveExecutable({ names: DCG_NAME });
-  if (found === null) {
-    missedAt = now;
-    return DCG_NAME;
-  }
-  resolvedBin = found;
-  return found;
 }
 
 type Decision = { deny: boolean; reason: string };
