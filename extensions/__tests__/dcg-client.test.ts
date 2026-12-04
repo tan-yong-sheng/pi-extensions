@@ -46,6 +46,19 @@ describe("JsonRpcClient", () => {
     await expect(client.call("initialize", {})).rejects.toThrow(/timeout/);
     client.stop();
   }, 15_000);
+
+  it("rejects an in-flight request when stop() is called", async () => {
+    // session_shutdown stops the client. A decision still in flight must
+    // settle, or the guard hangs on a shutdown that races a tool call.
+    const client = new JsonRpcClient({
+      command: "/bin/sh",
+      args: ["-c", "sleep 10"],
+      timeoutMs: 60_000,
+    });
+    const pending = client.call("initialize", {});
+    client.stop();
+    await expect(pending).rejects.toThrow(/stopped/);
+  }, 15_000);
 });
 
 describe("isJsonRpcError", () => {
