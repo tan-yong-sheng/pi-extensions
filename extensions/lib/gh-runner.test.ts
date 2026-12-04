@@ -61,6 +61,9 @@ describe("runGh", () => {
 			await withGhEnv(bin, async () => {
 				const res = await runGh(["version"], dir, { timeoutMs: 200 });
 				expect(res.ok).toBe(false);
+				// A timeout kill reports no exit code; a spawn failure would.
+				expect(res.code).toBeNull();
+				expect(res.stderr).not.toMatch(/ENOENT|missing-gh/);
 			});
 		} finally {
 			rmSync(dir, { recursive: true, force: true });

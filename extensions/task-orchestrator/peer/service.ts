@@ -9,7 +9,7 @@
 // without a Pi runtime and reused by any host that implements the seams.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	DeliveryError,
@@ -329,7 +329,9 @@ export function createPeerService(opts: {
 		try {
 			// Tighten the mode before reading: an unreadable or corrupt file
 			// must not keep loose permissions just because the parse fails.
-			chmodSync(pendingFile, 0o600);
+			// lstat first: chmod follows symlinks, and the peer code rejects
+			// them everywhere else.
+			if (!lstatSync(pendingFile).isSymbolicLink()) chmodSync(pendingFile, 0o600);
 		} catch {
 			// Best-effort: a missing file is handled below, and a mode change
 			// must never suppress rows that are already on disk.
