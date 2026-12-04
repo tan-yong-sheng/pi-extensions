@@ -236,7 +236,7 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 		install: "none",
 		source: "https://github.com/cli/cli",
 		degradeMode:
-			"The merge guard blocks merges it cannot verify; advisory PR hooks degrade or warn once at session_start.",
+			"The merge guard blocks merges it cannot verify and warns once at session_start; advisory PR hooks degrade silently.",
 	},
 	{
 		name: "git",

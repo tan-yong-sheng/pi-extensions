@@ -29,13 +29,8 @@ export interface GhRunOptions {
 	env?: Record<string, string>;
 }
 
-let cachedGhPath: string | undefined;
-
 function ghPath(): string {
-	if (cachedGhPath === undefined) {
-		cachedGhPath = process.env.PI_PR_GUARD_GH ?? "gh";
-	}
-	return cachedGhPath;
+	return process.env.PI_PR_GUARD_GH ?? "gh";
 }
 
 /** Run `gh` with execFile (no shell) and a bounded buffer. */
@@ -62,7 +57,7 @@ export function runGh(
 						ok: false,
 						code,
 						stdout: String(stdout ?? ""),
-						stderr: String(stderr ?? error.message),
+						stderr: String(stderr || error.message),
 					});
 				} else {
 					resolve({

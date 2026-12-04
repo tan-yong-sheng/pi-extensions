@@ -1,0 +1,41 @@
+import { describe, expect, it } from "bun:test";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runGh } from "./gh-runner.ts";
+
+function withGhEnv<T>(value: string, fn: () => Promise<T>): Promise<T> {
+	const previous = process.env.PI_PR_GUARD_GH;
+	process.env.PI_PR_GUARD_GH = value;
+	return fn().finally(() => {
+		if (previous === undefined) delete process.env.PI_PR_GUARD_GH;
+		else process.env.PI_PR_GUARD_GH = previous;
+	});
+}
+
+describe("runGh", () => {
+	it("honors PI_PR_GUARD_GH and merges per-call env", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "gh-runner-"));
+		const bin = join(dir, "fake-gh");
+		writeFileSync(bin, '#!/bin/sh\nprintf "%s|%s" "${GH_HOST:-}" "$1"\n', { mode: 0o755 });
+		chmodSync(bin, 0o755);
+
+		await withGhEnv(bin, async () => {
+			const res = await runGh(["api", "repos/x"], dir, {
+				env: { GH_HOST: "ghe.example" },
+				timeoutMs: 1000,
+			});
+			expect(res.ok).toBe(true);
+			expect(res.stdout).toBe("ghe.example|api");
+		});
+	});
+
+	it("surfaces the spawn error when gh cannot be executed", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "gh-runner-"));
+		await withGhEnv(join(dir, "missing-gh"), async () => {
+			const res = await runGh(["version"], dir, { timeoutMs: 1000 });
+			expect(res.ok).toBe(false);
+			expect(res.stderr).toMatch(/ENOENT|missing-gh/);
+		});
+	});
+});

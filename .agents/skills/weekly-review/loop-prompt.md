@@ -16,9 +16,9 @@ running it, and only merge once it is verified at the head you reviewed;
 otherwise reply to the PR or close it.
 
 For every non-owner pull request, check `.agents/contributor-quality.md`
-before merging: `blocked` authors are closed with a reason, `watch` authors
-need explicit owner approval, and every outcome updates the file with PR
-evidence.
+before fetching, running, or merging: `blocked` authors are closed with a
+reason without executing their code, `watch` authors need explicit owner
+approval, and every outcome updates the file with PR evidence.
 
 There is no Discord server for this project — skip that part of the
 magpie loop entirely rather than looking for one.

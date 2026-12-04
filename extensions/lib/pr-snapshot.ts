@@ -14,16 +14,15 @@ export type { GhResult, GhRunner } from "./gh-runner.ts";
 // PR URL parsing
 // ---------------------------------------------------------------------------
 
-const PR_URL_RE = /https?:\/\/[^/]+\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
+const PR_URL_RE = /https?:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
 
 /** Parse a GitHub PR URL into owner/repo/number, keeping the host for the host check. */
 export function parsePrUrl(url: string): { owner: string; repo: string; number: number; host: string } | null {
 	const m = PR_URL_RE.exec(url);
 	if (!m) return null;
-	const number = Number(m[3]);
+	const number = Number(m[4]);
 	if (!Number.isInteger(number) || number <= 0) return null;
-	const host = /https?:\/\/([^/]+)\//.exec(url)?.[1] ?? "github.com";
-	return { owner: m[1], repo: m[2], number, host };
+	return { host: m[1], owner: m[2], repo: m[3], number };
 }
 
 // ---------------------------------------------------------------------------

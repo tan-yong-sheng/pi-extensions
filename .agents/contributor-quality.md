@@ -1,8 +1,9 @@
 # Contributor quality
 
-Track non-owner pull-request authors whose submissions repeatedly fail review,
-verification, or safety checks. This file is operational policy for automated
-reviewers, not a public hall of fame.
+Track non-owner pull-request authors whose submissions fail or risk failing
+review, verification, or safety checks. `watch` can start from a single bad
+submission; `blocked` is for repeated or malicious patterns. This file is
+operational policy for automated reviewers, not a public hall of fame.
 
 ## Statuses
 

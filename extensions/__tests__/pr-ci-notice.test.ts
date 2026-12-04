@@ -68,6 +68,14 @@ describe("prFromCreateOutput", () => {
   it("returns nothing when the output has no PR URL", () => {
     expect(prFromCreateOutput("Creating pull request...")).toBeUndefined();
   });
+
+  it("keeps a non-github.com host for the wait command", () => {
+    expect(prFromCreateOutput("https://ghe.example.com/acme/widgets/pull/7\n")).toEqual({
+      number: 7,
+      slug: "acme/widgets",
+      host: "ghe.example.com",
+    });
+  });
 });
 
 describe("ciNotice", () => {
@@ -78,6 +86,12 @@ describe("ciNotice", () => {
     expect(note).toContain("gh pr checks 232 --repo o/r --watch");
     expect(note).toContain("--repo o/r");
     expect(note).toContain("do not poll");
+  });
+
+  it("prefixes the repo with a non-github.com host", () => {
+    const note = ciNotice({ number: 7, slug: "acme/widgets", host: "ghe.example.com" }, "create");
+    expect(note).toContain("PR #7 (acme/widgets)");
+    expect(note).toContain("gh pr checks 7 --repo ghe.example.com/acme/widgets --watch");
   });
 });
 
@@ -99,6 +113,16 @@ describe("pushedPr", () => {
     expect(await pushedPr("/repo", async () => ({ ok: false, stdout: "", stderr: "no PR" }))).toBeUndefined();
     const merged = OPEN_PR.replace('"OPEN"', '"MERGED"');
     expect(await pushedPr("/repo", async () => ({ ok: true, stdout: merged, stderr: "" }))).toBeUndefined();
+  });
+
+  it("keeps a non-github.com host from the PR url", async () => {
+    const ghe = JSON.stringify({
+      number: 7,
+      state: "OPEN",
+      url: "https://ghe.example.com/acme/widgets/pull/7",
+    });
+    const pr = await pushedPr("/repo", async () => ({ ok: true, stdout: ghe, stderr: "" }));
+    expect(pr).toEqual({ number: 7, slug: "acme/widgets", host: "ghe.example.com" });
   });
 });
 

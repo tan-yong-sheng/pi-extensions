@@ -12,6 +12,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { runGh } from "./lib/gh-runner.ts";
+import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { prWaitCommand } from "./lib/pr-wait.ts";
@@ -27,6 +28,8 @@ export interface NoticedPr {
   number: number;
   /** OWNER/REPO, when the URL carried it. */
   slug?: string;
+  /** Non-github.com host, when the URL carried one. */
+  host?: string;
 }
 
 export interface GhResult {
@@ -85,13 +88,16 @@ export function isPrCreate(command: string): boolean {
   return /\bgh\s+pr\s+create\b/.test(command);
 }
 
-const PR_URL = /https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)/;
-
 /** The created PR, from `gh pr create` output (which prints its URL). */
 export function prFromCreateOutput(output: string): NoticedPr | undefined {
-  const match = PR_URL.exec(output);
-  if (!match) return undefined;
-  return { number: Number(match[3]), slug: `${match[1]}/${match[2]}` };
+  const parsed = parsePrUrl(output);
+  if (!parsed) return undefined;
+  const host = parsed.host === "github.com" ? undefined : parsed.host;
+  return {
+    number: parsed.number,
+    slug: `${parsed.owner}/${parsed.repo}`,
+    ...(host ? { host } : {}),
+  };
 }
 
 /** The open PR for the current branch, or undefined when there is none. */
@@ -105,17 +111,24 @@ export async function pushedPr(cwd: string, runGh: RunGh): Promise<NoticedPr | u
     return undefined;
   }
   if (parsed.state !== "OPEN" || typeof parsed.number !== "number") return undefined;
-  const match = typeof parsed.url === "string" ? PR_URL.exec(parsed.url) : null;
-  return { number: parsed.number, slug: match ? `${match[1]}/${match[2]}` : undefined };
+  const url = typeof parsed.url === "string" ? parsed.url : "";
+  const prUrl = parsePrUrl(url);
+  const host = prUrl && prUrl.host !== "github.com" ? prUrl.host : undefined;
+  return {
+    number: parsed.number,
+    slug: prUrl ? `${prUrl.owner}/${prUrl.repo}` : undefined,
+    ...(host ? { host } : {}),
+  };
 }
 
 /** The appended note: the exact command that waits, so nothing is left to guess. */
 export function ciNotice(pr: NoticedPr, source: "push" | "create"): string {
   const where = pr.slug ? ` (${pr.slug})` : "";
   const verb = source === "create" ? "opened" : "pushed";
+  const repo = pr.slug ? (pr.host ? `${pr.host}/${pr.slug}` : pr.slug) : undefined;
   return (
     `[pr-ci-notice] PR #${pr.number}${where} ${verb}; CI runs now. ` +
-    `Wait for it before merging: \`${prWaitCommand(pr.number, pr.slug)}\`. ` +
+    `Wait for it before merging: \`${prWaitCommand(pr.number, repo)}\`. ` +
     "That single call returns when the checks finish: exit 0 = every check passed, 8 = still " +
     "pending, and any other nonzero exit = a check failed or the command itself failed (right " +
     "after a push that often means no checks exist yet, so read its output); " +
