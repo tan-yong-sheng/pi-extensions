@@ -140,6 +140,8 @@ export class JsonRpcClient {
    * and a notification must not occupy the pending slot a real request needs.
    */
   notify(method: string, params?: unknown): void {
+    // A stopped client must not start a process: nothing would stop it again.
+    if (this.closed) return;
     const proc = this.ensureProcess();
     const message = { jsonrpc: "2.0", method, params };
     try {
@@ -278,7 +280,15 @@ export class JsonRpcClient {
 
       let response: JsonRpcResponseLike;
       try {
-        response = JSON.parse(line) as JsonRpcResponseLike;
+        const parsed: unknown = JSON.parse(line);
+        // `null`, a number or a bare array parses cleanly and then throws on
+        // the first property read. That read happens in a stream listener, so
+        // the throw would escape as an uncaught exception: the pending call
+        // would never settle and the host could go down with it.
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new Error("not a json-rpc object");
+        }
+        response = parsed as JsonRpcResponseLike;
       } catch {
         this.failPending(new Error(`malformed json-rpc response: ${line.slice(0, 200)}`));
         continue;

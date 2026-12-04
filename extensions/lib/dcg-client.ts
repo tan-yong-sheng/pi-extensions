@@ -144,6 +144,10 @@ export class DcgClient {
   }
 
   private async start(): Promise<void> {
+    // A restart invalidates the old handshake. Clearing the flag here means a
+    // concurrent `check()` waits on `this.starting` instead of sending
+    // `tools/call` to a server that has not been told the client is ready.
+    this.initialized = false;
     this.client?.stop();
     const client = new JsonRpcClient({
       command: this.options.bin,
@@ -159,6 +163,13 @@ export class DcgClient {
       capabilities: {},
       clientInfo: { name: "pi-dcg-guard", version: "1.0" },
     });
+    // `stop()` can land between the response and this line. The notification
+    // would then spawn a replacement server that nothing references, so the
+    // next `stop()` could never end it. Give up instead of leaking it.
+    if (this.client !== client) {
+      client.stop();
+      throw new Error("dcg client stopped during startup");
+    }
     client.notify("notifications/initialized");
     this.initialized = true;
   }

@@ -8,10 +8,26 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
+import { boundedText } from "./lib/output-limits.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
 
 let resolvedBin: string | null = null;
+
+/** The declared dependency, so the override name has one definition. */
+const DCG = findBinaryDependency("dcg");
+const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
+const DCG_NAME = DCG?.name ?? "dcg";
+
+/** dcg's reason reaches the model, so it is bounded like any other notice. */
+const MAX_REASON_CHARS = 1200;
+
+/** The denial text shown to the model: the reason, its rule id, and a bound. */
+function denialReason(reason: string, ruleId?: string | null): string {
+  const full = ruleId ? `${reason} [${ruleId}]` : reason;
+  return boundedText(full, MAX_REASON_CHARS, "dcg reason");
+}
 
 /**
  * The dcg executable.
@@ -27,9 +43,9 @@ let resolvedBin: string | null = null;
  * Read at use time so a changed `DCG_BIN` is honoured.
  */
 function dcgBin(): string {
-  const override = process.env.DCG_BIN?.trim();
+  const override = process.env[DCG_ENV_VAR]?.trim();
   if (override) return override;
-  if (resolvedBin === null) resolvedBin = resolveExecutable({ names: "dcg" }) ?? "dcg";
+  if (resolvedBin === null) resolvedBin = resolveExecutable({ names: DCG_NAME }) ?? DCG_NAME;
   return resolvedBin;
 }
 
@@ -93,7 +109,7 @@ async function dcgDecisionFromServer(command: string): Promise<Decision | null> 
     const reason = verdict.reason ?? "Blocked by dcg (destructive command).";
     // A parse failure is not evidence of a destructive command; fail open.
     if (isDcgSegmentFailure(reason)) return UNAVAILABLE;
-    return { deny: true, reason: verdict.ruleId ? `${reason} [${verdict.ruleId}]` : reason };
+    return { deny: true, reason: denialReason(reason, verdict.ruleId) };
   } catch {
     // The server is unreachable or misbehaving. Drop it so the next call
     // rebuilds it, and let the caller fall back.
@@ -141,6 +157,7 @@ function dcgDecision(command: string): Promise<Decision> {
       if (code === 1) {
         // Denied. The reason lives in the robot-mode JSON.
         let reason = "Blocked by dcg (destructive command).";
+        let ruleId: string | null = null;
         try {
           const parsed = JSON.parse(stdout) as { reason?: unknown; rule_id?: unknown } | null;
           if (typeof parsed?.reason === "string") reason = parsed.reason;
@@ -149,11 +166,11 @@ function dcgDecision(command: string): Promise<Decision> {
             settle(UNAVAILABLE);
             return;
           }
-          if (typeof parsed?.rule_id === "string") reason += ` [${parsed.rule_id}]`;
+          if (typeof parsed?.rule_id === "string") ruleId = parsed.rule_id;
         } catch {
           /* keep the default reason */
         }
-        settle({ deny: true, reason });
+        settle({ deny: true, reason: denialReason(reason, ruleId) });
       } else {
         // 0 = allowed; >=3 = dcg error -> fail open.
         settle(UNAVAILABLE);

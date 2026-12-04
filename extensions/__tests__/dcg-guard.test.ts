@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import dcgGuard, { isDcgSegmentFailure } from "../dcg-guard.ts";
+import { DcgClient } from "../lib/dcg-client.ts";
 
 describe("isDcgSegmentFailure - tells a parse failure from a real deny", () => {
   it("matches both PowerShell misread phrasings dcg emits", () => {
@@ -157,6 +158,23 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
       // assertions means a dcg rule-pack change shows up here instead of
       // silently redefining what the test expects.
       expect({ command, blocked: oracle.blocked }).toEqual({ command, blocked });
+    }
+  }, 120_000);
+
+  it("the warm client itself reaches the same verdict as the spawn path", async () => {
+    // The guard falls back to the spawn path when the server cannot answer,
+    // so a comparison through `decide` would pass even if the warm path
+    // always threw. Asking the client directly removes that fallback.
+    const client = new DcgClient({ bin: DCG_BIN });
+    try {
+      for (const { command, blocked } of COMMANDS) {
+        const oracle = await spawnDecision(command);
+        const warm = await client.check(command);
+        expect({ command, blocked: !warm.allowed }).toEqual({ command, blocked: oracle.blocked });
+        expect({ command, blocked: oracle.blocked }).toEqual({ command, blocked });
+      }
+    } finally {
+      client.stop();
     }
   }, 120_000);
 

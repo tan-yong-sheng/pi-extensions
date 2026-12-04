@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { JsonRpcClient, isJsonRpcError } from "../lib/json-rpc-client.ts";
 import { DcgClient } from "../lib/dcg-client.ts";
 
@@ -164,6 +164,13 @@ describe("isJsonRpcError", () => {
   });
 });
 
+const tempDirs: string[] = [];
+
+/** The fake-dcg temp dirs, removed once the file's clients have stopped. */
+afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+});
+
 /**
  * A stand-in for the dcg binary whose `check_command` answer is scripted.
  *
@@ -172,6 +179,7 @@ describe("isJsonRpcError", () => {
  */
 function fakeDcg(payload: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
+  tempDirs.push(dir);
   const js = join(dir, "server.js");
   const answer = JSON.stringify(JSON.stringify(payload));
   writeFileSync(
