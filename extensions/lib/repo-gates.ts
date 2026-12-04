@@ -28,6 +28,8 @@
  * Nothing here shells out directly, so tests can drive it with a fake.
  */
 
+import { indexTree, treeBlobSizes } from "./git-tree-sizes.ts";
+
 /** Minimal git result shape. `runGitIn`'s `BoundedExecResult` satisfies it. */
 export interface GitResult {
   code: number;
@@ -199,12 +201,39 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
   const blocked: FileSizeBlocked[] = [];
   const warned: FileSizeWarned[] = [];
 
-  for (const file of await stagedFiles(runGit)) {
+  const staged = await stagedFiles(runGit);
+
+  // One call for every staged size instead of one call per file. The tree
+  // lookup is best-effort: when it cannot answer, the per-file lookup below
+  // still does, one file at a time.
+  const indexTreeish = await indexTree(runGit);
+  const stagedSizes = indexTreeish === null ? null : await treeBlobSizes(runGit, indexTreeish);
+
+  // The same, for the blobs HEAD recorded. Read at most once, and only when
+  // a file turns out to be over the limit, because that is the only case
+  // that needs it.
+  let headSizes: Map<string, number> | null = null;
+  let headSizesRead = false;
+
+  const sizeAtHead = async (path: string): Promise<number | null> => {
+    if (!headSizesRead) {
+      headSizesRead = true;
+      const head = await git(runGit, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], true);
+      const tree = head?.trim() ?? "";
+      headSizes = tree.length > 0 ? await treeBlobSizes(runGit, tree) : null;
+    }
+    if (headSizes) return headSizes.get(path) ?? null;
+    return blobSize(runGit, `HEAD:${path}`);
+  };
+
+  for (const file of staged) {
     const path = file.path;
     if (config.skip.some((pattern) => matchesGlob(pattern, path))) continue;
     if (binaries.has(path)) continue;
 
-    const size = await blobSize(runGit, `:${path}`);
+    const size = stagedSizes
+      ? (stagedSizes.get(path) ?? null)
+      : await blobSize(runGit, `:${path}`);
     if (size === null) continue; // Not a blob in the index (e.g. a submodule link).
 
     const overLimit = size > maxBytes;
@@ -218,7 +247,7 @@ export async function checkFileSize(runGit: GitRunner, config: FileSizeConfig): 
     }
 
     // A rename is judged against the blob it came from, not treated as new.
-    const before = await blobSize(runGit, `HEAD:${file.from ?? path}`);
+    const before = await sizeAtHead(file.from ?? path);
     const isNew = before === null;
     // The tolerance only relaxes files already over the limit at HEAD. A file
     // that was under it must not cross the limit on tolerance alone.
