@@ -1,0 +1,193 @@
+import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ensureRunnerSdkLinks, packageRoot } from "./runner-sdk.ts";
+
+// The runner child is a separate process: it resolves `@earendil-works/*`
+// by walking node_modules up from runner.ts, and inherits none of the
+// in-memory alias Pi's jiti loader gives the host. These tests pin the
+// contract that makes that resolvable WITHOUT creating a second SDK copy:
+// symlinks to the running Pi's release, tracked by version, with real
+// directories left untouched.
+
+const SDK_PACKAGES = ["pi-agent-core", "pi-ai", "pi-coding-agent", "pi-tui"];
+
+/** Build a fake managed install: <root>/current-version + releases/<v>/... */
+function fakeManaged(root: string, version = "1.8.0", layout = "releases-v1"): string {
+	const managed = path.join(root, "install");
+	fs.mkdirSync(managed, { recursive: true });
+	fs.writeFileSync(path.join(managed, "current-version"), `${version}\n`);
+	fs.writeFileSync(
+		path.join(managed, "managed-install.json"),
+		JSON.stringify({ kind: "pi-managed-install", schemaVersion: 1, layout }),
+	);
+	const scope = path.join(managed, "releases", version, "node_modules", "@earendil-works");
+	for (const name of SDK_PACKAGES) {
+		fs.mkdirSync(path.join(scope, name), { recursive: true });
+		fs.writeFileSync(path.join(scope, name, "package.json"), JSON.stringify({ name, version }));
+	}
+	return managed;
+}
+
+/** A package root whose node_modules is ours to fill. */
+function fakePackage(root: string): string {
+	const pkg = path.join(root, "pkg");
+	fs.mkdirSync(pkg, { recursive: true });
+	return pkg;
+}
+
+function withTmp<T>(fn: (dir: string) => T): T {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "runner-sdk-"));
+	try {
+		return fn(dir);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+describe("packageRoot", () => {
+	test("is the package directory three levels above this module", () => {
+		const root = packageRoot();
+		expect(path.isAbsolute(root)).toBe(true);
+		// subagents -> task-orchestrator -> extensions -> <pkg>, so the
+		// package root is exactly three `..` from this module.
+		expect(root).toBe(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.."));
+		const manifest = path.join(root, "package.json");
+		expect(fs.existsSync(manifest)).toBe(true);
+		expect(JSON.parse(fs.readFileSync(manifest, "utf8")).name).toBe("pi-extensions");
+	});
+});
+
+describe("ensureRunnerSdkLinks", () => {
+	test("aliases the running SDK into the package node_modules", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(result.version).toBe("1.8.0");
+			const dest = path.join(pkg, "node_modules", "@earendil-works");
+			for (const name of SDK_PACKAGES) {
+				const link = path.join(dest, name);
+				expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+				expect(fs.readlinkSync(link)).toBe(
+					path.join(managed, "releases", "1.8.0", "node_modules", "@earendil-works", name),
+				);
+				// the alias points at a real package, so a child resolves it
+				expect(fs.existsSync(path.join(link, "package.json"))).toBe(true);
+			}
+		});
+	});
+
+	test("leaves a real directory untouched instead of shadowing it", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			const pkg = fakePackage(dir);
+			// A dev `bun install` / npm peer copy already put a REAL dir here.
+			const real = path.join(pkg, "node_modules", "@earendil-works", "pi-tui");
+			fs.mkdirSync(real, { recursive: true });
+			fs.writeFileSync(path.join(real, "package.json"), "{\"name\":\"pi-tui\"}");
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(result.kept).toContain("pi-tui");
+			expect(fs.lstatSync(real).isSymbolicLink()).toBe(false);
+		});
+	});
+
+	test("repoints a stale link left by an earlier Pi version", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			const dest = path.join(pkg, "node_modules", "@earendil-works");
+			fs.mkdirSync(dest, { recursive: true });
+			const stale = path.join(dest, "pi-ai");
+			fs.symlinkSync("/nonexistent/releases/1.7.0/pi-ai", stale);
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(fs.readlinkSync(stale)).toBe(
+				path.join(managed, "releases", "1.8.0", "node_modules", "@earendil-works", "pi-ai"),
+			);
+		});
+	});
+
+	test("tracks the running version: a version bump repoints every link", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			expect(ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg).ok).toBe(true);
+
+			// Pi updates to 1.9.0: new release tree, bumped current-version.
+			fakeManaged(dir, "1.9.0");
+			const bumped = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(bumped.ok).toBe(true);
+			expect(bumped.version).toBe("1.9.0");
+			for (const name of SDK_PACKAGES) {
+				expect(fs.readlinkSync(path.join(pkg, "node_modules", "@earendil-works", name))).toContain("1.9.0");
+			}
+		});
+	});
+
+	test("is idempotent: a second call changes nothing", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			const pkg = fakePackage(dir);
+			ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			const second = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(second.ok).toBe(true);
+			expect(second.linked).toEqual([]);
+			expect(second.kept?.sort()).toEqual([...SDK_PACKAGES].sort());
+		});
+	});
+
+	test("no-ops without PI_MANAGED_INSTALL_ROOT (npm/Nix/dev installs)", () => {
+		withTmp((dir) => {
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({}, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("PI_MANAGED_INSTALL_ROOT");
+			// and it must not have created anything
+			expect(fs.existsSync(path.join(pkg, "node_modules"))).toBe(false);
+		});
+	});
+
+	test("refuses an unrecognised managed layout instead of guessing", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0", "releases-v2");
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("unsupported managed layout");
+			expect(fs.existsSync(path.join(pkg, "node_modules"))).toBe(false);
+		});
+	});
+
+	test("refuses a version that would escape the releases directory", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			fs.writeFileSync(path.join(managed, "current-version"), "../../etc\n");
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("invalid version");
+		});
+	});
+
+	test("reports a missing SDK tree rather than creating broken links", () => {
+		withTmp((dir) => {
+			const managed = path.join(dir, "install");
+			fs.mkdirSync(managed, { recursive: true });
+			fs.writeFileSync(path.join(managed, "current-version"), "1.8.0\n");
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("SDK not found");
+		});
+	});
+});

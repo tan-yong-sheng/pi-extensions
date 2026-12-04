@@ -1,0 +1,202 @@
+// runner-sdk.ts — make the host SDK resolvable from disk for the runner child.
+//
+// Pi loads extensions through jiti with the host packages
+// (`@earendil-works/*`) aliased IN MEMORY, so an extension's own
+// `import "@earendil-works/pi-coding-agent"` resolves without any
+// node_modules entry. The runner child is a SEPARATE process (`node
+// runner.ts`, spawned by the dispatch path) and inherits none of that
+// in-memory alias: it resolves bare specifiers by walking `node_modules` up
+// from runner.ts, so without an on-disk entry it dies at startup with
+// ERR_MODULE_NOT_FOUND.
+//
+// The fix must not become a second physical copy of the SDK: the packages
+// are peerDependencies precisely because a copy "can bypass Pi's extension
+// module mapping and create duplicate registries"
+// (package.json `//peerDependencies`; extensions/CODING_STANDARDS.md §4).
+// A symlink is an ALIAS, not a copy — the child resolves the very files Pi
+// is running — so it keeps the single-module invariant while still giving
+// the child something to find.
+//
+// Where the target lives: Pi's own launcher (`~/.pi/agent/bin/pi`) computes
+// `<install root>/releases/<current-version>/node_modules/...` from
+// `<install root>/current-version` and exports `PI_MANAGED_INSTALL_ROOT`.
+// This module mirrors exactly that layout (`releases-v1`, declared in
+// `managed-install.json`), reading the version at each dispatch so the links
+// track the running Pi across `pi update` instead of pinning a path that
+// goes stale.
+//
+// Fail-safe by construction: a missing install root, an unrecognised layout,
+// or an unreadable version is a NO-OP. Dev checkouts (real packages from
+// `bun install`) and npm/Nix installs (real peer copies) are left untouched,
+// because a real directory at the destination is never replaced.
+
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	readlinkSync,
+	rmSync,
+	symlinkSync,
+} from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The only managed-install layout this module understands. A different
+ * layout means the on-disk shape changed and guessing would be worse than
+ * doing nothing. */
+const SUPPORTED_LAYOUT = "releases-v1";
+
+/** The package-manager layout marker written by Pi's managed installer. */
+const MANAGED_MARKER = "managed-install.json";
+
+/** Same charset the launcher validates before interpolating the version
+ * into a path, so a corrupt version file can never escape the releases
+ * directory. */
+const VERSION_RE = /^[0-9A-Za-z._+-]+$/;
+
+/** The `@earendil-works` scope directory the child imports from. */
+const SDK_SCOPE = "@earendil-works";
+
+export interface EnsureSdkLinksResult {
+	/** True when the links are in place (or were already correct). */
+	ok: boolean;
+	/** Why the ensure was skipped or failed, when `ok` is false. */
+	reason?: string;
+	/** The version the links target, when known. */
+	version?: string;
+	/** Entries created or repointed on this call. */
+	linked?: string[];
+	/** Entries left alone because they were already a real directory or a
+	 * correct symlink. */
+	kept?: string[];
+}
+
+/** The repository/package root that owns `node_modules`: three levels above
+ * this module (`subagents/` → `task-orchestrator/` → `extensions/` → root). */
+export function packageRoot(): string {
+	return path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+}
+
+/** Read the managed layout marker, best-effort. Absent means "no opinion"
+ * (the launcher itself does not require it); a present-but-different layout
+ * is what makes us refuse. */
+function managedLayout(managedRoot: string): string | null {
+	const marker = path.join(managedRoot, MANAGED_MARKER);
+	if (!existsSync(marker)) return null;
+	try {
+		const parsed = JSON.parse(readFileSync(marker, "utf8")) as { layout?: unknown };
+		return typeof parsed.layout === "string" ? parsed.layout : null;
+	} catch {
+		return null;
+	}
+}
+
+function isSymlink(target: string): boolean {
+	try {
+		return lstatSync(target).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+function entryNames(dir: string): string[] {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+			.map((entry) => entry.name)
+			.sort();
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Ensure `<packageRoot>/node_modules/@earendil-works/*` aliases the SDK of
+ * the running Pi, so the spawned runner child can resolve its imports.
+ *
+ * Never throws: a failure here only costs a clear ERR_MODULE_NOT_FOUND in
+ * the child, and must not block a dispatch that would otherwise work (a dev
+ * checkout or npm/Nix install already has the modules on disk).
+ */
+export function ensureRunnerSdkLinks(
+	env: NodeJS.ProcessEnv = process.env,
+	root: string = packageRoot(),
+): EnsureSdkLinksResult {
+	try {
+		const managedRoot = env.PI_MANAGED_INSTALL_ROOT;
+		if (!managedRoot) return { ok: false, reason: "no PI_MANAGED_INSTALL_ROOT" };
+
+		const layout = managedLayout(managedRoot);
+		if (layout !== null && layout !== SUPPORTED_LAYOUT) {
+			return { ok: false, reason: `unsupported managed layout: ${layout}` };
+		}
+
+		let version: string;
+		try {
+			version = readFileSync(path.join(managedRoot, "current-version"), "utf8").trim();
+		} catch {
+			return { ok: false, reason: "no current-version" };
+		}
+		if (!VERSION_RE.test(version)) return { ok: false, reason: `invalid version: ${version}` };
+
+		const source = path.join(managedRoot, "releases", version, "node_modules", SDK_SCOPE);
+		if (!existsSync(source)) return { ok: false, reason: `SDK not found at ${source}`, version };
+
+		const names = entryNames(source);
+		if (names.length === 0) return { ok: false, reason: `no SDK packages at ${source}`, version };
+
+		const destination = path.join(root, "node_modules", SDK_SCOPE);
+		mkdirSync(destination, { recursive: true });
+
+		const linked: string[] = [];
+		const kept: string[] = [];
+		for (const name of names) {
+			const target = path.join(source, name);
+			const link = path.join(destination, name);
+			if (existsSync(link) || isSymlink(link)) {
+				if (isSymlink(link)) {
+					let current: string | null = null;
+					try {
+						current = readlinkSync(link);
+					} catch {
+						current = null;
+					}
+					if (current === target) {
+						kept.push(name);
+						continue;
+					}
+					// Stale alias (an earlier Pi version) — repoint it.
+					try {
+						rmSync(link, { force: true });
+						symlinkSync(target, link);
+						linked.push(name);
+					} catch {
+						kept.push(name);
+					}
+					continue;
+				}
+				// A REAL directory is a dev (bun install) or npm/Nix peer copy.
+				// Never replace it: the whole point is to avoid a second copy,
+				// and this one may be the one the user's setup depends on.
+				kept.push(name);
+				continue;
+			}
+			try {
+				symlinkSync(target, link);
+				linked.push(name);
+			} catch {
+				// A concurrent dispatch may have won the race; treat EEXIST as
+				// already-handled rather than failing the ensure.
+				if (!existsSync(link) && !isSymlink(link)) {
+					return { ok: false, reason: `could not link ${name}`, version, linked, kept };
+				}
+				kept.push(name);
+			}
+		}
+		return { ok: true, version, linked, kept };
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+	}
+}

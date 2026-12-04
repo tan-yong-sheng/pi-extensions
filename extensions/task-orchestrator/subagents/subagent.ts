@@ -41,6 +41,7 @@ import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
+import { ensureRunnerSdkLinks } from "./runner-sdk.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
 import { recordRunName, runNamesForSession } from "./run-names.ts";
@@ -940,6 +941,15 @@ export async function runSingleAgentBackground(
 	if (!invocation.ok) {
 		return { background: false, refused: invocation.reason };
 	}
+	// Pi loads this extension through jiti with the host SDK aliased in
+	// memory, so the host resolves `@earendil-works/*` with no node_modules
+	// entry. The runner child is a separate process and inherits none of
+	// that, so it needs an on-disk entry. Alias the running Pi's SDK into
+	// this package's node_modules (a symlink, never a copy -- see
+	// runner-sdk.ts). Best-effort: when it cannot act (a dev checkout or
+	// npm/Nix install already has the modules) it is a no-op, and a failure
+	// only surfaces as a clear ERR_MODULE_NOT_FOUND in the child.
+	ensureRunnerSdkLinks();
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);
