@@ -1081,13 +1081,72 @@ function skipWrapper(
       break;
     }
     if (a.startsWith("-") && a !== "-") {
-      const { name, attached, hasAttached } = flagParts(a);
-      j++; // past the flag token itself
-      const slot = payloadSlot(head, a, valueFlags);
       // The GIT_DIR the wrapped command sees: an explicit unset shadows
       // the carried assignment and the segment prefix alike.
       const gitDir = (): string | undefined =>
         gitDirUnset ? undefined : wrappedGitDir ?? envGitDir;
+      // `env` short options cluster (`-iu GIT_DIR`, `-iC/dir`): walk the
+      // letters so `-i` and a value-taking `-u`/`-C`/`-S` inside one token
+      // are all honoured instead of the token ending the scan early.
+      if (
+        captureEnv &&
+        a.length > 2 &&
+        !a.startsWith("--") &&
+        /^-[A-Za-z0-9]+$/.test(a)
+      ) {
+        const chars = a.slice(1);
+        let ok = true;
+        let k = 0;
+        while (k < chars.length) {
+          const ch = chars[k];
+          if (ch === "i") {
+            wrappedGitDir = undefined;
+            gitDirUnset = true;
+            k++;
+            continue;
+          }
+          if (ch === "0" || ch === "v") {
+            k++;
+            continue;
+          }
+          if (ch === "u" || ch === "C" || ch === "S") {
+            const attachedVal = chars.slice(k + 1);
+            const value = attachedVal !== "" ? attachedVal : toks[j + 1];
+            if (value === undefined) {
+              ok = false;
+              break;
+            }
+            if (ch === "u") {
+              if (value === "GIT_DIR") {
+                wrappedGitDir = undefined;
+                gitDirUnset = true;
+              }
+            } else if (ch === "C") {
+              if (!isOpaque(value)) {
+                workDir = workDir === undefined || isAbsolute(value) ? value : `${workDir}/${value}`;
+              } else {
+                workDir = value;
+              }
+            } else {
+              movesOut.push(
+                ...evalPayloadMoves(value, cwdWithWorkDir(segmentCwd, workDir), gitDir()),
+              );
+            }
+            if (attachedVal === "") j++; // the value is the next token
+            k = chars.length; // a value-taking option ends the cluster
+            continue;
+          }
+          ok = false; // unknown short — let the normal flag path see it
+          break;
+        }
+        if (ok) {
+          j++; // past the cluster token itself
+          continue;
+        }
+      }
+      const { name, attached, hasAttached } = flagParts(a);
+      j++; // past the flag token itself
+      const slot = payloadSlot(head, a, valueFlags);
       if (slot !== undefined && slot !== null) {
         movesOut.push(...findBranchMovesIn(slot, cwdWithWorkDir(segmentCwd, workDir), gitDir()));
       } else if (slot === null) {

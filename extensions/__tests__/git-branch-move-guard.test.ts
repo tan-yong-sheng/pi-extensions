@@ -551,6 +551,14 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(
       findBranchMoves("env GIT_DIR=/proj/.git env -u GIT_DIR rtk git switch feat", "/featrepo").map((m) => m.repo.gitDir)
     ).toEqual([undefined]);
+    // Short options cluster: `-iu` is `-i` plus `-u GIT_DIR`, so the move
+    // is still found and still sees no GIT_DIR.
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env -iu GIT_DIR git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    expect(
+      findBranchMoves("env -iu GIT_DIR git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
   });
   it("does not let an rtk child argv move the parent cwd", () => {
     // `rtk bypass cd /featrepo` execs `cd` as a program — it fails, so the

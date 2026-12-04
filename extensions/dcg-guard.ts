@@ -107,6 +107,7 @@ function dcgDecision(command: string): Promise<Decision> {
  * into literals; a segment's redirection tail is re-appended because
  * tokenizing drops it; and an `rtk` inside a command substitution is
  * appended as its own segment, since the substitution executes it.
+ */
 /** Double-quote a word that carries a live shell expansion, keeping the
  * expansion live for dcg: `$` and backticks stay unescaped inside double
  * quotes, only `"` and `\` are escaped. Re-emitting such a word through
@@ -116,14 +117,15 @@ function liveQuote(text: string): string {
 }
 
 /** Join rewritten segments back into one command line. `splitSegments`
- * emits bare `(` and `)` as marker segments for subshells; a `;` next to
- * a marker (`( ; cmd ; )`) is invalid shell, so markers hug their
- * neighbour with a space instead. */
+ * emits bare `(` and `)` as marker segments for subshells and process
+ * substitutions; a `;` next to a marker (`( ; cmd ; )`, `cat < ; ( …`)
+ * is invalid shell, so markers hug their neighbour — and a `(` right
+ * after a `<`/`>` redirect operator — with a space instead. */
 function joinSegments(segments: string[]): string {
   return segments.reduce((acc, seg, idx) => {
     if (idx === 0) return seg;
     const prev = segments[idx - 1];
-    const sep = prev === "(" || seg === ")" ? " " : " ; ";
+    const sep = prev === "(" || seg === ")" || /[<>]$/.test(prev) ? " " : " ; ";
     return acc + sep + seg;
   }, "");
 }

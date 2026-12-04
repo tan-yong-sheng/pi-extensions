@@ -381,6 +381,8 @@ describe("createArgs", () => {
     // gate fails closed with an empty argv rather than letting the create
     // through.
     expect(createTexts('rtk bypass "$TOOL" pr create --fill')).toEqual([]);
+    // The expansion can hide behind a prefix too.
+    expect(createTexts('rtk bypass env "$TOOL" pr create --fill')).toEqual([]);
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

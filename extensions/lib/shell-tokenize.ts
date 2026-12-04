@@ -1148,7 +1148,15 @@ function expandsAt(segment: string, i: number): boolean {
   const next = segment[i + 1] ?? "";
   if (segment[i] === "`") return true;
   if (segment[i] !== "$") return false;
-  return next === "(" || next === "{" || /[A-Za-z_]/.test(next);
+  // `$(`, `${` and `$NAME` are the obvious forms; the special parameters
+  // (`$?`, `$#`, `$$`, `$!`, `$*`, `$@`, `$-`, `$0`–`$9`) expand too and
+  // must not be treated as literal text.
+  return (
+    next === "(" ||
+    next === "{" ||
+    /[A-Za-z_]/.test(next) ||
+    /[?*#@$!\-0-9]/.test(next)
+  );
 }
 
 
@@ -1178,6 +1186,39 @@ export function redirectTail(segment: string): string {
       const end = substitutionEnd(segment, i);
       if (end > i) {
         i = end - 1;
+        continue;
+      }
+    }
+    if (ch === "$" && segment[i + 1] === "{") {
+      // `${x:-a > b}` expands at run time; a `>` inside it is text, not a
+      // redirection. Skip the balanced span (quotes and nested braces
+      // inside it still count toward the depth).
+      let depth = 1;
+      let k = i + 2;
+      let innerQuote: string | null = null;
+      for (; k < segment.length && depth > 0; k++) {
+        const c = segment[k];
+        if (innerQuote !== null) {
+          if (c === "\\" && innerQuote === '"') {
+            k++;
+            continue;
+          }
+          if (c === innerQuote) innerQuote = null;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          innerQuote = c;
+          continue;
+        }
+        if (c === "\\") {
+          k++;
+          continue;
+        }
+        if (c === "{") depth++;
+        else if (c === "}") depth--;
+      }
+      if (depth === 0) {
+        i = k - 1;
         continue;
       }
     }

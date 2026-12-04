@@ -352,6 +352,9 @@ function createInRtk(
     // an expanding `-c` payload.
     return { args: [], cwd };
   }
+  // `rtk bypass env "$TOOL" pr create` — the expansion sits behind a
+  // prefix, so check the word createInSegment would land on.
+  if (rest[skipPrefixes(rest)]?.expands === true) return { args: [], cwd };
   return createInSegment(rest, cwd);
 }
 
