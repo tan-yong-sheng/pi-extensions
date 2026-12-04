@@ -745,7 +745,9 @@ export function createPeerService(opts: {
 			exact.length > 0
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
-		if (matches.length === 0) return { error: notFoundRefusal(wanted) };
+		if (matches.length === 0) {
+			return { error: notFoundRefusal(wanted, peers.map((peer) => peer.name)) };
+		}
 		if (matches.length > 1) {
 			return { error: ambiguityError(matches, host.gitContext) };
 		}

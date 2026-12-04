@@ -10,7 +10,32 @@ export const TARGET_FORMS =
 	"Valid targets: a session name, a full session uuid, name [ref], an instance id, " +
 	"an instance-id prefix, or one of this session's running subagents by pueue:<id> or agent-name stem.";
 
-/** A not-found refusal: names the refused target and the accepted forms. */
-export function notFoundRefusal(target: string): string {
-	return `No live peer matches "${target}". ${TARGET_FORMS}`;
+/** A hex string that is not a live peer is very often a git object id.
+ *
+ * Session names and instance refs are both hex, so a target like
+ * "d08bff32" is indistinguishable from a git SHA by shape alone. A refusal
+ * that only says "no live peer matches" invites the reader to go looking
+ * for a commit — which is how a peer message turned into a `git rev-parse`
+ * hunt. Saying plainly that the target was NOT interpreted as a git
+ * object, and what peer targets look like, closes that hole. */
+function looksLikeGitObject(target: string): boolean {
+	return /^[0-9a-f]{7,40}$/.test(target) && !/^01[0-9a-f]{6}$/.test(target);
+}
+
+/** A not-found refusal: names the refused target, the live peers when the
+ * caller knows them, and the accepted forms.
+ *
+ * `livePeers` is the list of session names currently registered. It turns a
+ * dead end into a next step: the reader sees who they could have meant. */
+export function notFoundRefusal(target: string, livePeers?: readonly string[]): string {
+	const wanted = target.trim();
+	const live = livePeers && livePeers.length > 0 ? ` Live peers: ${livePeers.join(", ")}.` : "";
+	if (!looksLikeGitObject(wanted)) {
+		return `No live peer matches "${target}".${live} ${TARGET_FORMS}`;
+	}
+	return (
+		`No live peer matches "${target}". This target was NOT interpreted as a git object — ` +
+		`no commit, branch or ref was looked up. Peer targets are session ids (like "01a2324f") or ` +
+		`instance refs (like "a1b2c3d4").${live} ${TARGET_FORMS}`
+	);
 }
