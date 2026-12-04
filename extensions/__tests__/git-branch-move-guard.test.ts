@@ -573,6 +573,35 @@ describe("findBranchMoves — context and wrappers", () => {
       findBranchMoves("rtk bypass env -C /featrepo git switch feat", "/proj").map((m) => m.repo.cwd)
     ).toEqual(["/featrepo"]);
   });
+  it("does not let a wrapper child command move the parent cwd", () => {
+    // `env`/`sudo`/`exec`/`nohup`/`nice`/`flock`/`taskset` run `cd` as an
+    // external command; there is no `cd` binary, so it fails and the parent
+    // shell's cwd is unchanged. The next segment is checked under /proj.
+    for (const wrapper of ["env", "sudo -u root", "exec", "nohup", "nice", "flock /tmp/l", "taskset 0x1"]) {
+      expect(
+        findBranchMoves(`${wrapper} cd /featrepo; git switch feat`, "/proj").map((m) => m.repo.cwd)
+      ).toEqual(["/proj"]);
+    }
+    // `command`, `builtin` and `time` run in the current shell, so their
+    // `cd` does move the cwd the next segment is checked under.
+    for (const wrapper of ["command", "builtin", "time"]) {
+      expect(
+        findBranchMoves(`${wrapper} cd /featrepo; git switch feat`, "/proj").map((m) => m.repo.cwd)
+      ).toEqual(["/featrepo"]);
+    }
+    // `env -C` still applies to the wrapped git command itself.
+    expect(findBranchMoves("env -C /featrepo git switch feat", "/proj").map((m) => m.repo.cwd)).toEqual([
+      "/featrepo",
+    ]);
+  });
+  it("fails closed when an rtk argv path carries an opaque env -C dir", () => {
+    // The rtk script path already marks this unresolved; the argv path must
+    // too, or the move is judged against the session repo instead of failing
+    // closed when the real target repository is unknown.
+    const moves = findBranchMoves('env -C "$D" rtk bypass git switch main', "/proj");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].unresolvedCwd).toBeDefined();
+  });
   it("does not fire on quoted or echoed commands", () => {
     expect(targetOf('echo "git switch feat"')).toBe(null);
     expect(targetOf("echo git switch feat")).toBe(null);

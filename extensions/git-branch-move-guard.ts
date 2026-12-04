@@ -229,6 +229,27 @@ const WRAPPERS = new Set([
  */
 const SLOT_WRAPPERS = new Set(["flock", "taskset"]);
 
+/**
+ * Wrappers that run the wrapped command as a child process. A `cd` reached
+ * through one of these is an external command lookup (`cd` is a shell
+ * builtin, so there is no `cd` binary) and cannot move the parent shell's
+ * cwd; `command`, `builtin` and `time` run in the current shell and are
+ * excluded. Slot wrappers (`flock`, `taskset`) spawn a child too.
+ */
+const CHILD_WRAPPERS = new Set([
+  "sudo",
+  "env",
+  "exec",
+  "nohup",
+  "nice",
+  "setsid",
+  "doas",
+  "stdbuf",
+  "ionice",
+  "flock",
+  "taskset",
+]);
+
 /** Flags whose value is the wrapper's positional slot, per slot wrapper.
  *
  * `taskset -c 0` writes the cpu mask into the positional, so the token after
@@ -1672,6 +1693,9 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
     // rtk executor argv runs as a child process: its cd/env-assign head
     // cannot move the parent shell, so the rest of the segment is scoped.
     let childScope = false;
+    // A wrapper that spawns a child (`sudo cd`, `env cd`) cannot move the
+    // parent shell's cwd either; sticky for the rest of the segment.
+    let childCommand = false;
     while (i < toks.length) {
       const t = toks[i];
       if (isEnvAssignment(t)) {
@@ -1685,12 +1709,22 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         continue;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
-        if (childScope) break; // `cd` is a shell builtin; as argv it fails
+        if (childScope || childCommand) break; // `cd` is a shell builtin; as argv it fails
         cur = applyCd(toks.slice(i), cwdWithWorkDir(cur, carry.workDir));
         break;
       }
       if (baseName(t) === "git") {
-        parseGitCallWithWorkDir(toks, i, out, carriedGitDir(carry, envGitDir), carry.workDir, cur);
+        // Route the carried `env -C` chain through the cwd state, exactly as
+        // the rtk script path does, so an opaque dir fails closed instead of
+        // being judged against the session cwd.
+        parseGitCallWithWorkDir(
+          toks,
+          i,
+          out,
+          carriedGitDir(carry, envGitDir),
+          undefined,
+          cwdWithWorkDir(cur, carry.workDir),
+        );
         break;
       }
       if (baseName(t) === "rtk") {
@@ -1700,6 +1734,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
+        if (CHILD_WRAPPERS.has(t)) childCommand = true;
         i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
       }
@@ -1776,6 +1811,9 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
     // rtk executor argv runs as a child process: its cd/env-assign head
     // cannot move the parent shell, so the rest of the segment is scoped.
     let childScope = false;
+    // A wrapper that spawns a child (`sudo cd`, `env cd`) cannot move the
+    // parent shell's cwd either; sticky for the rest of the segment.
+    let childCommand = false;
     while (i < toks.length) {
       const t = toks[i];
       if (isEnvAssignment(t)) {
@@ -1789,12 +1827,22 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
         continue;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
-        if (childScope) break; // `cd` is a shell builtin; as argv it fails
+        if (childScope || childCommand) break; // `cd` is a shell builtin; as argv it fails
         cur = applyCd(toks.slice(i), cwdWithWorkDir(cur, carry.workDir));
         break;
       }
       if (baseName(t) === "git") {
-        parseGitCallWithWorkDir(toks, i, out, carriedGitDir(carry, envGitDir), carry.workDir, cur);
+        // Route the carried `env -C` chain through the cwd state, exactly as
+        // the rtk script path does, so an opaque dir fails closed instead of
+        // being judged against the session cwd.
+        parseGitCallWithWorkDir(
+          toks,
+          i,
+          out,
+          carriedGitDir(carry, envGitDir),
+          undefined,
+          cwdWithWorkDir(cur, carry.workDir),
+        );
         break;
       }
       if (baseName(t) === "rtk") {
@@ -1804,6 +1852,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
+        if (CHILD_WRAPPERS.has(t)) childCommand = true;
         i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
       }
