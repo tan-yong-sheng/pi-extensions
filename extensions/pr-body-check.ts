@@ -650,10 +650,9 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
           : resolve(dir, chdir.dir);
     const found = createInSegment(words, segDir);
     if (found === undefined) continue;
-    // An env chdir the shell expands makes the create's cwd unknown, so a
-    // `--body-file` cannot be resolved safely: fail closed like other
-    // uninspectable payloads.
-    return chdir.unknown ? { args: [], cwd } : found;
+    // Preserve an unresolved cwd marker so extractBody can reject relative
+    // body files while still inspecting literal bodies and absolute paths.
+    return chdir.unknown ? { ...found, cwdUnknown: true } : found;
   }
   return undefined;
 }
@@ -662,6 +661,7 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
 export interface ParsedCreate {
   args: ShellWord[];
   cwd: string;
+  cwdUnknown?: boolean;
 }
 
 /**
@@ -700,6 +700,7 @@ function expands(word: ShellWord | undefined): boolean {
 export async function extractBody(
   args: ShellWord[],
   cwd: string,
+  cwdUnknown = false,
 ): Promise<PrBodySource> {
   let body: string | undefined;
   let bodyFile: string | undefined;
@@ -760,6 +761,9 @@ export async function extractBody(
   if (bodyFile !== undefined) {
     if (bodyFile === "-" || bodyFile.startsWith("/dev/") || bodyFileExpands) {
       return { uninspectable: "\`--body-file\` reads stdin or a substitution" };
+    }
+    if (cwdUnknown && !isAbsolute(bodyFile)) {
+      return { uninspectable: "`--body-file` uses a relative path with an unknown cwd" };
     }
     const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
     let text: string;
@@ -836,7 +840,7 @@ export async function evaluatePrBodyGate(
     // command and its `cd`.
     return { block: false };
   }
-  const source = await extractBody(parsed.args, parsed.cwd);
+  const source = await extractBody(parsed.args, parsed.cwd, parsed.cwdUnknown);
   if (source.uninspectable !== undefined) {
     return { block: true, reason: blockReason(source.uninspectable) };
   }

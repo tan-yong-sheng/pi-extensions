@@ -363,8 +363,13 @@ describe("createArgs", () => {
     });
   });
 
-  it("fails closed on unknown env chdir", () => {
-    expect(createArgs('env -C "$D" gh pr create --body-file f', "/repo")?.args).toEqual([]);
+  it("only rejects relative body files when env chdir is unknown", async () => {
+    const relative = createArgs('env -C "$D" gh pr create --body-file f', "/repo")!;
+    expect((await extractBody(relative.args, relative.cwd, relative.cwdUnknown)).uninspectable).toContain(
+      "unknown cwd",
+    );
+    const inline = createArgs('env -C "$D" gh pr create --body inspectable', "/repo")!;
+    expect(await extractBody(inline.args, inline.cwd, inline.cwdUnknown)).toEqual({body: "inspectable"});
     expect(createArgs("env -C=/tmp gh pr create --body-file f", "/repo")?.cwd).toBe(
       "/repo/=/tmp",
     );
@@ -414,8 +419,12 @@ describe("createArgs", () => {
     // A cluster -S consumes the next word as payload without
     // skipPrefixes realising, so it must not be appended twice.
     expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
-    expect(createTexts("env -SFOO=1 gh pr create --fill")).toEqual(["--fill"]);
-    expect(createTexts("env -iSFOO=1 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env -S'FOO=1 gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -iS'FOO=1 gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -S'gh pr create --body before>after'")).toEqual([
+      "--body",
+      "before>after",
+    ]);
     // sudo's -S is --stdin, not a split-string: the gate still sees gh.
     expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
     // sudo does not split its command word: `'gh pr'` is one argv[0], so
