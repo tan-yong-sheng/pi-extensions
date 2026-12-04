@@ -346,6 +346,12 @@ function createInRtk(
     if (rest.some((w) => w?.expands === true)) return { args: [], cwd };
     return createInScript(rest.map((w) => w?.text ?? "").join(" "), cwd);
   }
+  if (rest[0]?.expands === true) {
+    // `rtk bypass "$TOOL" pr create` — the command word is expanded at run
+    // time, so `createInSegment` cannot tell what runs; fail closed like
+    // an expanding `-c` payload.
+    return { args: [], cwd };
+  }
   return createInSegment(rest, cwd);
 }
 

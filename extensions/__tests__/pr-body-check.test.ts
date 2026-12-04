@@ -377,6 +377,10 @@ describe("createArgs", () => {
     expect(createTexts(`rtk run --command="gh pr create --fill"`)).toEqual(["--fill"]);
     expect(createTexts(`rtk err --shell bash "gh pr create --fill"`)).toEqual(["--fill"]);
     expect(createTexts("rtk err -- gh pr create --fill")).toEqual(["--fill"]);
+    // Executor argv whose command word expands cannot be inspected: the
+    // gate fails closed with an empty argv rather than letting the create
+    // through.
+    expect(createTexts('rtk bypass "$TOOL" pr create --fill')).toEqual([]);
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

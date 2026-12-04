@@ -1152,3 +1152,47 @@ function expandsAt(segment: string, i: number): boolean {
 }
 
 
+
+/**
+ * The raw tail of a segment starting at its first top-level redirection
+ * operator (`>`, `>>`, `2>&1`, `<<EOF`, `<(…)`, …). Quotes, escapes and
+ * command substitutions are skipped, so an operator inside `"…"`, `'…'`,
+ * `$(…)` or `` `…` `` does not count. A leading fd digit belongs to the
+ * operator (`2>err`) only when it is its own word — `abc2>f` redirects
+ * stdout and the `2` is text. Returns "" when the segment has no
+ * redirection. Tokenizers drop redirections, so a caller that rebuilds a
+ * segment from tokens uses this to put the redirect back.
+ */
+export function redirectTail(segment: string): string {
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === '"' || ch === "'") {
+      i = quotedSpan(segment, i, ch).end - 1;
+      continue;
+    }
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "$" && segment[i + 1] === "(") {
+      const end = substitutionEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      const end = backtickEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
+    }
+    if (operatorAt(segment, i) === "") continue;
+    let j = i;
+    while (j > 0 && segment[j - 1] >= "0" && segment[j - 1] <= "9") j--;
+    if (j < i && j > 0 && !isTokenDelimiter(segment[j - 1])) j = i;
+    return segment.slice(j);
+  }
+  return "";
+}

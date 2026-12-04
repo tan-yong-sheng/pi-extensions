@@ -9,8 +9,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
-import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
-import { unwrapPrefixes } from "./git-trunk-commit-guard.ts";
+import { extractInnerCommands, redirectTail, splitSegments, splitWords } from "./lib/shell-tokenize.ts";
+import { unwrapPrefixes } from "./lib/unwrap-prefixes.ts";
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
 
@@ -101,25 +101,82 @@ function dcgDecision(command: string): Promise<Decision> {
  * text — and leave every other segment byte-identical for dcg's own
  * parser. Segments joined with `;` keep every simple command dcg would
  * have seen; operators between them do not change deny matching.
- */
+ *
+ * Three details keep the rewrite honest: words the shell would expand
+ * (`$(…)`, `` `…` ``, `$VAR`) stay live instead of being single-quoted
+ * into literals; a segment's redirection tail is re-appended because
+ * tokenizing drops it; and an `rtk` inside a command substitution is
+ * appended as its own segment, since the substitution executes it.
+/** Double-quote a word that carries a live shell expansion, keeping the
+ * expansion live for dcg: `$` and backticks stay unescaped inside double
+ * quotes, only `"` and `\` are escaped. Re-emitting such a word through
+ * `shellQuote` would single-quote it and hide the substitution from dcg. */
+function liveQuote(text: string): string {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/** Join rewritten segments back into one command line. `splitSegments`
+ * emits bare `(` and `)` as marker segments for subshells; a `;` next to
+ * a marker (`( ; cmd ; )`) is invalid shell, so markers hug their
+ * neighbour with a space instead. */
+function joinSegments(segments: string[]): string {
+  return segments.reduce((acc, seg, idx) => {
+    if (idx === 0) return seg;
+    const prev = segments[idx - 1];
+    const sep = prev === "(" || seg === ")" ? " " : " ; ";
+    return acc + sep + seg;
+  }, "");
+}
+
 export function dcgInput(command: string): string {
   const segments = splitSegments(command);
   let changed = false;
   const out = segments.map((seg) => {
     let current = seg;
+    let segChanged = false;
     for (;;) {
-      const unwrapped = unwrapPrefixes(splitTokens(current));
-      if (!unwrapped.rtk) return current;
+      const words = splitWords(current);
+      const unwrapped = unwrapPrefixes(words.map((w) => w.text));
+      if (!unwrapped.rtk) break;
       changed = true;
+      segChanged = true;
       if (unwrapped.scans.length > 0) {
         current = unwrapped.scans.join(" ; ");
         continue;
       }
-      if (unwrapped.rest.length === 0) return ":"; // help/version: runs nothing
-      current = unwrapped.rest.map(shellQuote).join(" ");
+      if (unwrapped.rest.length === 0) {
+        current = ":"; // help/version: runs nothing
+        continue;
+      }
+      // `rest` is always a suffix of the token list, so the words' expands
+      // flags line up with it: a word the shell would expand stays live
+      // instead of being single-quoted into a literal.
+      const k = words.length - unwrapped.rest.length;
+      const aligned =
+        k >= 0 && unwrapped.rest.every((t, idx) => t === words[k + idx].text);
+      current = unwrapped.rest
+        .map((t, idx) =>
+          aligned && words[k + idx].expands ? liveQuote(t) : shellQuote(t),
+        )
+        .join(" ");
     }
+    if (!segChanged) return seg;
+    // Token rebuilds drop redirections; put the segment's own tail back.
+    const tail = redirectTail(seg);
+    return tail === "" ? current : `${current} ${tail}`;
   });
-  return changed ? out.join(" ; ") : command;
+  // A substitution runs its command even when the outer word is quoted, so
+  // an rtk inside `$(…)`/backticks still executes: rewrite those inner
+  // commands too and append them as extra segments for dcg to judge.
+  const extras: string[] = [];
+  for (const seg of out) {
+    for (const inner of extractInnerCommands(seg)) {
+      const rewritten = dcgInput(inner);
+      if (rewritten !== inner) extras.push(rewritten);
+    }
+  }
+  if (!changed && extras.length === 0) return command;
+  return joinSegments([...out, ...extras]);
 }
 
 export default function (pi: ExtensionAPI) {

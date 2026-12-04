@@ -55,8 +55,34 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
   it("expands nested rtk inside an rtk shell payload", () => {
     expect(dcgInput(`rtk run -c 'rtk git push --force'`)).toBe("git push --force");
     expect(dcgInput(`rtk run -c 'rtk run -c "git reset --hard"'`)).toBe("git reset --hard");
+    // A substitution executes its command even inside quotes, so the
+    // inner rtk is unwrapped and appended as its own segment for dcg.
     expect(dcgInput(`rtk err --shell bash 'echo $(rtk git push --force)'`)).toBe(
-      "echo $(rtk git push --force)"
+      "echo $(rtk git push --force) ; git push --force"
+    );
+  });
+
+  it("keeps shell-valid syntax around subshell markers and redirects", () => {
+    // `;` next to a `(`/`)` marker is invalid shell; markers hug neighbours.
+    expect(dcgInput("(rtk echo ok)")).toBe("( echo ok )");
+    expect(dcgInput("(sudo rtk echo ok) && echo done")).toBe("( echo ok ) ; echo done");
+    // Tokenizing drops redirections; the segment's own tail is re-appended.
+    expect(dcgInput("rtk git push --force > /tmp/log 2>&1")).toBe(
+      "git push --force > /tmp/log 2>&1"
+    );
+    expect(dcgInput("rtk git commit -m x <<'EOF'\nbody\nEOF")).toBe(
+      "git commit -m x <<'EOF'"
+    );
+  });
+
+  it("keeps live expansions live instead of single-quoting them", () => {
+    // shellQuote would emit '$(id -u)' — a literal dcg never recurses into.
+    expect(dcgInput(`rtk git commit -m "$(id -u)"`)).toBe(`git commit -m "$(id -u)"`);
+    // Backquotes stay live inside double quotes too.
+    expect(dcgInput("rtk git commit -m `id -u`")).toBe("git commit -m \"`id -u`\"");
+    // An rtk inside a substitution still executes, so it is appended too.
+    expect(dcgInput("echo $(rtk git push --force)")).toBe(
+      "echo $(rtk git push --force) ; git push --force"
     );
   });
 
