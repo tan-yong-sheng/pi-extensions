@@ -26,9 +26,10 @@ binary resolution. This is an **alternative**, not a replacement.
 - **`tar` with xz support** — needed to extract `dcg` on **both** macOS and
   Linux. It ships with macOS and is usually present on Linux; without xz
   support the extraction fails.
-- On **Linux** for `.deb` packages (`nono`), **`sudo`**, **`dpkg-deb`** and
-  **`dpkg`** are all needed: `dpkg-deb -x` extracts the package, and
-  `sudo dpkg -i` installs it. Both ship with Debian/Ubuntu.
+- **`sudo`, `dpkg-deb` and `dpkg`** are only needed if a dependency ships
+  as a `.deb` package — none of the current binaries do; the installer
+  still supports that path (`dpkg-deb -x` extracts, `sudo dpkg -i`
+  installs) for managed binaries added later.
 
 ## Quick start
 
@@ -43,8 +44,8 @@ bun lib/install-deps.ts --dry-run
 # Install every required binary
 bun lib/install-deps.ts
 
-# Also install managed binaries herdr / nono (owned by third-party tools)
-bun lib/install-deps.ts --include-managed
+# --include-managed installs binaries marked `managed` in the contract;
+# none are defined today, so the flag currently changes nothing
 
 # Install just one binary
 bun lib/install-deps.ts --only dcg
@@ -76,7 +77,7 @@ Expected output looks like:
 
   required: 1 missing
   optional: 1 absent
-  managed : 2 absent (owned by a third-party tool)
+  managed : 0 absent (owned by a third-party tool)
 ```
 
 Exit code `0` means every **required** binary is present; exit `1` means at
@@ -89,8 +90,8 @@ degrade.
 |---|---|
 | (none) | Install all **required** binaries that are missing. |
 | `--dry-run` | Print the install plan (URLs) without downloading or writing anything. |
-| `--include-managed` | Also try to install managed binaries (`herdr`, `nono`). Normally these are skipped because a third-party tool owns them. |
-| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`node`, `rtk`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
+| `--include-managed` | Also try to install binaries marked `managed` in the dependency contract. None are defined today — a third-party tool owns both the binary and the extension file when one is added, so they are skipped by default. |
+| `--only <name>` | Act on just one binary by name (e.g. `--only pueue`). Resolves against the full contract, not just the required set. A **non-required** name with no automated install recipe (`node`, `gh`) is reported as skipped — the installer cannot fetch those. A missing **required** dependency such as `git` is reported as failed, because the contract promises the required set is present. |
 | `--help`, `-h` | Print usage. |
 
 Unknown flags exit with code `2` before anything is installed.
@@ -149,12 +150,12 @@ doctor first whenever an extension seems to do nothing.
 
 Direct install ships GitHub-release assets for:
 
-| Platform | pueue | pueued | dcg | herdr | nono |
-|---|---|---|---|---|---|
-| macOS Intel (darwin-x86_64) | ✅ | ✅ | ✅ | — | — |
-| macOS Apple Silicon (darwin-aarch64) | ✅ | ✅ | ✅ | — | — |
-| Linux x86_64 | ✅ | ✅ | ✅ | ✅ | ✅ (.deb) |
-| Linux ARM64 (aarch64) | ✅ | ✅ | ✅ | ✅ | ✅ (.deb) |
+| Platform | pueue | pueued | dcg |
+|---|---|---|---|
+| macOS Intel (darwin-x86_64) | ✅ | ✅ | ✅ |
+| macOS Apple Silicon (darwin-aarch64) | ✅ | ✅ | ✅ |
+| Linux x86_64 | ✅ | ✅ | ✅ |
+| Linux ARM64 (aarch64) | ✅ | ✅ | ✅ |
 
 Where an asset does not exist for a platform, the doctor reports
 `installable: false` for that binary and `install-deps` skips it.
@@ -179,7 +180,7 @@ Where an asset does not exist for a platform, the doctor reports
 |---|---|---|
 | `doctor` reports `MISSING` after install | The file is not in a known bin directory, is not runnable, or has a different name | `~/.local/bin` is searched directly, so being on `PATH` is not the issue — check the file name and permissions, or set the env override (table above) |
 | SHA-256 mismatch | Downloaded bytes do not match the pin; possible transient corruption | Re-run `install-deps`; if it repeats, file an issue with the platform and binary name |
-| `dpkg -i failed (needs sudo)` | `nono` deb requires root | Run with `sudo`, or install `nono` through your package manager instead |
+| `dpkg -i failed (needs sudo)` | a `.deb`-packaged dependency requires root | Run with `sudo`, or install the binary through your package manager instead |
 | `no release asset for platform` | Your OS/arch has no pinned asset | Install manually from the upstream project named in `DEPENDENCIES.md` |
 | Extension still inactive after install | `lib/` not copied alongside the extension | Copy the whole `lib/` directory (see [extensions/README.md](README.md#install)) |
 

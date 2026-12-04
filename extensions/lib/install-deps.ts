@@ -44,7 +44,7 @@ if (args.includes("--help") || args.includes("-h")) {
 			"Usage: bun run lib/install-deps.ts [--dry-run] [--include-managed] [--only <name>] [--postinstall]",
 			"",
 			"  --dry-run          report what would be installed, change nothing",
-			"  --include-managed  also install third-party-managed binaries (herdr, nono)",
+			"  --include-managed  also install third-party-managed binaries (none defined today)",
 			"  --only <name>      install just one binary, whatever its severity",
 			"  --postinstall      package lifecycle mode: exit 0 even when a binary fails",
 			"",

@@ -22,8 +22,8 @@
  *   so itself (a warning at `session_start`), or the extension has an
  *   alternative path.
  * - `managed` — the binary belongs to a third-party tool that owns the
- *   extension file as well (rtk, herdr, nono, orca). Installing it is the
- *   tool's job; we only report it.
+ *   extension file as well. Installing it is the tool's job; we only
+ *   report it. No dependency uses this severity today.
  *
  * `consumers` names the extensions that read the binary, so a missing binary
  * can be reported as "this breaks that extension" rather than "a thing is
