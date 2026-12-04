@@ -96,6 +96,7 @@ import {
 } from "./lib/git-command.ts";
 import { extractInnerCommands } from "./lib/shell-tokenize.ts";
 import { expandRtk } from "./lib/rtk-command.ts";
+import { execExitsShell, setExecfail, shellExecfail } from "./lib/exec-scope.ts";
 
 export { PROTECTED_BRANCHES };
 
@@ -1613,7 +1614,7 @@ function carriedGitDir(carry: CarryCtx, envGitDir: string | undefined): string |
   return carry.gitDirUnset === true ? undefined : carry.envGitDir ?? envGitDir;
 }
 
-function evalPayloadMoves(payload: string, cwd: CwdState, inheritedGitDir?: string): BranchMove[] {
+function evalPayloadMoves(payload: string, cwd: CwdState, inheritedGitDir?: string, execfail = false): BranchMove[] {
   if (isOpaque(payload)) {
     return [
       {
@@ -1627,7 +1628,7 @@ function evalPayloadMoves(payload: string, cwd: CwdState, inheritedGitDir?: stri
       },
     ];
   }
-  return findBranchMovesIn(payload, cwd, inheritedGitDir);
+  return findBranchMovesIn(payload, cwd, inheritedGitDir, execfail);
 }
 
 /**
@@ -1800,11 +1801,14 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
 /** Inner scan used for payloads and `$(...)`: same segment walk, fresh entry.
  * `inheritedGitDir` is a GIT_DIR carried into the payload's environment (an
  * `env GIT_DIR=` wrapper around the shell), applying to every segment. */
-function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: string): BranchMove[] {
+function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: string, execfail = false): BranchMove[] {
   const out: BranchMove[] = [];
   let cur: CwdState = { ...start };
   const stack: CwdState[] = [];
-  for (const seg of splitSegments(command)) {
+  let execfailOn = execfail;
+  const seps: string[] = [];
+  const segments = splitSegments(command, seps);
+  for (const [si, seg] of segments.entries()) {
     if (seg === "(") {
       stack.push(cur);
       continue;
@@ -1816,7 +1820,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
     if (seg === "{") continue;
     for (const inner of extractInnerCommands(seg)) {
       const saved = cur;
-      for (const move of findBranchMovesIn(inner, cur, inheritedGitDir)) out.push(move);
+      for (const move of findBranchMovesIn(inner, cur, inheritedGitDir, execfailOn)) out.push(move);
       cur = saved;
     }
     const toks = splitTokens(seg);
@@ -1843,6 +1847,10 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
       if (SHELL_KEYWORDS.has(t)) {
         i++;
         continue;
+      }
+      if (baseName(t) === "set") {
+        execfailOn = setExecfail(toks, i) ?? execfailOn;
+        break;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
         if (childScope || childCommand) break; // `cd` is a shell builtin; as argv it fails
@@ -1881,7 +1889,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
           const saved = cur;
-          for (const move of evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir))) out.push(move);
+          for (const move of evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), execfailOn)) out.push(move);
           cur = saved;
           break;
         }
@@ -1891,7 +1899,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
           const slot = payloadSlot(t, a, valueFlags);
           if (slot !== undefined) {
             const saved = cur;
-            for (const move of findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir))) out.push(move);
+            for (const move of findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), t === "bash" ? shellExecfail(toks, i + 1, k) : false)) out.push(move);
             cur = saved;
             break;
           }
@@ -1902,7 +1910,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
       }
       break;
     }
-    if (exitsShell) break;
+    if (exitsShell && execExitsShell(seps, si, stack.length, execfailOn)) break;
   }
   return out;
 }
