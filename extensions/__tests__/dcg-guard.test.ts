@@ -222,7 +222,7 @@ describe("dcg denial reason bounds", () => {
 
   it("decodes a multi-byte character split across stdout chunks", async () => {
     const fixture = fakeDcg(
-      `exec '${process.execPath}' -e 'const b=Buffer.from(JSON.stringify({reason:"caf"+String.fromCharCode(0xe9)}),"utf8");const i=b.indexOf(0xc3);process.stdout.write(b.subarray(0,i+1));setTimeout(()=>{process.stdout.write(b.subarray(i+1));process.exit(1)},50)'`,
+      `exec '${process.execPath}' -e 'const b=Buffer.from(JSON.stringify({reason:"caf"+String.fromCharCode(0xe9)}),"utf8");const i=b.indexOf(0xc3);process.stdout.write(b.subarray(0,i+1));setTimeout(()=>{process.stdout.write(b.subarray(i+1),()=>process.exit(1))},50)'`,
     );
     try {
       const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
