@@ -23,8 +23,7 @@
   ],
   "ignorePatterns": [
     ".lavish/**",
-    "lib/.probes/**",
-    "tsconfig.generated.json"
+    "lib/.probes/**"
   ],
   "ignoreExportsUsedInFile": true,
   "boundaries": {

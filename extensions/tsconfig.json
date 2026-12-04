@@ -14,6 +14,11 @@
     "types": ["node", "bun"]
   },
   "include": ["**/*.ts"],
-  "//exclude": "NOT declared here on purpose. tsconfig.generated.json is written from lib/managed.ts and supplies the exclude list; a child's `exclude` REPLACES the parent's rather than merging, so declaring one here would silently discard the generated list.",
-  "extends": "./tsconfig.generated.json"
+  "exclude": [
+    "node_modules/**",
+    "**/node_modules/**",
+    "dist/**",
+    ".lavish/**",
+    "lib/.probes/**"
+  ]
 }

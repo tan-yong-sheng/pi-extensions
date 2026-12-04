@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkSdkMatch, reportSdkMismatch } from "./sdk-version.ts";
-import { HOST_PACKAGES, isManaged, syncGeneratedTsconfig } from "./managed.ts";
+import { HOST_PACKAGES } from "./host.ts";
 import { walkSourceFiles } from "./source-tree.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,7 +37,7 @@ const sdkOnly = args.has("--tier") && process.argv.includes("sdk");
 
 // ── collect sources ──────────────────────────────────────────────────────────
 // Paths are already relative to ROOT, which is the form every consumer below
-// wants (the ratchet baseline, the managed-file check, the tier-1 membership
+// wants (the ratchet baseline, the tier-1 membership
 // test). relOf stays for diagnostics, which arrive as absolute tsc paths.
 const files = walkSourceFiles(ROOT);
 const relOf = (f: string) => relative(ROOT, f).split("\\").join("/");
@@ -52,7 +52,6 @@ const relOf = (f: string) => relative(ROOT, f).split("\\").join("/");
  */
 const sdkFiles = new Set<string>();
 for (const rel of files) {
-  if (isManaged(rel)) continue;
   const src = readFileSync(join(ROOT, rel), "utf8");
   const importsHost = HOST_PACKAGES.some((p) => {
     const esc = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -62,13 +61,6 @@ for (const rel of files) {
   });
   if (importsHost) sdkFiles.add(rel);
 }
-
-// ── refresh the generated tsconfig from lib/managed.ts ───────────────────────
-// tsconfig.json extends tsconfig.generated.json for its `exclude`, and a
-// child config's `exclude` replaces the parent's. So the generated file has to
-// be written before tsc runs, or a newly-added managed extension would be
-// typechecked (and blamed) until someone remembered.
-syncGeneratedTsconfig();
 
 // ── the typecheck must be reading the SDK that is actually running ───────────
 // Extensions load the SDK from Pi's bundled copy at runtime, but from
