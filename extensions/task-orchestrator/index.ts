@@ -52,6 +52,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { discoverAgents, registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
+import { bindUsageRecorder, clearUsageRecorder, recordSubagentLogUsage } from "./subagents/subagent-usage-recorder.ts";
 import type { PeerControlBridge } from "./subagents/subagent-peer-target.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
@@ -240,7 +241,9 @@ import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery/del
 // returns. One Delivery per process; sessions multiplex by sessionId keys.
 // All three stores are file-backed: the settled outbox carries the durable
 // capture gate, so a reload must find it on disk, not a memory object.
-const delivery = processDelivery();
+const delivery = processDelivery({
+	onLogCaptured: (task, output) => recordSubagentLogUsage(task, output),
+});
 function deliveryWaitRunner(numericId: number): Promise<boolean> {
 	return runPueue(["wait", "-q", String(numericId)], undefined, 0)
 		.then((waited) => waited.code === 0)
@@ -1929,6 +1932,9 @@ export default function (pi: ExtensionAPI) {
 		executionPolicy.clear();
 		executionInputs.clear();
 		configureCompletionNotifier();
+		// A subagent's own session never reports its tokens here, so its
+		// cost reaches the footer totals only through `pi.appendUsage()`.
+		bindUsageRecorder((record) => pi.appendUsage(record as any));
 		// Host gateway holds no state (plan row 7 reload rule): rebind
 		// the Pi adapter every session_start, null it on shutdown.
 		bindHostGateway(pi);
@@ -2114,6 +2120,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		waiterSettlements.stop();
 		completionNotifier = null;
+		clearUsageRecorder();
 		clearHostGateway();
 		deliveryHost().shutdown();
 		// seenFinishedTasks removed — Delivery owns authoritative delivery truth.

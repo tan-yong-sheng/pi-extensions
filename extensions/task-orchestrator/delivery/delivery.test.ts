@@ -1153,7 +1153,7 @@ describe("process-wiring", () => {
 			.replace(/\/\*[\s\S]*?\*\//g, "")
 			.replace(/^\s*\/\/.*$/gm, "");
 		expect(src).not.toContain("new Delivery(");
-		expect(src).toMatch(/^\s*const delivery = processDelivery\(\);\s*(\/\/.*)?$/m);
+		expect(src).toMatch(/^\s*const delivery = processDelivery\(\{[\s\S]*?\}\);\s*(\/\/.*)?$/m);
 	});
 
 	test("a vanish tombstone written to disk rehydrates on a new Delivery", () => {

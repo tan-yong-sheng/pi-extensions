@@ -36,6 +36,7 @@ import {
 	type PueueTask,
 } from "../model/task-state.ts";
 import { taskMetadata, type CompletionMode } from "../model/task-label.ts";
+import { reportCapturedLog } from "./captured-log.ts";
 
 // Pending blob: dispatched-but-undelivered tasks, persisted across /reload
 // so a reload between dispatch and completion can't orphan the notify (the
@@ -139,11 +140,12 @@ function pendingFilePath(): string {
  * This protects callers that use it; the constructor's memory default is
  * still reachable by any code that passes `store` alone, which is why the
  * wiring is pinned by a test as well. */
-export function processDelivery(): Delivery {
+export function processDelivery(options: Omit<DeliveryOptions, "store" | "outbox" | "tombstones"> = {}): Delivery {
 	return new Delivery({
 		store: filePendingStore(),
 		outbox: fileSettledOutbox(),
 		tombstones: fileVanishTombstones(),
+		...options,
 	});
 }
 
@@ -390,6 +392,8 @@ export interface DeliveryOptions {
 	waitFor?: WaitRunner;
 	readLog?: LogReader;
 	onFollowUpReady?: () => void;
+	/** Called with a captured child log and its text, once per capture. */
+	onLogCaptured?: (task: PueueTask, output: string) => void;
 	debug?: (...args: unknown[]) => void;
 }
 
@@ -404,6 +408,7 @@ export class Delivery {
 	private waitFor: WaitRunner | undefined;
 	private readLog: LogReader | undefined;
 	private onFollowUpReady: (() => void) | undefined;
+	private onLogCaptured: ((task: PueueTask, output: string) => void) | undefined;
 	private readonly debug: (...args: unknown[]) => void;
 	// Registries. All keyed `${sessionId}:${numericId}`; all internal.
 	private readonly observed = new Map<string, string>();
@@ -505,6 +510,7 @@ export class Delivery {
 		this.waitFor = options.waitFor;
 		this.readLog = options.readLog;
 		this.onFollowUpReady = options.onFollowUpReady;
+		this.onLogCaptured = options.onLogCaptured;
 		this.debug = options.debug ?? (() => {});
 	}
 
@@ -1035,6 +1041,7 @@ export class Delivery {
 					});
 					this.stampBlob(task.id, output, result);
 					this.persistOutbox();
+					reportCapturedLog(this.onLogCaptured, task, output);
 					this.onFollowUpReady?.();
 				},
 				() => {
