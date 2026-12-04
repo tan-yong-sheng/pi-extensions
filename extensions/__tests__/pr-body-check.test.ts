@@ -449,6 +449,11 @@ describe("createArgs", () => {
     expect(createArgs("env --chdir sub gh pr create --body-file b.md", "/repo")?.cwd).toBe(
       "/repo/sub",
     );
+    // env -C chains compose; unknown stays unknown; -iC -S skips its value.
+    expect(createArgs("env -C a env -C b gh pr create --body-file f", "/s")?.cwd).toBe("/s/a/b");
+    expect(createArgs('env -C "$D" env -C . gh pr create --body-file f', "/s")?.cwdUnknown).toBe(true);
+    expect(createArgs('env -C "$D" env -C /abs gh pr create --body-file f', "/s")?.cwd).toBe("/abs");
+    expect(createArgs("env -iC /tmp env -S 'gh pr create --body-file f'", "/s")?.cwd).toBe("/tmp");
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

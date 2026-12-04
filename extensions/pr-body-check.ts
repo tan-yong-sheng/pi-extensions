@@ -347,7 +347,7 @@ function splitStringPayloads(words: ShellWord[]): {
           }
         }
       }
-      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+      i += prefixOptionAdvance(active, text, flag, values);
     }
   }
   return out;
@@ -607,8 +607,17 @@ function prefixChdir(words: ShellWord[]): { dir?: string; unknown?: boolean } {
         }
         if (value !== undefined || takesNext) {
           const d = known(value);
-          dir = d;
-          unknown = d === undefined;
+          if (d === undefined) {
+            // An opaque target stays unknown until an absolute -C pins it down.
+            dir = undefined;
+            unknown = true;
+          } else if (isAbsolute(d)) {
+            dir = d;
+            unknown = false;
+          } else if (!unknown) {
+            // Relative dirs compose; on an unknown base they stay unknown.
+            dir = dir === undefined ? d : `${dir}/${d}`;
+          }
         }
       }
       i += prefixOptionAdvance(command, text, flag, values);
