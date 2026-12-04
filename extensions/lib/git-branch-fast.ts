@@ -33,7 +33,16 @@
  * In short: the fast path answers only the case where the file on disk and
  * git must agree, and refuses to guess everywhere else.
  */
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 
 /** A loose ref holds an object id: 64 hex characters plus a newline at most. */
@@ -149,19 +158,8 @@ export function readBranchFromHead(cwd: string): string | null {
   // is git's business. An absent loose ref therefore proves nothing, so the
   // answer is deferred to git.
   const refPath = join(gitDir, "refs", "heads", ...branch.split("/"));
-  let content: string;
-  try {
-    // `lstat`, not `stat`: a symlink here is git's other spelling of a
-    // symbolic ref, and following it would read another ref's object id while
-    // HEAD still names this branch. `isFile` rejects a symlink and a
-    // directory alike. The size cap keeps a FIFO or an oversized file from
-    // blocking the read or allocating for it.
-    const refStat = lstatSync(refPath);
-    if (!refStat.isFile() || refStat.size > MAX_LOOSE_REF_BYTES) return null;
-    content = readFileSync(refPath, "utf8");
-  } catch {
-    return null;
-  }
+  const content = readLooseRefPrefix(refPath);
+  if (content === null) return null;
   // A loose ref normally holds an object id, but git also accepts a symbolic
   // ref there: `refs/heads/a` containing `ref: refs/heads/b` makes git answer
   // `b` while HEAD names `a`. Answering `a` would put the guard on the wrong
@@ -203,6 +201,38 @@ function tagSharesName(gitDir: string, branch: string): boolean | null {
     return false;
   }
   return packed.includes(` refs/tags/${branch}\n`);
+}
+
+function readLooseRefPrefix(path: string): string | null {
+  // On platforms without both flags, defer to git rather than opening a path
+  // that might follow a symlink or block on a FIFO.
+  if (!fsConstants.O_NOFOLLOW || !fsConstants.O_NONBLOCK) return null;
+
+  let fd: number | undefined;
+  try {
+    // Bind the check to the opened file: O_NOFOLLOW rejects symlinks, while
+    // O_NONBLOCK lets us inspect a FIFO without hanging before fstat rejects
+    // it. fstat then bounds the regular file before reading.
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_LOOSE_REF_BYTES) return null;
+
+    // Only the `ref:` marker matters here. A single bounded read avoids
+    // loading even a valid loose ref's full contents.
+    const prefix = Buffer.alloc(4);
+    const bytesRead = readSync(fd, prefix, 0, prefix.length, 0);
+    return prefix.toString("utf8", 0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // The lookup is already declining; a close error cannot change it.
+      }
+    }
+  }
 }
 
 /** The characters git refuses in a branch name. */
