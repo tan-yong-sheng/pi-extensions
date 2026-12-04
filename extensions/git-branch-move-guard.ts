@@ -229,6 +229,14 @@ const WRAPPERS = new Set([
  */
 const SLOT_WRAPPERS = new Set(["flock", "taskset"]);
 
+function execHasCommand(toks: string[], i: number): boolean {
+  let j = i + 1;
+  for (; toks[j]?.startsWith("-") && toks[j] !== "-"; j++) {
+    if (toks[j] === "-a") j++;
+  }
+  return j < toks.length;
+}
+
 /**
  * Wrappers that run the wrapped command as a child process. A `cd` reached
  * through one of these is an external command lookup (`cd` is a shell
@@ -1690,6 +1698,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
     let i = 0;
     let envGitDir: string | undefined; // GIT_DIR= prefix applying to this segment
     const carry: CarryCtx = {}; // env -C/GIT_DIR carried through wrappers into the command
+    let exitsShell = false;
     // rtk executor argv runs as a child process: its cd/env-assign head
     // cannot move the parent shell, so the rest of the segment is scoped.
     let childScope = false;
@@ -1734,6 +1743,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
+        if (t === "exec" && !childScope && !childCommand) exitsShell = execHasCommand(toks, i);
         if (CHILD_WRAPPERS.has(t)) childCommand = true;
         i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
@@ -1776,6 +1786,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
       }
       break; // some other command: this segment is not a git branch move
     }
+    if (exitsShell) break;
   }
   return out;
 }
@@ -1808,6 +1819,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
     // segment; a segment's own `GIT_DIR=` prefix overrides it.
     let envGitDir: string | undefined = inheritedGitDir;
     const carry: CarryCtx = {};
+    let exitsShell = false;
     // rtk executor argv runs as a child process: its cd/env-assign head
     // cannot move the parent shell, so the rest of the segment is scoped.
     let childScope = false;
@@ -1852,6 +1864,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
         continue;
       }
       if (WRAPPERS.has(t) || SLOT_WRAPPERS.has(t)) {
+        if (t === "exec" && !childScope && !childCommand) exitsShell = execHasCommand(toks, i);
         if (CHILD_WRAPPERS.has(t)) childCommand = true;
         i = skipWrapper(toks, i, t, out, cur, envGitDir, carry);
         continue;
@@ -1883,6 +1896,7 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
       }
       break;
     }
+    if (exitsShell) break;
   }
   return out;
 }

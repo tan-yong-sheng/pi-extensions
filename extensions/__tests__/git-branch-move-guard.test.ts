@@ -577,11 +577,19 @@ describe("findBranchMoves — context and wrappers", () => {
     // `env`/`sudo`/`exec`/`nohup`/`nice`/`flock`/`taskset` run `cd` as an
     // external command; there is no `cd` binary, so it fails and the parent
     // shell's cwd is unchanged. The next segment is checked under /proj.
-    for (const wrapper of ["env", "sudo -u root", "exec", "nohup", "nice", "flock /tmp/l", "taskset 0x1"]) {
+    for (const wrapper of ["env", "sudo -u root", "nohup", "nice", "flock /tmp/l", "taskset 0x1"]) {
       expect(
         findBranchMoves(`${wrapper} cd /featrepo; git switch feat`, "/proj").map((m) => m.repo.cwd)
       ).toEqual(["/proj"]);
     }
+    expect(
+      findBranchMoves("env -C /featrepo cd sub; git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    expect(
+      findBranchMoves("bash -c 'env -C /featrepo cd sub; git switch feat'", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    // exec replaces this shell; a failed `exec cd` exits before the next segment.
+    expect(findBranchMoves("exec cd /featrepo; git switch feat", "/proj")).toEqual([]);
     // `command`, `builtin` and `time` run in the current shell, so their
     // `cd` does move the cwd the next segment is checked under.
     for (const wrapper of ["command", "builtin", "time"]) {
