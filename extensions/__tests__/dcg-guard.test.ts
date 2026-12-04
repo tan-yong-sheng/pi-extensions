@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import dcgGuard, { isDcgSegmentFailure } from "../dcg-guard.ts";
 import { DcgClient } from "../lib/dcg-client.ts";
@@ -83,6 +86,35 @@ const ctx = {
   hasUI: false,
   ui: { notify: () => {} },
 } as unknown as ExtensionContext;
+
+describe("dcg denial reason bounds", () => {
+  it("keeps the rule id suffix inside the total character limit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "dcg-reason-"));
+    const bin = join(dir, "dcg");
+    const response = JSON.stringify({ reason: "r".repeat(1300), rule_id: "i".repeat(1300) });
+    writeFileSync(
+      bin,
+      `#!/bin/sh\nif [ "$1" = "mcp-server" ]; then exit 1; fi\nprintf '%s\\n' '${response}'\nexit 1\n`,
+    );
+    chmodSync(bin, 0o755);
+    const saved = process.env.DCG_BIN;
+    process.env.DCG_BIN = bin;
+    const { handlers, shutdown } = wire();
+    try {
+      const result = (await handlers[0]?.({ toolName: "bash", input: { command: "git status" } }, ctx)) as
+        | { block?: boolean; reason?: string }
+        | undefined;
+      expect(result?.block).toBe(true);
+      expect(result?.reason?.length).toBeLessThanOrEqual(1200);
+      expect(result?.reason).toContain("dcg rule id truncated");
+    } finally {
+      shutdown();
+      if (saved === undefined) delete process.env.DCG_BIN;
+      else process.env.DCG_BIN = saved;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+});
 
 async function decide(command: string): Promise<{ blocked: boolean; reason: string }> {
   const { handlers, shutdown } = wire();

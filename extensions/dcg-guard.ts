@@ -32,12 +32,12 @@ const MAX_RULE_ID_CHARS = 120;
 
 /** The denial text shown to the model: the reason, its rule id, and a bound. */
 function denialReason(reason: string, ruleId?: string | null): string {
-  // Bound both halves: a huge reason would hide the id, and a huge id would
-  // sail past the bound the reason just got.
-  const bounded = boundedText(reason, MAX_REASON_CHARS, "dcg reason");
-  if (!ruleId) return bounded;
-  const id = boundedText(ruleId, MAX_RULE_ID_CHARS, "dcg rule id");
-  return `${bounded} [${id}]`;
+  const id = ruleId ? boundedText(ruleId, MAX_RULE_ID_CHARS, "dcg rule id") : "";
+  const suffix = id ? ` [${id}]` : "";
+  // Reserve room for the id so the complete model-visible denial stays within
+  // the reason limit, even when both inputs are long or hostile.
+  const bounded = boundedText(reason, MAX_REASON_CHARS - suffix.length, "dcg reason");
+  return `${bounded}${suffix}`;
 }
 
 /**
