@@ -33,8 +33,21 @@
  * In short: the fast path answers only the case where the file on disk and
  * git must agree, and refuses to guess everywhere else.
  */
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+
+/** A loose ref holds an object id: 64 hex characters plus a newline at most. */
+const MAX_LOOSE_REF_BYTES = 200;
+
+/**
+ * Longest `packed-refs` the tag-ambiguity check will read.
+ *
+ * The check has to look where tags live, and a packed tag is the common case
+ * after `git gc`. The cap keeps a pathological repository from turning a fast
+ * path into a large read: past it, the answer is "cannot tell" and git is
+ * asked instead.
+ */
+const MAX_PACKED_REFS_BYTES = 1 << 20;
 
 /**
  * Repository-local environment variables that make a working directory's
@@ -135,10 +148,17 @@ export function readBranchFromHead(cwd: string): string | null {
   // `packed-refs`, and the precedence between a loose ref and a packed one
   // is git's business. An absent loose ref therefore proves nothing, so the
   // answer is deferred to git.
+  const refPath = join(gitDir, "refs", "heads", ...branch.split("/"));
   let content: string;
   try {
-    // A directory here throws, which is the same decline as an absent file.
-    content = readFileSync(join(gitDir, "refs", "heads", ...branch.split("/")), "utf8");
+    // `lstat`, not `stat`: a symlink here is git's other spelling of a
+    // symbolic ref, and following it would read another ref's object id while
+    // HEAD still names this branch. `isFile` rejects a symlink and a
+    // directory alike. The size cap keeps a FIFO or an oversized file from
+    // blocking the read or allocating for it.
+    const refStat = lstatSync(refPath);
+    if (!refStat.isFile() || refStat.size > MAX_LOOSE_REF_BYTES) return null;
+    content = readFileSync(refPath, "utf8");
   } catch {
     return null;
   }
@@ -148,7 +168,41 @@ export function readBranchFromHead(cwd: string): string | null {
   // branch, so a symbolic loose ref defers to git.
   if (content.startsWith("ref:")) return null;
 
+  // git shortens a branch to its bare name only while that name is
+  // unambiguous. With a tag of the same name, `symbolic-ref --short` prints
+  // `heads/<branch>`, so answering the bare name here would disagree with the
+  // command this replaces.
+  if (tagSharesName(gitDir, branch) !== false) return null;
+
   return branch;
+}
+
+/**
+ * True when a tag carries the branch's name, false when it does not, null
+ * when that cannot be proven cheaply.
+ *
+ * `git symbolic-ref --short` prints `heads/<branch>` instead of `<branch>`
+ * once a tag shares the name, because the short form would be ambiguous. A
+ * tag lives either as a loose ref or in `packed-refs`, so both are checked;
+ * a `packed-refs` too large to read answers null, which declines.
+ */
+function tagSharesName(gitDir: string, branch: string): boolean | null {
+  try {
+    lstatSync(join(gitDir, "refs", "tags", ...branch.split("/")));
+    return true;
+  } catch {
+    // No loose tag. A packed one is still possible.
+  }
+  let packed: string;
+  try {
+    const stat = statSync(join(gitDir, "packed-refs"));
+    if (!stat.isFile() || stat.size > MAX_PACKED_REFS_BYTES) return null;
+    packed = readFileSync(join(gitDir, "packed-refs"), "utf8");
+  } catch {
+    // No `packed-refs` at all: nothing packed, so no packed tag either.
+    return false;
+  }
+  return packed.includes(` refs/tags/${branch}\n`);
 }
 
 /** The characters git refuses in a branch name. */

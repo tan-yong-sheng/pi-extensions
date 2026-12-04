@@ -1,10 +1,27 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fixtureEnv } from "../lib/git-env.ts";
+import { LOCAL_REPO_ENV_VARS, fixtureEnv } from "../lib/git-env.ts";
 import { hasRepoLocalEnv, readBranchFromHead } from "../lib/git-branch-fast.ts";
+
+// `readBranchFromHead` refuses to answer while a repository-local variable is
+// set in THIS process, and every positive case below asserts that it answers.
+// A run started from a git hook inherits `GIT_DIR`, which would turn all of
+// them into declines for a reason that has nothing to do with the fixtures.
+const inheritedRepoEnv = new Map<string, string>();
+beforeAll(() => {
+  for (const key of LOCAL_REPO_ENV_VARS) {
+    const value = process.env[key];
+    if (value === undefined) continue;
+    inheritedRepoEnv.set(key, value);
+    delete process.env[key];
+  }
+});
+afterAll(() => {
+  for (const [key, value] of inheritedRepoEnv) process.env[key] = value;
+});
 
 // The fast path reads `.git/HEAD` instead of spawning `git symbolic-ref`.
 // It is only ever allowed to answer when the file and git must agree, and
@@ -221,6 +238,56 @@ describe("readBranchFromHead - matches git exactly, or declines", () => {
     writeFileSync(join(dir, ".git", "refs", "heads", "main"), `${"0".repeat(40)}\n`);
     expect(readBranchFromHead(dir)).toBeNull();
     expect(gitBranch(dir)).toBeNull();
+  });
+
+  it("declines when a tag shares the branch name", () => {
+    // `symbolic-ref --short` shortens to the bare name only while it is
+    // unambiguous. With a tag of the same name git prints `heads/topic`, so
+    // answering `topic` would disagree with the command this replaces.
+    const dir = repoWithCommit("main");
+    git(dir, "checkout", "-q", "-b", "topic");
+    git(dir, "tag", "topic");
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBe("heads/topic");
+  });
+
+  it("declines when the same-named tag is packed, not loose", () => {
+    // The branch ref stays loose here and only the tag is packed, so the
+    // loose read succeeds and the packed-refs scan is the only thing that can
+    // decline. `git pack-refs` would pack both, which would make this pass for
+    // the wrong reason.
+    const dir = repoWithCommit("main");
+    git(dir, "checkout", "-q", "-b", "topic");
+    git(dir, "tag", "topic");
+    const sha = git(dir, "rev-parse", "topic").trim();
+    rmSync(join(dir, ".git", "refs", "tags", "topic"));
+    writeFileSync(join(dir, ".git", "packed-refs"), `${sha} refs/tags/topic\n`);
+    expect(lstatSync(join(dir, ".git", "refs", "heads", "topic")).isFile()).toBe(true);
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBe("heads/topic");
+  });
+
+  it("declines a symlinked loose ref", () => {
+    // git reads through the link and still names the branch from HEAD, so it
+    // answers `side`. This module only answers a regular loose ref, so it
+    // declines and lets git answer - a conservative decline, not a
+    // disagreement.
+    const dir = repoWithCommit("main");
+    git(dir, "checkout", "-q", "-b", "side");
+    rmSync(join(dir, ".git", "refs", "heads", "side"));
+    symlinkSync("main", join(dir, ".git", "refs", "heads", "side"));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/side\n");
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBe("side");
+  });
+
+  it("declines an oversized loose ref", () => {
+    // A FIFO here would block the read forever and a huge file would allocate
+    // for it, so the size is checked before the read.
+    const dir = repoWithCommit("main");
+    writeFileSync(join(dir, ".git", "refs", "heads", "big"), "x".repeat(4096));
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/big\n");
+    expect(readBranchFromHead(dir)).toBeNull();
   });
 
   it("agrees with git across a batch of branch names", () => {

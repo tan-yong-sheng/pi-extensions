@@ -105,23 +105,22 @@ describe("currentGitBranch", () => {
     // without one it declines on its own and this test would pass even with
     // the injected-runner gate removed.
     const repo = tempDir(true);
+    // `fixtureEnv` pins the global and system config for every fixture git
+    // call: an operator with `commit.gpgsign = true` would otherwise have this
+    // commit fail, and `init.defaultRefFormat = reftable` would produce a repo
+    // with no loose refs.
+    const gitIn = (...args: string[]): void => {
+      execFileSync("git", args, {
+        cwd: repo,
+        env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+        stdio: "pipe",
+      });
+    };
     writeFileSync(join(repo, "a.txt"), "a");
-    execFileSync("git", ["add", "a.txt"], { cwd: repo, env: fixtureEnv(), stdio: "pipe" });
-    execFileSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init"], {
-      cwd: repo,
-      env: fixtureEnv(),
-      stdio: "pipe",
-    });
-    execFileSync("git", ["update-ref", "refs/heads/on-disk", "HEAD"], {
-      cwd: repo,
-      env: fixtureEnv(),
-      stdio: "pipe",
-    });
-    execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/on-disk"], {
-      cwd: repo,
-      env: fixtureEnv(),
-      stdio: "pipe",
-    });
+    gitIn("add", "a.txt");
+    gitIn("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
+    gitIn("update-ref", "refs/heads/on-disk", "HEAD");
+    gitIn("symbolic-ref", "HEAD", "refs/heads/on-disk");
     // Prove the fixture reaches the fast path before asserting it stands down.
     expect(readBranchFromHead(repo)).toBe("on-disk");
     const runner = async (): Promise<ExecResult> => ({
