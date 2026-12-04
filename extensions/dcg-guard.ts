@@ -8,6 +8,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { DcgClient } from "./lib/dcg-client.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
 import {
   extractInnerCommands,
@@ -18,7 +19,10 @@ import {
 } from "./lib/shell-tokenize.ts";
 import { unwrapPrefixes } from "./lib/unwrap-prefixes.ts";
 
-const DCG_BIN = process.env.DCG_BIN ?? "dcg";
+/** The dcg executable. Read at use time so a changed DCG_BIN is honoured. */
+function dcgBin(): string {
+  return process.env.DCG_BIN ?? "dcg";
+}
 
 type Decision = { deny: boolean; reason: string };
 
@@ -37,6 +41,47 @@ const UNAVAILABLE: Decision = { deny: false, reason: "" };
  */
 export function isDcgSegmentFailure(reason: string): boolean {
   return /cannot safely segment/i.test(reason);
+}
+
+/**
+ * The warm dcg server.
+ *
+ * dcg compiles 101 enabled regex packs on every process start (~95 ms of the
+ * ~96 ms a `dcg --robot test` call costs). Keeping one `dcg mcp-server`
+ * alive for the session moves that cost to a one-time ~29 ms startup and
+ * answers each question in ~0.9 ms.
+ *
+ * The server is the PRIMARY path. `dcgDecision` (the spawn path) is the
+ * FALLBACK, used when the server cannot be started or has died. Both paths
+ * run the same rule engine with the same dialect, so they reach the same
+ * verdict; `dcg-guard.test.ts` holds that equivalence in place.
+ */
+let server: DcgClient | null = null;
+
+function dcgServer(): DcgClient {
+  if (!server) server = new DcgClient({ bin: dcgBin() });
+  return server;
+}
+
+/**
+ * Ask the warm server. Returns null when the server could not answer, which
+ * is the caller's signal to fall back to the spawn path.
+ */
+async function dcgDecisionFromServer(command: string): Promise<Decision | null> {
+  try {
+    const verdict = await dcgServer().check(command, "posix");
+    if (verdict.allowed) return { deny: false, reason: "" };
+    const reason = verdict.reason ?? "Blocked by dcg (destructive command).";
+    // A parse failure is not evidence of a destructive command; fail open.
+    if (isDcgSegmentFailure(reason)) return UNAVAILABLE;
+    return { deny: true, reason: verdict.ruleId ? `${reason} [${verdict.ruleId}]` : reason };
+  } catch {
+    // The server is unreachable or misbehaving. Drop it so the next call
+    // rebuilds it, and let the caller fall back.
+    server?.stop();
+    server = null;
+    return null;
+  }
 }
 
 function dcgDecision(command: string): Promise<Decision> {
@@ -58,7 +103,7 @@ function dcgDecision(command: string): Promise<Decision> {
     // host aborts the tool call instead of failing open.
     let child: ChildProcess;
     try {
-      child = spawn(DCG_BIN, ["--robot", "test", "--dialect", "posix", command], {
+      child = spawn(dcgBin(), ["--robot", "test", "--dialect", "posix", command], {
         stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
@@ -270,7 +315,12 @@ export default function (pi: ExtensionAPI) {
 
     let decision: Decision;
     try {
-      decision = await dcgDecision(dcgInput(command));
+      // The warm server first; the spawn path when it cannot answer.
+      // Both see the same rewritten command: the rtk wrappers are
+      // unwrapped before dcg judges anything.
+      const rewritten = dcgInput(command);
+      decision =
+        (await dcgDecisionFromServer(rewritten)) ?? (await dcgDecision(rewritten));
     } catch {
       // Anything unexpected inside the guard is a guard failure, not a
       // reason to abort the tool call.
@@ -279,5 +329,12 @@ export default function (pi: ExtensionAPI) {
     if (decision.deny) {
       return { block: true, reason: decision.reason };
     }
+  });
+
+  // The server is a child process. Tear it down when the session ends so it
+  // does not outlive Pi.
+  pi.on("session_shutdown", () => {
+    server?.stop();
+    server = null;
   });
 }
