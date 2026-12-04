@@ -22,6 +22,9 @@ const DCG_SPAWN_TIMEOUT_MS = 5_000;
 /** A robot verdict is small; reject output that grows past the JSON-RPC cap. */
 const MAX_DCG_STDOUT_BYTES = 1 << 20;
 
+/** How long a killed child gets to exit before it is killed outright, in ms. */
+const DCG_KILL_GRACE_MS = 500;
+
 /** The declared dependency, so the override name has one definition. */
 const DCG = findBinaryDependency("dcg");
 const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
@@ -187,30 +190,45 @@ function dcgDecision(command: string): Promise<Decision> {
 
     let stdout = "";
     let stdoutBytes = 0;
-    timeout = setTimeout(() => {
-      settle(UNAVAILABLE);
+    // Kill the child, then make sure it is gone. A SIGTERM the child ignores
+    // would leave it running with its stdout pipe open, so the escalation
+    // matters: without it a wedged checker survives every call and leaks.
+    const killChild = () => {
       try {
         child.kill();
       } catch {
-        // A process that exited at the timeout boundary is already stopped.
+        // A process that exited at the boundary is already stopped.
       }
+      const forceKill = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // The child is gone; nothing to escalate.
+        }
+      }, DCG_KILL_GRACE_MS);
+      forceKill.unref?.();
+      child.once("close", () => clearTimeout(forceKill));
+    };
+
+    timeout = setTimeout(() => {
+      settle(UNAVAILABLE);
+      killChild();
     }, DCG_SPAWN_TIMEOUT_MS);
 
     child.stdout?.on("data", (chunk) => {
       if (settled) return;
-      const text = chunk.toString();
-      const bytes = Buffer.byteLength(text, "utf8");
+      // The raw byte count on the wire. Measuring the decoded text instead
+      // would inflate it: a multi-byte character split across two chunks
+      // decodes to replacement characters, three bytes each, so the cap could
+      // trip below the real limit.
+      const bytes = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk, "utf8");
       if (stdoutBytes + bytes > MAX_DCG_STDOUT_BYTES) {
         settle(UNAVAILABLE);
-        try {
-          child.kill();
-        } catch {
-          // A process that exited at the output boundary is already stopped.
-        }
+        killChild();
         return;
       }
       stdoutBytes += bytes;
-      stdout += text;
+      stdout += chunk.toString();
     });
 
     child.on("error", () => settle(UNAVAILABLE));
@@ -218,7 +236,12 @@ function dcgDecision(command: string): Promise<Decision> {
     child.on("close", (code) => {
       if (settled) return;
       if (code === 1) {
-        // Denied. The reason lives in the robot-mode JSON.
+        // Denied. dcg reports a verdict through its exit code: 1 is "denied",
+        // 0 is "allowed", and anything else is an error it wants us to ignore.
+        // The robot-mode JSON on stdout only carries the *explanation*, so a
+        // payload we cannot parse must not turn a deny into an allow: that
+        // would run a command dcg rejected. Fail open applies to a missing or
+        // broken *measurement*, and here the exit code is the measurement.
         let reason = "Blocked by dcg (destructive command).";
         let ruleId: string | null = null;
         try {
@@ -231,7 +254,7 @@ function dcgDecision(command: string): Promise<Decision> {
           }
           if (typeof parsed?.rule_id === "string") ruleId = parsed.rule_id;
         } catch {
-          /* keep the default reason */
+          // Keep the default reason and still deny: see the note above.
         }
         settle({ deny: true, reason: denialReason(reason, ruleId) });
       } else {

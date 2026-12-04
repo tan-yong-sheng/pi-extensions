@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -134,6 +134,60 @@ function fakeDcg(script: string): { call: () => Promise<unknown>; cleanup: () =>
   };
 }
 
+/**
+ * Same fixture, but the script receives the temp directory so a child that
+ * must outlive the call can write its pid there. `pid` is read back by the
+ * caller once the call settles.
+ */
+function fakeDcgWithDir(script: string): {
+  call: () => Promise<unknown>;
+  pidFile: string;
+  cleanup: () => void;
+} {
+  const dir = mkdtempSync(join(tmpdir(), "dcg-fallback-"));
+  const bin = join(dir, "dcg");
+  const pidFile = join(dir, "child.pid");
+  writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "mcp-server" ]; then exit 1; fi\n${script}\n`);
+  chmodSync(bin, 0o755);
+  const savedBin = process.env.DCG_BIN;
+  const savedDir = process.env.DCG_TEST_DIR;
+  process.env.DCG_BIN = bin;
+  process.env.DCG_TEST_DIR = dir;
+  const { handlers, shutdown } = wire();
+  return {
+    call: async () => handlers[0]?.({ toolName: "bash", input: { command: "git status" } }, ctx),
+    pidFile,
+    cleanup: () => {
+      shutdown();
+      if (savedBin === undefined) delete process.env.DCG_BIN;
+      else process.env.DCG_BIN = savedBin;
+      if (savedDir === undefined) delete process.env.DCG_TEST_DIR;
+      else process.env.DCG_TEST_DIR = savedDir;
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** True while a pid still names a live process. */
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Poll until the child is gone, so the kill has had time to land. */
+async function waitForExit(pid: number, timeoutMs = 3_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return !isAlive(pid);
+}
+
 describe("dcg denial reason bounds", () => {
   it("keeps the rule id suffix inside the total character limit", async () => {
     const response = JSON.stringify({ reason: "r".repeat(1300), rule_id: `\n\u001b[31m${"i".repeat(1300)}` });
@@ -169,15 +223,69 @@ describe("dcg spawn fallback limits", () => {
   }, 10_000);
 
   it("fails open and terminates a child that never exits", async () => {
-    const fixture = fakeDcg(`exec '${process.execPath}' -e 'setTimeout(() => {}, 60000)'`);
+    // The child ignores SIGTERM, so this also proves the escalation: with only
+    // a single SIGTERM the pid would still be alive after the call settled.
+    const fixture = fakeDcgWithDir(
+      `trap '' TERM\necho $$ > "$DCG_TEST_DIR/child.pid"\nexec '${process.execPath}' -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 60000)'`,
+    );
+
     const startedAt = Date.now();
     try {
       expect(await fixture.call()).toBeUndefined();
       expect(Date.now() - startedAt).toBeLessThan(10_000);
+      // The call settled on the timeout, but the process must not survive it.
+      const pid = Number(readFileSync(fixture.pidFile, "utf8").trim());
+      expect(Number.isInteger(pid) && pid > 0).toBe(true);
+      expect(await waitForExit(pid)).toBe(true);
     } finally {
       fixture.cleanup();
     }
-  }, 12_000);
+  }, 15_000);
+
+  it("terminates a child that ignores SIGTERM after the output cap", async () => {
+    // The child must stay alive after emitting past the cap, or the pid check
+    // passes on its own exit and proves nothing about the kill.
+    const fixture = fakeDcgWithDir(
+      `trap '' TERM\necho $$ > "$DCG_TEST_DIR/child.pid"\nexec '${process.execPath}' -e 'process.on("SIGTERM", () => {}); process.stdout.write(Buffer.alloc(2 * 1024 * 1024, 120), () => setTimeout(() => {}, 60000))'`,
+    );
+    try {
+      expect(await fixture.call()).toBeUndefined();
+      const pid = Number(readFileSync(fixture.pidFile, "utf8").trim());
+      expect(Number.isInteger(pid) && pid > 0).toBe(true);
+      expect(await waitForExit(pid)).toBe(true);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 15_000);
+});
+
+describe("dcg exit-code verdict", () => {
+  it("still denies on exit 1 when the JSON payload is unreadable", async () => {
+    // dcg reports its verdict through the exit code; the robot-mode JSON only
+    // carries the explanation. A payload we cannot parse must not turn a deny
+    // into an allow, so the guard falls back to a generic reason and blocks.
+    const fixture = fakeDcg(`printf 'not json at all\\n'\nexit 1`);
+    try {
+      const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toBe("Blocked by dcg (destructive command).");
+    } finally {
+      fixture.cleanup();
+    }
+  }, 10_000);
+
+  it("fails open on exit 1 when dcg reports a parse failure it could not resolve", async () => {
+    // The one exit-1 case that is not a verdict: dcg saying it could not parse
+    // the command. That is a broken measurement, not a deny.
+    const fixture = fakeDcg(
+      `printf '%s\\n' '{"decision":"deny","reason":"cannot safely segment this command"}'\nexit 1`,
+    );
+    try {
+      expect(await fixture.call()).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  }, 10_000);
 });
 
 async function decide(command: string): Promise<{ blocked: boolean; reason: string }> {
