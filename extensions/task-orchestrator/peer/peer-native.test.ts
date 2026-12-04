@@ -13,6 +13,7 @@ import {
 	CAPABILITY,
 	DeliveryError,
 	MAX_FRAME_BYTES,
+	MAX_MESSAGE_CHARS,
 	encodeFrame,
 	frameReader,
 	isHello,
@@ -670,10 +671,10 @@ describe("peer service end to end", () => {
 		});
 		await b2.start();
 		expect(b2.inbox().pending.count).toBe(1);
-		expect(b2.inbox().pending.rows[0]?.text.length).toBe(200_000);
+		expect(b2.inbox().pending.rows[0]?.text).toBe("x".repeat(200_000));
 		await b2.flushPending();
 		expect(received).toHaveLength(1);
-		expect(received[0].text.length).toBe(200_000);
+		expect(received[0].text).toBe("x".repeat(200_000));
 	});
 
 	test("a symlinked pending file is ignored and its target is left alone", async () => {
@@ -779,6 +780,58 @@ describe("peer service end to end", () => {
 		await b.start();
 		expect(b.inbox().pending.count).toBe(1);
 		expect(statSync(pendingPath).mode & 0o777).toBe(0o600);
+	});
+
+	test("pending rows past the wire limits are dropped on load", async () => {
+		const dir = tempDir("peer-e2e-pending-oversize-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const row = (messageId: string, text: string) => ({
+			key: messageId,
+			sender,
+			frame: { v: 1, type: "message", requestId: `r-${messageId}`, messageId, text, summary: text.slice(0, 80), sentAt: Date.now() },
+			details: { from: sender, text, summary: text.slice(0, 80), messageId, sentAt: Date.now() },
+			createdAt: Date.now(),
+			attempts: 0,
+		});
+		writeFileSync(
+			join(pendingDir, pendingName),
+			JSON.stringify({
+				sessionId,
+				rows: [
+					// A live send would have refused this text; a hand-edited or
+					// corrupt file must not smuggle it back in on restart.
+					row("m-big", "x".repeat(MAX_MESSAGE_CHARS + 1)),
+					row("m-ok", "still valid"),
+				],
+			}),
+		);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(1);
+		expect(b.inbox().pending.rows[0]?.text).toBe("still valid");
 	});
 
 	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {

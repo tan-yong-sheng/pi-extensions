@@ -387,6 +387,11 @@ export function createPeerService(opts: {
 				// A held row waited on the latch, so it keeps the long TTL.
 				const ttl = r.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 				if (now - r.createdAt > ttl) continue;
+				// The file is data on disk, not a trusted channel: re-apply the
+				// wire limits a live send would have enforced, so a tampered or
+				// corrupt queue cannot smuggle an oversized message back in.
+				if (codePointLength(r.details.text) > MAX_MESSAGE_CHARS) continue;
+				if (Buffer.byteLength(JSON.stringify(r.frame)) > MAX_FRAME_BYTES) continue;
 				pending.push({
 					key: r.key,
 					sender: r.sender,
