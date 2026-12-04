@@ -451,6 +451,12 @@ describe("createArgs", () => {
     );
     // env -C chains compose; unknown stays unknown; -iC -S skips its value.
     expect(createArgs("env -C a env -C b gh pr create --body-file f", "/s")?.cwd).toBe("/s/a/b");
+    // GNU env applies only the last -C of one invocation.
+    expect(createArgs("env -C a -C b gh pr create --body-file f", "/s")?.cwd).toBe("/s/b");
+    // An inner absolute -C clears the outer unknown directory.
+    const pinned = createArgs('env -C "$D" bash -c "env -C /abs gh pr create --body-file f"', "/s");
+    expect(pinned?.cwd).toBe("/abs");
+    expect(pinned?.cwdUnknown).toBeUndefined();
     expect(createArgs('env -C "$D" env -C . gh pr create --body-file f', "/s")?.cwdUnknown).toBe(true);
     expect(createArgs('env -C "$D" env -C /abs gh pr create --body-file f', "/s")?.cwd).toBe("/abs");
     expect(createArgs("env -iC /tmp env -S 'gh pr create --body-file f'", "/s")?.cwd).toBe("/tmp");

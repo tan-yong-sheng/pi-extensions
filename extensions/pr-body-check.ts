@@ -28,6 +28,17 @@
 
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
+import {
+  applyChdir,
+  baseName,
+  isAssignment,
+  prefixChdir,
+  PREFIX_COMMANDS,
+  PREFIX_VALUE_FLAGS,
+  prefixOptionAdvance,
+  stripEnvOptions,
+  type Chdir,
+} from "./lib/env-chdir.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
@@ -173,56 +184,9 @@ const VALUE_FLAGS = new Set([
   "--milestone",
 ]);
 
-/** Commands that run the real command after their own flags. */
-const PREFIX_COMMANDS = new Set([
-  "sudo",
-  "env",
-  "command",
-  "nice",
-  "time",
-  "nohup",
-  "exec",
-]);
-
-/** The flags of those commands that consume the next word as a value, so
- * `sudo -u root gh pr create` still finds the create. */
-const PREFIX_VALUE_FLAGS: Record<string, string[]> = {
-  sudo: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "-h", "-r", "-t", "-U"],
-  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
-  nice: ["-n", "--adjustment"],
-  time: ["-f", "--format", "-o", "--output"],
-  exec: ["-a"],
-};
-
-/** The last path segment: `/usr/bin/gh` is still `gh`. */
-function baseName(word: string): string {
-  return word.slice(word.lastIndexOf("/") + 1);
-}
-
-function isAssignment(word: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
-}
-
 /** A shell that takes its command from a `-c` flag. */
 function isShell(word: string): boolean {
   return /^(?:ba|da|z|k|fi)?sh$/.test(baseName(word));
-}
-
-function prefixOptionAdvance(
-  command: string,
-  word: string,
-  flag: string,
-  values: string[],
-): number {
-  if (word.includes("=")) return 1;
-  if (values.includes(flag)) return 2;
-  if (command === "env" && word.startsWith("-") && !word.startsWith("--")) {
-    const chars = word.slice(1);
-    for (let i = 0; i < chars.length; i++) {
-      if ("uCS".includes(chars[i] ?? "")) return i === chars.length - 1 ? 2 : 1;
-    }
-  }
-  return 1;
 }
 
 /** Skip `VAR=value` assignments and prefix commands with their own flags. */
@@ -360,6 +324,10 @@ function splitStringPayloads(words: ShellWord[]): {
  * text. {@link splitWords} would treat an unquoted `>` as a redirection and
  * drop the text after it, so the body check would inspect `--body before`
  * for a payload env really passes as `--body before>after`.
+ *
+ * env's own escapes differ from the shell's: unquoted `\_` separates two
+ * words and `\c` ends the payload. Both are handled here so a create hidden
+ * behind `gh\_pr\_create` or after `\c` is still found.
  */
 function splitEnvS(text: string): string[] {
   const out: string[] = [];
@@ -393,7 +361,15 @@ function splitEnvS(text: string): string[] {
       continue;
     }
     if (ch === "\\" && i + 1 < text.length) {
-      cur += text[i + 1];
+      const next = text[i + 1];
+      if (next === "_") {
+        // env's argument separator: `gh\_pr` is two words, `gh` and `pr`.
+        push();
+        i++;
+        continue;
+      }
+      if (next === "c") break; // env's end-of-payload marker
+      cur += next;
       i++;
       continue;
     }
@@ -413,9 +389,22 @@ function shellScript(words: ShellWord[], start: number): string | undefined {
   return undefined;
 }
 
+/** Whether the cwd stays unresolved after a chdir: an absolute directory
+ * pins it down and clears an outer unknown, a relative or absent one keeps
+ * whatever the caller had. */
+function cwdUnknownAfter(chdir: Chdir, cwdUnknown: boolean): boolean {
+  return chdir.unknown === true || (cwdUnknown && !isAbsolute(chdir.dir ?? ""));
+}
+
+/**
+ * The `gh pr create` in a word list, and the directory it runs in.
+ * `cwdUnknown` marks a directory the parser could not resolve; an inner
+ * absolute `-C` clears it, because that one is known.
+ */
 function createInSegment(
   words: ShellWord[],
   cwd: string,
+  cwdUnknown = false,
 ): ParsedCreate | undefined {
   const i = skipPrefixes(words);
   const splitPayloads = splitStringPayloads(words);
@@ -439,21 +428,31 @@ function createInSegment(
       splitPayloads.map((p) => p.wordIndex).filter((x) => x >= i),
     );
     const tail = words.filter((_, idx) => idx >= i && !unconsumed.has(idx));
-    return createInSegment([...inner, ...tail], cwd);
+    // env re-parses the head of its split-string payload as its own
+    // options: `env -S '-i gh pr create'` clears the environment and runs
+    // `gh pr create`, so `-i` is not an argument of `gh`.
+    const stripped = stripEnvOptions(inner);
+    const payloadCwd = applyChdir(cwd, stripped.chdir);
+    const payloadUnknown = cwdUnknownAfter(stripped.chdir, cwdUnknown);
+    return createInSegment(
+      [...stripped.rest, ...tail],
+      payloadCwd,
+      payloadUnknown,
+    );
   }
   if (baseName(words[i]?.text ?? "") === "rtk") {
-    return createInRtk(words, i, cwd);
+    return createInRtk(words, i, cwd, cwdUnknown);
   }
   if (
     baseName(words[i]?.text ?? "") === "gh" &&
     words[i + 1]?.text === "pr" &&
     words[i + 2]?.text === "create"
   ) {
-    return { args: words.slice(i + 3), cwd };
+    return cwdUnknown ? { args: words.slice(i + 3), cwd, cwdUnknown: true } : { args: words.slice(i + 3), cwd };
   }
   if (isShell(words[i]?.text ?? "")) {
     const script = shellScript(words, i);
-    if (script !== undefined) return createInScript(script, cwd);
+    if (script !== undefined) return createInScript(script, cwd, cwdUnknown);
   }
   return undefined;
 }
@@ -471,6 +470,7 @@ function createInRtk(
   words: ShellWord[],
   i: number,
   cwd: string,
+  cwdUnknown = false,
 ): ParsedCreate | undefined {
   let j = i + 1;
   // Global flags sit before the subcommand; help/version print and exit.
@@ -490,7 +490,14 @@ function createInRtk(
   }
   if (!RTK_EXECUTORS.has(sub)) {
     // Proxy subcommand: the named tool is the command (`rtk gh pr create`).
-    return createInSegment(words.slice(j), cwd);
+    // `rtk env -C <dir> gh pr create` still runs `gh` in `<dir>`.
+    const proxy = words.slice(j);
+    const chdir = prefixChdir(proxy);
+    return createInSegment(
+      proxy,
+      applyChdir(cwd, chdir),
+      cwdUnknownAfter(chdir, cwdUnknown),
+    );
   }
   j++;
   const valueFlags = RTK_EXECUTOR_VALUE_FLAGS[sub] ?? new Set<string>();
@@ -533,13 +540,13 @@ function createInRtk(
     // A payload the shell expands (`rtk run -c "$CMD"`) cannot be
     // inspected: fail closed by reporting a create with no body source.
     if (scriptExpands) return { args: [], cwd };
-    return createInScript(script, cwd);
+    return createInScript(script, cwd, cwdUnknown);
   }
   if (rest.length === 0) return undefined; // executor with no command: rtk errors
   if (shellJoined) {
     // `--shell` runs the remaining words joined as one command string.
     if (rest.some((w) => w?.expands === true)) return { args: [], cwd };
-    return createInScript(rest.map((w) => w?.text ?? "").join(" "), cwd);
+    return createInScript(rest.map((w) => w?.text ?? "").join(" "), cwd, cwdUnknown);
   }
   if (rest[0]?.expands === true) {
     // `rtk bypass "$TOOL" pr create` — the command word is expanded at run
@@ -550,87 +557,28 @@ function createInRtk(
   // `rtk bypass env "$TOOL" pr create` — the expansion sits behind a
   // prefix, so check the word createInSegment would land on.
   if (rest[skipPrefixes(rest)]?.expands === true) return { args: [], cwd };
-  return createInSegment(rest, cwd);
-}
-
-/**
- * The directory an `env --chdir`/`-C` in a prefix chain sets, or undefined
- * when there is none or the target is not a plain path. Mirrors
- * skipPrefixes' traversal so it stays aligned with the command index
- * createInSegment lands on; a `--body-file` inside that command resolves
- * against this directory, not the session cwd.
- */
-function prefixChdir(words: ShellWord[]): { dir?: string; unknown?: boolean } {
-  const known = (w: ShellWord | undefined): string | undefined =>
-    w !== undefined && w.expands !== true && !w.text.startsWith("~") ? w.text : undefined;
-  let i = 0;
-  let dir: string | undefined;
-  let unknown = false;
-  for (;;) {
-    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
-    const command = baseName(words[i]?.text ?? "");
-    if (!PREFIX_COMMANDS.has(command)) return { dir, unknown };
-    const values = PREFIX_VALUE_FLAGS[command] ?? [];
-    i++;
-    while (i < words.length) {
-      const word = words[i];
-      const text = word?.text ?? "";
-      if (isAssignment(text)) {
-        i++;
-        continue;
-      }
-      if (!text.startsWith("-")) break;
-      const eq = text.indexOf("=");
-      const flag = eq > 0 ? text.slice(0, eq) : text;
-      if (command === "env") {
-        let value: ShellWord | undefined;
-        let takesNext = false;
-        if (text === "--chdir" || text === "-C") {
-          value = words[i + 1];
-          takesNext = true;
-        } else if (text.startsWith("--chdir=")) {
-          value = { text: text.slice(8), expands: word?.expands === true };
-        } else if (text.startsWith("-") && !text.startsWith("--")) {
-          const chars = text.slice(1);
-          for (let c = 0; c < chars.length; c++) {
-            const ch = chars[c];
-            if (ch === "C") {
-              const attached = chars.slice(c + 1);
-              takesNext = attached === "";
-              value = takesNext
-                ? words[i + 1]
-                : { text: attached, expands: word?.expands === true };
-              break;
-            }
-            if (ch === "u" || ch === "S") break;
-          }
-        }
-        if (value !== undefined || takesNext) {
-          const d = known(value);
-          if (d === undefined) {
-            // An opaque target stays unknown until an absolute -C pins it down.
-            dir = undefined;
-            unknown = true;
-          } else if (isAbsolute(d)) {
-            dir = d;
-            unknown = false;
-          } else if (!unknown) {
-            // Relative dirs compose; on an unknown base they stay unknown.
-            dir = dir === undefined ? d : `${dir}/${d}`;
-          }
-        }
-      }
-      i += prefixOptionAdvance(command, text, flag, values);
-    }
-  }
+  // `rtk bypass env -C <dir> gh pr create --body-file f` runs `gh` in
+  // `<dir>`; the body file resolves against that directory, not the
+  // session cwd.
+  const chdir = prefixChdir(rest);
+  return createInSegment(
+    rest,
+    applyChdir(cwd, chdir),
+    cwdUnknownAfter(chdir, cwdUnknown),
+  );
 }
 
 /**
  * Walk a command string, following `cd` so a `--body-file` inside a nested
  * shell resolves against the directory the create really runs in.
  */
-function createInScript(script: string, cwd: string): ParsedCreate | undefined {
+function createInScript(
+  script: string,
+  cwd: string,
+  cwdUnknown = false,
+): ParsedCreate | undefined {
   let dir = cwd;
+  let dirUnknown = cwdUnknown;
   for (const seg of splitSegments(script)) {
     const words = splitWords(seg);
     const i = skipPrefixes(words);
@@ -647,21 +595,22 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
         !(target ?? "").startsWith("~");
       if (known && target !== undefined && target !== "" && target !== "-") {
         dir = isAbsolute(target) ? target : resolve(dir, target);
+        // An absolute `cd` pins the directory down like an absolute `-C`.
+        if (isAbsolute(target)) dirUnknown = false;
       }
       continue;
     }
     const chdir = prefixChdir(words);
-    const segDir =
-      chdir.dir === undefined
-        ? dir
-        : isAbsolute(chdir.dir)
-          ? chdir.dir
-          : resolve(dir, chdir.dir);
-    const found = createInSegment(words, segDir);
+    const segDir = applyChdir(dir, chdir);
+    // An absolute directory inside the payload pins the directory down, so
+    // the unknown state of the outer scope no longer applies.
+    const segUnknown =
+      chdir.unknown || (dirUnknown && !isAbsolute(chdir.dir ?? ""));
+    const found = createInSegment(words, segDir, segUnknown);
     if (found === undefined) continue;
-    // Preserve an unresolved cwd marker so extractBody can reject relative
-    // body files while still inspecting literal bodies and absolute paths.
-    return chdir.unknown ? { ...found, cwdUnknown: true } : found;
+    // The marker travels on the result itself: an inner absolute `-C` (or
+    // `cd`) already cleared it, so the outer unknown must not re-apply.
+    return found;
   }
   return undefined;
 }
