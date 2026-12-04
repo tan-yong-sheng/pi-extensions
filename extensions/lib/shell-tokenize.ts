@@ -738,10 +738,10 @@ export function substitutionSpans(text: string): { start: number; end: number }[
   const spans: { start: number; end: number }[] = [];
   let i = 0;
   while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
+    // `text` is a decoded word: its backslashes are literal characters, not
+    // shell escapes (an escaped `$` never reaches here with `expands` set).
+    // Skipping the character after a backslash would hide a live `$(...)`
+    // that the shell really runs, e.g. `"\\"$(cmd)` decodes to `\$(cmd)`.
     const sub = substitutionAt(text, i);
     if (sub) {
       spans.push({ start: i, end: sub.end });

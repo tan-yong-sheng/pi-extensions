@@ -175,12 +175,17 @@ export function dcgInput(command: string): string {
   let changed = false;
   const out: string[] = [];
 
-  /** Rewrite one segment. A `-c`/`--shell` payload is a script, so it is
-   * split into its own commands and each one rewritten: re-tokenizing the
-   * whole payload as a single word list turns its `;` into an argument
+  /** Rewrite one segment, returning the segment(s) dcg should see. A
+   * `-c`/`--shell` payload is a script, so it is split into its own
+   * commands and each one rewritten: re-tokenizing the whole payload as a
+   * single word list turns its `;` into an argument
    * (`echo one ; git push` became `echo one ';' git push`), which hides
-   * every command after the first from dcg. */
-  const rewrite = (seg: string): void => {
+   * every command after the first from dcg.
+   *
+   * A multi-command payload is wrapped in a brace group before the outer
+   * segment's redirections are re-appended, so `> log` still applies to the
+   * whole script and not only to its last command. */
+  const rewrite = (seg: string): string[] => {
     let current = seg;
     let segChanged = false;
     for (;;) {
@@ -193,11 +198,10 @@ export function dcgInput(command: string): string {
       if (scan !== undefined) {
         const parts = splitSegments(scan);
         if (parts.length > 1) {
-          for (const part of parts) rewrite(part);
-          // The outer segment's redirections still apply to the script.
+          const inner = parts.flatMap((part) => rewrite(part));
           const tail = redirectTail(seg);
-          if (tail !== "" && out.length > 0) out[out.length - 1] = `${out[out.length - 1]} ${tail}`;
-          return;
+          const group = `{ ${inner.join(" ; ")}; }`;
+          return [tail === "" ? group : `${group} ${tail}`];
         }
         if (scan === current) break; // no progress: stop instead of looping
         current = scan;
@@ -219,16 +223,13 @@ export function dcgInput(command: string): string {
         )
         .join(" ");
     }
-    if (!segChanged) {
-      out.push(seg);
-      return;
-    }
+    if (!segChanged) return [seg];
     // Token rebuilds drop redirections; put the segment's own tail back.
     const tail = redirectTail(seg);
-    out.push(tail === "" ? current : `${current} ${tail}`);
+    return [tail === "" ? current : `${current} ${tail}`];
   };
 
-  for (const seg of splitSegments(command)) rewrite(seg);
+  for (const seg of splitSegments(command)) out.push(...rewrite(seg));
   // A substitution runs its command even when the outer word is quoted, so
   // an rtk inside `$(…)`/backticks still executes: rewrite those inner
   // commands too and append them as extra segments for dcg to judge.

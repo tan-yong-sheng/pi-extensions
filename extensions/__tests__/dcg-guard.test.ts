@@ -62,16 +62,17 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
     );
     // A payload script may hold several commands. Re-tokenizing the whole
     // payload as one word list turned its `;` into an argument and hid
-    // every command after the first from dcg.
+    // every command after the first from dcg. The commands are wrapped in
+    // a brace group so a redirect on the outer command still scopes the
+    // whole script, not just its last command.
     expect(dcgInput(`rtk run -c 'rtk echo one ; rtk git push --force'`)).toBe(
-      "echo one ; git push --force"
+      "{ echo one ; git push --force; }"
     );
     expect(dcgInput(`rtk err --shell bash 'rtk echo one ; rtk echo two'`)).toBe(
-      "echo one ; echo two"
+      "{ echo one ; echo two; }"
     );
-    // The outer redirections still apply to the script they ran.
     expect(dcgInput(`rtk run -c 'rtk echo one ; rtk echo two' > /tmp/log`)).toBe(
-      "echo one ; echo two > /tmp/log"
+      "{ echo one ; echo two; } > /tmp/log"
     );
   });
 
