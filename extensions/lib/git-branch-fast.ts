@@ -188,19 +188,88 @@ function tagSharesName(gitDir: string, branch: string): boolean | null {
   try {
     lstatSync(join(gitDir, "refs", "tags", ...branch.split("/")));
     return true;
-  } catch {
-    // No loose tag. A packed one is still possible.
+  } catch (error) {
+    // A missing loose tag is expected. Any other lookup failure means the
+    // ambiguity check is incomplete, so defer to git.
+    if (!isErrno(error, "ENOENT")) return null;
   }
+
+  const packedPath = join(gitDir, "packed-refs");
   let packed: string;
   try {
-    const stat = statSync(join(gitDir, "packed-refs"));
+    const stat = statSync(packedPath);
     if (!stat.isFile() || stat.size > MAX_PACKED_REFS_BYTES) return null;
-    packed = readFileSync(join(gitDir, "packed-refs"), "utf8");
-  } catch {
-    // No `packed-refs` at all: nothing packed, so no packed tag either.
-    return false;
+    const contents = readFileSync(packedPath);
+    packed = contents.toString("utf8");
+    if (!Buffer.from(packed, "utf8").equals(contents)) return null;
+  } catch (error) {
+    // Only a missing file proves there are no packed tags. Other read failures
+    // leave the ambiguity check incomplete, so defer to git.
+    return isErrno(error, "ENOENT") ? false : null;
   }
-  return packed.includes(` refs/tags/${branch}\n`);
+  return packedRefsContainsTag(packed, branch);
+}
+
+/** Validate packed-ref records before treating an absent tag as proven. */
+function packedRefsContainsTag(contents: string, branch: string): boolean | null {
+  const lines = contents.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+
+  let sawRecord = false;
+  let sorted = false;
+  let hashLength: number | null = null;
+  let previousName: string | null = null;
+  let previousWasTag = false;
+  let hasTag = false;
+  const target = `refs/tags/${branch}`;
+
+  for (const line of lines) {
+    if (line.startsWith("#")) {
+      if (sawRecord) return null;
+      if (line.startsWith("# pack-refs with:") && line.split(/\s+/).includes("sorted")) sorted = true;
+      continue;
+    }
+    if (line.startsWith("^")) {
+      const oid = line.slice(1);
+      if (!previousWasTag || !isPackedObjectId(oid, hashLength)) return null;
+      previousWasTag = false;
+      continue;
+    }
+
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (refs\/\S+)$/.exec(line);
+    if (!match) return null;
+    const oid = match[1]!;
+    const ref = match[2]!;
+    if (!isPackedObjectId(oid, hashLength) || !isValidPackedRefName(ref)) return null;
+    if (sorted && previousName !== null && Buffer.compare(Buffer.from(ref), Buffer.from(previousName)) <= 0) {
+      return null;
+    }
+
+    hashLength = oid.length;
+    previousName = ref;
+    previousWasTag = ref.startsWith("refs/tags/");
+    sawRecord = true;
+    if (ref === target) hasTag = true;
+  }
+
+  return hasTag;
+}
+
+function isPackedObjectId(oid: string, expectedLength: number | null): boolean {
+  return (
+    (oid.length === 40 || oid.length === 64) &&
+    (expectedLength === null || oid.length === expectedLength) &&
+    /^[0-9a-f]+$/.test(oid) &&
+    !/^0+$/.test(oid)
+  );
+}
+
+function isValidPackedRefName(ref: string): boolean {
+  return ref.startsWith("refs/") && isValidBranchName(ref.slice("refs/".length));
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
 function readLooseRefPrefix(path: string): string | null {

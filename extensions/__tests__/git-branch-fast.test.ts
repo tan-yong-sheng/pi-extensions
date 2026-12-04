@@ -267,6 +267,13 @@ describe("readBranchFromHead - matches git exactly, or declines", () => {
     expect(gitBranch(dir)).toBe("heads/topic");
   });
 
+  it("declines malformed packed-refs instead of claiming no tag", () => {
+    const dir = repoWithCommit("topic");
+    writeFileSync(join(dir, ".git", "packed-refs"), "garbage\n");
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBeNull();
+  });
+
   it("declines a symlinked loose ref", () => {
     // git reads through the link and still names the branch from HEAD, so it
     // answers `side`. This module only answers a regular loose ref, so it
