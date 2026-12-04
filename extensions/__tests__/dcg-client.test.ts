@@ -75,6 +75,18 @@ describe("JsonRpcClient", () => {
     client.stop();
   }, 15_000);
 
+  it("rejects when the peer sends a JSON literal that is not a response", async () => {
+    // `JSON.parse("null")` succeeds; reading `.id` off it threw inside the
+    // data handler instead of failing the pending request.
+    const client = new JsonRpcClient({
+      command: "/bin/sh",
+      args: ["-c", "echo null; sleep 0.2"],
+      timeoutMs: 2000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
   it("rejects when the peer never answers", async () => {
     const client = new JsonRpcClient({
       command: "/bin/sh",

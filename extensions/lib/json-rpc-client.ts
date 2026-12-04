@@ -278,7 +278,14 @@ export class JsonRpcClient {
 
       let response: JsonRpcResponseLike;
       try {
-        response = JSON.parse(line) as JsonRpcResponseLike;
+        const parsed: unknown = JSON.parse(line);
+        // `JSON.parse("null")` and `JSON.parse("42")` succeed but are not
+        // responses: reading `response.id` off them throws inside the
+        // data handler instead of failing the pending request.
+        if (parsed === null || typeof parsed !== "object") {
+          throw new TypeError("not a json-rpc response");
+        }
+        response = parsed as JsonRpcResponseLike;
       } catch {
         this.failPending(new Error(`malformed json-rpc response: ${line.slice(0, 200)}`));
         continue;
