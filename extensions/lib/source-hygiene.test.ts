@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { isManaged } from "./managed.ts";
 import { walkSourceFiles } from "./source-tree.ts";
 
 // Retro #3: the "plain text" rule (CODING_STANDARDS.md §6) is enforced
@@ -12,9 +11,8 @@ import { walkSourceFiles } from "./source-tree.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 
-/** This checkout's own sources. Third-party-managed files (managed.ts) are
- * owned upstream — never our hygiene burden (e.g. orca braille escapes). */
-const sourceFiles = (): string[] => walkSourceFiles(ROOT).filter((rel) => !isManaged(rel));
+/** This checkout's own sources. */
+const sourceFiles = (): string[] => walkSourceFiles(ROOT);
 
 /** String-aware line splitter: collects quoted spans first, so a `//`
  * inside a string (e.g. `"https://host/\u2192"`) is never mistaken for

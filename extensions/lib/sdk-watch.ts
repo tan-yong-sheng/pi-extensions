@@ -26,7 +26,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { checkSdkMatch, reportSdkMismatch } from "./sdk-version.ts";
-import { PROBE_DIR, HOST_PACKAGES, isManaged } from "./managed.ts";
+import { PROBE_DIR, HOST_PACKAGES } from "./host.ts";
 import { walkSourceFiles } from "./source-tree.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -67,21 +67,11 @@ interface Surface {
   /** module specifier -> symbol -> usage */
   specifiers: Map<string, Map<string, Usage>>;
   filesScanned: number;
-  filesSkipped: string[];
 }
 
 function discoverSurface(): Surface {
   const specifiers = new Map<string, Map<string, Usage>>();
-  const filesSkipped: string[] = [];
-  const all = walkSourceFiles(ROOT);
-  const owned = all.filter((p) => {
-    if (isManaged(p)) {
-      filesSkipped.push(p);
-      return false;
-    }
-    // exclude the tooling's own probe scratch space and generated probe
-    return true;
-  });
+  const owned = walkSourceFiles(ROOT);
 
   // import [type] { a, type b } from "spec"
   const namedRe =
@@ -115,7 +105,7 @@ function discoverSurface(): Surface {
     for (const n of names) bag.set(n, { value: true });
   }
 
-  return { specifiers, filesScanned: owned.length, filesSkipped };
+  return { specifiers, filesScanned: owned.length };
 }
 
 // ── type description (one level deep; see the comment on describeType) ──────
