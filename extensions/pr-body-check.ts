@@ -208,6 +208,23 @@ function isShell(word: string): boolean {
   return /^(?:ba|da|z|k|fi)?sh$/.test(baseName(word));
 }
 
+function prefixOptionAdvance(
+  command: string,
+  word: string,
+  flag: string,
+  values: string[],
+): number {
+  if (word.includes("=")) return 1;
+  if (values.includes(flag)) return 2;
+  if (command === "env" && word.startsWith("-") && !word.startsWith("--")) {
+    const chars = word.slice(1);
+    for (let i = 0; i < chars.length; i++) {
+      if ("uCS".includes(chars[i] ?? "")) return i === chars.length - 1 ? 2 : 1;
+    }
+  }
+  return 1;
+}
+
 /** Skip `VAR=value` assignments and prefix commands with their own flags. */
 function skipPrefixes(words: ShellWord[]): number {
   let i = 0;
@@ -226,7 +243,7 @@ function skipPrefixes(words: ShellWord[]): number {
       if (!word.startsWith("-")) break;
       const eq = word.indexOf("=");
       const flag = eq > 0 ? word.slice(0, eq) : word;
-      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+      i += prefixOptionAdvance(command, word, flag, values);
     }
   }
 }
@@ -566,33 +583,35 @@ function prefixChdir(words: ShellWord[]): { dir?: string; unknown?: boolean } {
       const eq = text.indexOf("=");
       const flag = eq > 0 ? text.slice(0, eq) : text;
       if (command === "env") {
-        if (flag === "--chdir" || flag === "-C") {
-          const v = eq > 0 ? text.slice(eq + 1) : words[i + 1]?.text;
-          const w =
-            eq > 0
-              ? { text: v ?? "", expands: word?.expands === true }
-              : words[i + 1];
-          const d = known(w);
-          dir = d;
-          unknown = d === undefined;
-        } else if (eq < 0 && flag.startsWith("-") && !flag.startsWith("--") && flag.length > 2) {
-          // Short cluster or attached `-CDIR`: scan to the first value-taker.
-          const chars = flag.slice(1);
+        let value: ShellWord | undefined;
+        let takesNext = false;
+        if (text === "--chdir" || text === "-C") {
+          value = words[i + 1];
+          takesNext = true;
+        } else if (text.startsWith("--chdir=")) {
+          value = { text: text.slice(8), expands: word?.expands === true };
+        } else if (text.startsWith("-") && !text.startsWith("--")) {
+          const chars = text.slice(1);
           for (let c = 0; c < chars.length; c++) {
             const ch = chars[c];
-            if (ch === "i" || ch === "0" || ch === "v") continue;
-            if (ch === "u" || ch === "S") break;
             if (ch === "C") {
               const attached = chars.slice(c + 1);
-              const d = attached !== "" ? attached : known(words[i + 1]);
-              dir = d;
-              unknown = d === undefined;
+              takesNext = attached === "";
+              value = takesNext
+                ? words[i + 1]
+                : { text: attached, expands: word?.expands === true };
+              break;
             }
-            break;
+            if (ch === "u" || ch === "S") break;
           }
         }
+        if (value !== undefined || takesNext) {
+          const d = known(value);
+          dir = d;
+          unknown = d === undefined;
+        }
       }
-      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+      i += prefixOptionAdvance(command, text, flag, values);
     }
   }
 }

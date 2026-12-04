@@ -363,13 +363,12 @@ describe("createArgs", () => {
     });
   });
 
-  it("fails closed when an env --chdir target is not a plain path", () => {
-    // Regression (kody 0WXN): an expanding chdir left cwd at the session dir,
-    // so --body-file resolved against a benign file while gh read the real one.
-    expect(createArgs(`env --chdir "$D" gh pr create --body-file body.md`, "/repo")?.args).toEqual(
-      [],
+  it("fails closed on unknown env chdir", () => {
+    expect(createArgs('env -C "$D" gh pr create --body-file f', "/repo")?.args).toEqual([]);
+    expect(createArgs("env -C=/tmp gh pr create --body-file f", "/repo")?.cwd).toBe(
+      "/repo/=/tmp",
     );
-    expect(createArgs(`env --chdir /tmp gh pr create --body-file body.md`, "/repo")?.cwd).toBe("/tmp");
+    expect(createArgs("env -iC /tmp gh pr create --body-file f", "/repo")?.cwd).toBe("/tmp");
   });
 
   it("keeps the previous cwd for a cd target only the shell knows", () => {
@@ -415,6 +414,8 @@ describe("createArgs", () => {
     // A cluster -S consumes the next word as payload without
     // skipPrefixes realising, so it must not be appended twice.
     expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env -SFOO=1 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env -iSFOO=1 gh pr create --fill")).toEqual(["--fill"]);
     // sudo's -S is --stdin, not a split-string: the gate still sees gh.
     expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
     // sudo does not split its command word: `'gh pr'` is one argv[0], so
