@@ -119,6 +119,38 @@ describe("findMergeSites", () => {
     }
   });
 
+  it("detects merges behind the rtk proxy and its executor subcommands", () => {
+    for (const cmd of [
+      "rtk gh pr merge 5",
+      "/usr/bin/rtk gh pr merge 5",
+      "rtk -v gh pr merge 5",
+      "sudo rtk gh pr merge 5",
+      "rtk err gh pr merge 5",
+      "rtk summary gh pr merge 5",
+      "rtk test gh pr merge 5",
+      "rtk bypass gh pr merge 5",
+      'rtk run -c "gh pr merge 5"',
+      'rtk run --command="gh pr merge 5"',
+      'rtk err --shell bash "gh pr merge 5"',
+      "rtk err -- gh pr merge 5",
+    ]) {
+      expect(findMergeSites(cmd, cwd), cmd).toHaveLength(1);
+    }
+  });
+
+  it("does not treat rtk's internal subcommands or quoted argv as merges", () => {
+    for (const cmd of [
+      "rtk rewrite gh pr merge 5",
+      "rtk gh pr view 5",
+      "rtk --version",
+      "rtk --help",
+      "rtk --help gh pr merge 5",
+      'rtk err "gh pr merge 5"',
+    ]) {
+      expect(findMergeSites(cmd, cwd), cmd).toHaveLength(0);
+    }
+  });
+
   it("tracks cd before the merge", () => {
     const sites = findMergeSites("cd /repo && gh pr merge 5", cwd);
     expect(sites[0].cwd).toBe("/repo");

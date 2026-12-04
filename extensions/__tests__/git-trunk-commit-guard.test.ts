@@ -77,6 +77,52 @@ describe("findCommitSites", () => {
     expect(findCommitSites("taskset -p", cwd)).toHaveLength(0);
   });
 
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    for (const cmd of [
+      "rtk git commit -m hi",
+      "/usr/bin/rtk git commit -m hi",
+      "rtk -v git commit -m hi",
+      "sudo rtk git commit -m hi",
+      "rtk err git commit -m hi",
+      "rtk summary git commit -m hi",
+      "rtk test git commit -m hi",
+      "rtk bypass git commit -m hi",
+      "rtk proxy git commit -m hi",
+      'rtk run -c "git commit -m hi"',
+      'rtk run --command="git commit -m hi"',
+      'rtk run --shell bash "git commit -m hi"',
+      'rtk run --shell=bash "git commit -m hi"',
+      'rtk err --shell bash "git commit -m hi"',
+      "rtk err -- git commit -m hi",
+      "rtk err rtk git commit -m hi",
+      "rtk bypass --skip-env git commit -m hi",
+    ]) {
+      expect(findCommitSites(cmd, cwd), cmd).toHaveLength(1);
+    }
+  });
+
+  it("does not treat rtk's internal subcommands, help, or quoted argv as commands", () => {
+    for (const cmd of [
+      "rtk rewrite git commit -m hi",
+      "rtk init",
+      "rtk --version",
+      "rtk --help",
+      "rtk --help git commit -m hi",
+      "rtk err --help",
+      // Direct argv execution: a lone quoted string is a program name
+      // with spaces, not a shell command.
+      'rtk err "git commit -m hi"',
+      'rtk err "git commit -m hi" --raw',
+      // bypass/proxy have no --shell flag (verified against `rtk bypass
+      // --help`): rtk rejects the invocation, and the parser skips
+      // `--shell` as an unknown flag so `bash` becomes the head — no
+      // commit site is reported for a command that never runs.
+      "rtk bypass --shell bash git commit -m hi",
+    ]) {
+      expect(findCommitSites(cmd, cwd), cmd).toHaveLength(0);
+    }
+  });
+
   it("preserves empty quoted args (cd \"\" fails, cwd unchanged)", () => {
     // `splitTokens` used to drop `""`, misreading `cd ""` as bare `cd`
     // (→ $HOME). Real `cd ""` fails, so the session cwd must be kept.
