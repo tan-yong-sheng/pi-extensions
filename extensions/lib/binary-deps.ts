@@ -21,16 +21,13 @@
  * - `optional` — a missing binary degrades one feature and the extension says
  *   so itself (a warning at `session_start`), or the extension has an
  *   alternative path.
- * - `managed` — the binary belongs to a third-party tool that owns the
- *   extension file as well. Installing it is the tool's job; we only
- *   report it. No dependency uses this severity today.
  *
  * `consumers` names the extensions that read the binary, so a missing binary
  * can be reported as "this breaks that extension" rather than "a thing is
  * absent".
  */
 
-export type DependencySeverity = "required" | "optional" | "managed";
+export type DependencySeverity = "required" | "optional";
 
 export type InstallMethod = "github-release" | "github-release-deb" | "none";
 
@@ -47,9 +44,7 @@ export interface BinaryDependency {
 	 * How badly a missing binary hurts. See the file header.
 	 *
 	 * `required` means the extension's protection silently stops working;
-	 * `optional` means one feature degrades and the user is told;
-	 * `managed` means a third-party tool owns both the binary and the
-	 * extension file, so installing it here would fight that tool.
+	 * `optional` means one feature degrades and the user is told.
 	 */
 	severity: DependencySeverity;
 	/**
@@ -263,8 +258,7 @@ export function findBinaryDependency(name: string): BinaryDependency | undefined
 
 /**
  * Dependencies that a machine must have for the extensions to behave as the
- * user expects. `managed` entries are excluded: their binary is owned by a
- * third-party tool, so a missing one is a report, not a failure.
+ * user expects.
  */
 export function requiredBinaryDependencies(): BinaryDependency[] {
 	return BINARY_DEPENDENCIES.filter((d) => d.severity === "required");

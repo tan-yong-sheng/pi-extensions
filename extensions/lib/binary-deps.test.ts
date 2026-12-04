@@ -105,7 +105,7 @@ describe("DEPENDENCIES.md matches lib/binary-deps.ts", () => {
 
 	test("the doc states the severity vocabulary the contract uses", () => {
 		const doc = readDeps();
-		for (const severity of ["required", "optional", "managed"]) {
+		for (const severity of ["required", "optional"]) {
 			expect(doc).toContain(severity);
 		}
 	});
