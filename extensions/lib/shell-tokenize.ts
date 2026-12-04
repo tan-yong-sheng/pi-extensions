@@ -57,6 +57,15 @@ function isTokenDelimiter(ch: string): boolean {
   );
 }
 
+/** True when the character at `index` is escaped: an odd run of backslashes
+ * immediately before it. `a\ 2>out` has an escaped blank, so the `2` is part
+ * of the word `a 2` and the `>` is a plain stdout redirect, not `2>`. */
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k--) backslashes++;
+  return backslashes % 2 === 1;
+}
+
 /**
  * Capture `(...)` starting after `$(`, returning inner text and end index.
  * The closing parenthesis is the one that matches the opening one, so a
@@ -371,6 +380,19 @@ function wordEnd(segment: string, start: number): number {
       const end = backtickEnd(segment, i);
       if (end > i) {
         i = end - 1;
+        continue;
+      }
+    }
+    // A process substitution is one word too, so `cmd > >(proc)` keeps
+    // the whole `>(proc)` as the redirect target.
+    if (
+      (ch === "<" || ch === ">") &&
+      segment[i + 1] === "(" &&
+      segment[i - 1] !== ch
+    ) {
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        i = cap.end - 1;
         continue;
       }
     }
@@ -723,6 +745,15 @@ function substitutionAt(text: string, i: number): { text: string; end: number } 
     if (text[i + 2] === "(") return null; // arithmetic, not a command
     return captureParen(text, i + 2);
   }
+  // Process substitution `<(…)`/`>(…)` runs a command too. A doubled
+  // operator (`<<(`, `>>(`) is a here-document/append redirect, not this.
+  if (
+    (text[i] === "<" || text[i] === ">") &&
+    text[i + 1] === "(" &&
+    text[i - 1] !== text[i]
+  ) {
+    return captureParen(text, i + 2);
+  }
   return null;
 }
 
@@ -961,6 +992,18 @@ export function splitSegments(command: string): string[] {
         continue;
       }
     }
+    if ((ch === "<" || ch === ">") && command[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is one unit too: the `(` does not
+      // open a subshell, and splitting there turned `cat <(printf x) file`
+      // into pieces the rewrite rejoined with `;`.
+      const cap = captureParen(command, i + 2);
+      if (cap !== null) {
+        cur += command.slice(i, cap.end);
+        i = cap.end - 1;
+        wordStart = false;
+        continue;
+      }
+    }
     if (ch === "`") {
       // A backtick substitution is one unit too.
       const end = backtickEnd(command, i);
@@ -1136,6 +1179,18 @@ export function splitWords(segment: string): ShellWord[] {
         continue;
       }
     }
+    if ((ch === "<" || ch === ">") && segment[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is one word, like `$(…)`: the
+      // space inside it does not split it and the `(` is not a subshell.
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        inToken = true;
+        curExpands = true;
+        cur += segment.slice(i, cap.end);
+        i = cap.end - 1;
+        continue;
+      }
+    }
     if (ch === "$" && expandsAt(segment, i)) curExpands = true;
     if (ch === " " || ch === "\t") {
       flush();
@@ -1216,6 +1271,15 @@ export function redirectTail(segment: string): string {
         continue;
       }
     }
+    if ((ch === "<" || ch === ">") && segment[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is a word, not a redirection:
+      // its `<`/`>` must not open the tail.
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        i = cap.end - 1;
+        continue;
+      }
+    }
     if (ch === "$" && segment[i + 1] === "{") {
       // `${x:-a > b}` expands at run time; a `>` inside it is text, not a
       // redirection. Skip the balanced span (quotes and nested braces
@@ -1259,7 +1323,10 @@ export function redirectTail(segment: string): string {
     if (operatorAt(segment, i) === "") continue;
     let j = i;
     while (j > 0 && segment[j - 1] >= "0" && segment[j - 1] <= "9") j--;
-    if (j < i && j > 0 && !isTokenDelimiter(segment[j - 1])) j = i;
+    // The fd digit is its own word only after an UNESCAPED delimiter: an
+    // escaped blank (`a\ 2>out`) leaves the `2` inside the word, so the `>`
+    // is a plain redirect and the tail must not claim stderr.
+    if (j < i && j > 0 && (!isTokenDelimiter(segment[j - 1]) || isEscaped(segment, j - 1))) j = i;
     return segment.slice(j);
   }
   return "";

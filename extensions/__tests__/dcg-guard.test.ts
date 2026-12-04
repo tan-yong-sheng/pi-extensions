@@ -84,9 +84,10 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
 git push --force'`)).toBe(
       "{\necho hi ; git push --force\n}"
     );
-    // A process substitution inside the payload stays valid shell.
+    // A process substitution inside the payload is one word, so the
+    // arguments after it stay in the same command.
     expect(dcgInput(`rtk run -c 'cat <(printf x) file'`)).toBe(
-      "{\ncat <( printf x) ; file\n}"
+      "cat <(printf x) file"
     );
     // The payload's own redirections survive the rebuild, not just the
     // outer segment's.
@@ -102,10 +103,11 @@ git push --force'`)).toBe(
     // `;` next to a `(`/`)` marker is invalid shell; markers hug neighbours.
     expect(dcgInput("(rtk echo ok)")).toBe("( echo ok )");
     expect(dcgInput("(sudo rtk echo ok) && echo done")).toBe("( echo ok ) ; echo done");
-    // Process substitutions mark the same way: `<(`/`>(` is one token, so
-    // the paren hugs the operator — a space makes bash reject the line.
-    expect(dcgInput("cat <(rtk echo ok)")).toBe("cat <( echo ok)");
-    expect(dcgInput("rtk git diff > >(rtk grep x)")).toBe("git diff > >( grep x)");
+    // A process substitution is one word, like `$(…)`: the space inside it
+    // does not split the segment, and its inner command is appended as its
+    // own segment for dcg.
+    expect(dcgInput("cat <(rtk echo ok)")).toBe("cat <(rtk echo ok) ; echo ok");
+    expect(dcgInput("rtk git diff > >(rtk grep x)")).toBe("git diff > >(rtk grep x) ; grep x");
     // Tokenizing drops redirections; the segment's own tail is re-appended.
     expect(dcgInput("rtk git push --force > /tmp/log 2>&1")).toBe(
       "git push --force > /tmp/log 2>&1"

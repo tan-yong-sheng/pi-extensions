@@ -200,12 +200,38 @@ function dcgDecision(command: string): Promise<Decision> {
 function liveQuote(text: string): string {
   let out = "";
   let last = 0;
+  let quoted = false;
   const escape = (part: string): string => part.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const open = (): void => {
+    if (!quoted) {
+      out += '"';
+      quoted = true;
+    }
+  };
+  const close = (): void => {
+    if (quoted) {
+      out += '"';
+      quoted = false;
+    }
+  };
+  open();
   for (const span of substitutionSpans(text)) {
-    out += escape(text.slice(last, span.start)) + text.slice(span.start, span.end);
+    // `<(…)`/`>(…)` is literal inside double quotes, so it has to sit
+    // outside them; `$(…)` and backticks expand inside double quotes and
+    // stay put.
+    if (text[span.start] === "<" || text[span.start] === ">") {
+      out += escape(text.slice(last, span.start));
+      close();
+      out += text.slice(span.start, span.end);
+      open();
+    } else {
+      out += escape(text.slice(last, span.start)) + text.slice(span.start, span.end);
+    }
     last = span.end;
   }
-  return `"${out}${escape(text.slice(last))}"`;
+  out += escape(text.slice(last));
+  close();
+  return out;
 }
 
 /** Join rewritten segments back into one command line. `splitSegments`
