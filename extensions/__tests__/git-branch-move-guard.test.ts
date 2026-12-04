@@ -594,8 +594,18 @@ describe("findBranchMoves — context and wrappers", () => {
     for (const prefix of ["(exec true); ", "exec true | cat; ", "exec true & "]) {
       expect(findBranchMoves(`${prefix}git switch feat`, "/proj")).toHaveLength(1);
     }
-    expect(findBranchMoves("set -o execfail; exec cd /x; git switch feat", "/proj")).toHaveLength(1);
+    // `execfail` is a shopt, not a `set -o` option: `shopt -s execfail`
+    // keeps the shell alive after a failed exec.
+    expect(findBranchMoves("shopt -s execfail; exec cd /x; git switch feat", "/proj")).toHaveLength(1);
     expect(findBranchMoves('bash -O execfail -c "exec cd /x; git switch feat"', "/proj")).toHaveLength(1);
+    // A failing redirect, a backgrounded list, and a subshell shopt keep the shell alive.
+    for (const c of [
+      "exec true < /missing; git switch feat",
+      "exec true && : & git switch feat",
+      "shopt -s execfail; ( shopt -u execfail ); exec /missing; git switch feat",
+    ]) {
+      expect(findBranchMoves(c, "/proj")).toHaveLength(1);
+    }
     // `command`, `builtin` and `time` run in the current shell, so their
     // `cd` does move the cwd the next segment is checked under.
     for (const wrapper of ["command", "builtin", "time"]) {
