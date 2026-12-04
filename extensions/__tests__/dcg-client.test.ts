@@ -104,6 +104,9 @@ describe("JsonRpcClient", () => {
       '{"jsonrpc":"2.0","id":"r1","method":"server/request","params":{}}',
       '{"jsonrpc":"2.0","id":"r1","result":1,"error":{"code":1,"message":"x"}}',
       '{"jsonrpc":"2.0","id":"r1","error":null}',
+      '{"jsonrpc":"2.0","id":"r1","error":{}}',
+      '{"jsonrpc":"2.0","id":"r1","error":{"code":"-32603","message":"internal"}}',
+      '{"jsonrpc":"2.0","id":"r1","error":{"code":-32603,"message":{"toString":null}}}',
       '{"jsonrpc":"1.0","id":"r1","result":1}',
     ];
     for (const line of lines) {

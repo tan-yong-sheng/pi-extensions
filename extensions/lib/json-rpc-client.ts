@@ -309,6 +309,16 @@ export class JsonRpcClient {
         if (hasError === hasResult) {
           throw new Error("response needs exactly one of result and error");
         }
+        if (hasError) {
+          const error = envelope.error;
+          if (typeof error !== "object" || error === null || Array.isArray(error)) {
+            throw new Error("error must be an object");
+          }
+          const fields = error as Record<string, unknown>;
+          if (typeof fields.code !== "number" || !Number.isFinite(fields.code) || typeof fields.message !== "string") {
+            throw new Error("error needs a numeric code and string message");
+          }
+        }
         response = parsed as JsonRpcResponseLike;
       } catch {
         this.failPending(new Error(`malformed json-rpc response: ${line.slice(0, 200)}`));
