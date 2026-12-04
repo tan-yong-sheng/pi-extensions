@@ -1934,7 +1934,15 @@ export default function (pi: ExtensionAPI) {
 		configureCompletionNotifier();
 		// A subagent's own session never reports its tokens here, so its
 		// cost reaches the footer totals only through `pi.appendUsage()`.
-		bindUsageRecorder((record) => pi.appendUsage(record as any));
+		// That API arrived with the 1.8.0 SDK; the repo's CI lockfile still
+		// resolves 1.6.0, where the property does not exist. Guard at runtime
+		// so the extension loads and runs on both: on 1.6.0 the recorder is
+		// never bound and child usage is simply not accounted, which is the
+		// pre-change behaviour rather than a crash.
+		const appendUsage = (pi as unknown as { appendUsage?: (record: unknown) => void }).appendUsage;
+		if (typeof appendUsage === "function") {
+			bindUsageRecorder((record) => appendUsage.call(pi, record));
+		}
 		// Host gateway holds no state (plan row 7 reload rule): rebind
 		// the Pi adapter every session_start, null it on shutdown.
 		bindHostGateway(pi);
