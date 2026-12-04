@@ -238,6 +238,33 @@ function skipPrefixes(words: ShellWord[]): number {
  * payload's text, whether the shell expands it, and the index of a
  * separate payload word so the caller can keep it out of the appended
  * tail when skipPrefixes did not consume it (short clusters like -iS). */
+/** The `env -S` payload carried inline in one `-S=…`/`-iS=…` word, or
+ * undefined when the `=` belongs to another option. A short `-S` keeps the
+ * `=` in its payload, exactly as env's getopt hands it over, so `-S=gh pr`
+ * splits to `=gh pr` and runs no `gh`. */
+function envInlineSplitPayload(
+  text: string,
+  flag: string,
+  eq: number,
+  expands: boolean,
+): { text: string; expands: boolean; wordIndex: number } | undefined {
+  if (flag === "--split-string") {
+    return { text: text.slice(eq + 1), expands, wordIndex: -1 };
+  }
+  if (!flag.startsWith("-") || flag.startsWith("--")) return undefined;
+  const chars = flag.slice(1);
+  for (let c = 0; c < chars.length; c++) {
+    const ch = chars[c];
+    if (ch === "i" || ch === "0" || ch === "v") continue;
+    if (ch === "u" || ch === "C") return undefined;
+    if (ch === "S") {
+      return { text: chars.slice(c + 1) + text.slice(eq), expands, wordIndex: -1 };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
 function splitStringPayloads(words: ShellWord[]): {
   text: string;
   expands: boolean;
@@ -271,9 +298,7 @@ function splitStringPayloads(words: ShellWord[]): {
         // command and hide a `gh pr create` behind it.
         const payload =
           eq > 0
-            ? flag === "--split-string"
-              ? { text: text.slice(eq + 1), expands: word?.expands === true, wordIndex: -1 }
-              : undefined
+            ? envInlineSplitPayload(text, flag, eq, word?.expands === true)
             : flag === "-S" || flag === "--split-string"
               ? words[i + 1] === undefined
                 ? undefined
@@ -311,6 +336,56 @@ function splitStringPayloads(words: ShellWord[]): {
   return out;
 }
 
+/**
+ * Split an `env -S`/`--split-string` payload into the words env passes on.
+ * env does not run a shell over the string: whitespace separates, quotes
+ * group, and a backslash escapes — but `>`, `&`, `;` and `$` stay literal
+ * text. {@link splitWords} would treat an unquoted `>` as a redirection and
+ * drop the text after it, so the body check would inspect `--body before`
+ * for a payload env really passes as `--body before>after`.
+ */
+function splitEnvS(text: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let open = false;
+  const push = (): void => {
+    if (open) out.push(cur);
+    cur = "";
+    open = false;
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === " " || ch === "\t" || ch === "\n") {
+      push();
+      continue;
+    }
+    open = true;
+    if (ch === "'") {
+      for (i++; i < text.length && text[i] !== "'"; i++) cur += text[i];
+      continue;
+    }
+    if (ch === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === "\\" && i + 1 < text.length && "\"$`\\".includes(text[i + 1])) {
+          cur += text[i + 1];
+          i++;
+          continue;
+        }
+        cur += text[i];
+      }
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text.length) {
+      cur += text[i + 1];
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  push();
+  return out;
+}
+
 /** The command a shell's `-c` flag carries, if this segment is one. */
 function shellScript(words: ShellWord[], start: number): string | undefined {
   for (let i = start + 1; i < words.length; i++) {
@@ -338,7 +413,11 @@ function createInSegment(
     // `env -S 'gh pr' create --fill` is inspected like the real argv. A
     // payload word skipPrefixes did not consume (a cluster like -iS
     // leaves it at index i) must not be appended twice.
-    const inner = splitPayloads.flatMap((p) => splitWords(p.text));
+    const inner = splitPayloads.flatMap((p) =>
+      // env -S does not run a shell over the payload, so `>` and friends
+      // stay literal; splitWords would drop them as redirections.
+      splitEnvS(p.text).map((text) => ({ text, expands: false })),
+    );
     const unconsumed = new Set(
       splitPayloads.map((p) => p.wordIndex).filter((x) => x >= i),
     );
@@ -458,6 +537,64 @@ function createInRtk(
 }
 
 /**
+ * The directory an `env --chdir`/`-C` in a prefix chain sets, or undefined
+ * when there is none or the target is not a plain path. Mirrors
+ * skipPrefixes' traversal so it stays aligned with the command index
+ * createInSegment lands on; a `--body-file` inside that command resolves
+ * against this directory, not the session cwd.
+ */
+function prefixChdir(words: ShellWord[]): string | undefined {
+  const known = (w: ShellWord | undefined): string | undefined =>
+    w !== undefined && w.expands !== true && !w.text.startsWith("~") ? w.text : undefined;
+  let i = 0;
+  let dir: string | undefined;
+  for (;;) {
+    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
+    const command = baseName(words[i]?.text ?? "");
+    if (!PREFIX_COMMANDS.has(command)) return dir;
+    const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    i++;
+    while (i < words.length) {
+      const word = words[i];
+      const text = word?.text ?? "";
+      if (isAssignment(text)) {
+        i++;
+        continue;
+      }
+      if (!text.startsWith("-")) break;
+      const eq = text.indexOf("=");
+      const flag = eq > 0 ? text.slice(0, eq) : text;
+      if (command === "env") {
+        if (flag === "--chdir" || flag === "-C") {
+          const v = eq > 0 ? text.slice(eq + 1) : words[i + 1]?.text;
+          const w =
+            eq > 0
+              ? { text: v ?? "", expands: word?.expands === true }
+              : words[i + 1];
+          const d = known(w);
+          if (d !== undefined) dir = d;
+        } else if (eq < 0 && flag.startsWith("-") && !flag.startsWith("--") && flag.length > 2) {
+          // Short cluster or attached `-CDIR`: scan to the first value-taker.
+          const chars = flag.slice(1);
+          for (let c = 0; c < chars.length; c++) {
+            const ch = chars[c];
+            if (ch === "i" || ch === "0" || ch === "v") continue;
+            if (ch === "u" || ch === "S") break;
+            if (ch === "C") {
+              const attached = chars.slice(c + 1);
+              const d = attached !== "" ? attached : known(words[i + 1]);
+              if (d !== undefined) dir = d;
+            }
+            break;
+          }
+        }
+      }
+      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+    }
+  }
+}
+
+/**
  * Walk a command string, following `cd` so a `--body-file` inside a nested
  * shell resolves against the directory the create really runs in.
  */
@@ -482,7 +619,10 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
       }
       continue;
     }
-    const found = createInSegment(words, dir);
+    const chdir = prefixChdir(words);
+    const segDir =
+      chdir === undefined ? dir : isAbsolute(chdir) ? chdir : resolve(dir, chdir);
+    const found = createInSegment(words, segDir);
     if (found !== undefined) return found;
   }
   return undefined;

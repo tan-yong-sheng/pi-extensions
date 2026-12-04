@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -351,6 +351,18 @@ describe("createArgs", () => {
     expect(createArgs(`bash -c "cd /abs && gh pr create -F body.md"`, "/repo")?.cwd).toBe("/abs");
   });
 
+  it("follows env --chdir so --body-file resolves there", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pr-body-"));
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "body.md"), FULL_BODY);
+    const parsed = createArgs(`env --chdir=${sub} gh pr create --body-file body.md`, root);
+    expect(parsed?.cwd).toBe(sub);
+    expect(await extractBody(parsed?.args ?? [], parsed?.cwd ?? root)).toEqual({
+      body: FULL_BODY,
+    });
+  });
+
   it("keeps the previous cwd for a cd target only the shell knows", () => {
     // Regression: the raw token text was treated as a path, so a body file
     // under a real repo root was reported unreadable
@@ -396,6 +408,9 @@ describe("createArgs", () => {
     expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
     // sudo's -S is --stdin, not a split-string: the gate still sees gh.
     expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
+    // sudo does not split its command word: `'gh pr'` is one argv[0], so
+    // sudo runs `gh pr` (not found) and no create happens.
+    expect(createTexts("sudo -S 'gh pr' create --fill")).toBeUndefined();
     // Other env options that take a value via `=` assign it to the option;
     // they are not split-string payloads, so the create stays visible
     // (regression: `env --chdir=/tmp gh pr create` hid the create and the
@@ -406,6 +421,15 @@ describe("createArgs", () => {
       "--body-file",
       "b.md",
     ]);
+    // env --chdir/-C sets the directory the create runs in, so a relative
+    // --body-file resolves there rather than against the session cwd.
+    expect(createArgs("env --chdir=/tmp gh pr create --body-file b.md", "/repo")?.cwd).toBe(
+      "/tmp",
+    );
+    expect(createArgs("env -C /tmp gh pr create --body-file b.md", "/repo")?.cwd).toBe("/tmp");
+    expect(createArgs("env --chdir sub gh pr create --body-file b.md", "/repo")?.cwd).toBe(
+      "/repo/sub",
+    );
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();
