@@ -10,9 +10,7 @@ upstream config disagree, the config wins — then update this file.
   subdirectory (with `index.ts`) only for inseparable multi-file code with
   its own tests, assets, or metadata.
 - Every entry point is listed in `.fallowrc.json` `entry`, or `fallow fix`
-  would delete it. Managed paths stay covered by `ignorePatterns` alongside
-  `MANAGED_BY_THIRD_PARTY` in `lib/managed.ts` (same change; pinned by
-  `lib/managed-coverage.test.ts`).
+  would delete it.
 - Feature zones may import `lib/`; `lib/` imports nothing from them.
 
 ## 2. Mechanism
@@ -58,15 +56,14 @@ A type error is erased at load and arrives in a live session as `undefined`.
 
 - Host packages stay in `peerDependencies` **and** `devDependencies` as
   `"*"`, never `dependencies` and never a caret. The list lives in
-  `HOST_PACKAGES` (`lib/managed.ts`) — nowhere else.
+  `HOST_PACKAGES` (`lib/host.ts`) — nowhere else.
 - Bar: Tier 1 (SDK surface) is 0; Tier 2 ratchets per file down only.
   `watch-sdk` is read-only unless `--accept`. After `pi update`, realign
   with `sync-sdk`, re-run the gate, then accept drift deliberately. A gate
   never trusted until seen go red.
-- `tsconfig.json` extends the generated config and declares no `exclude`
-  (a child `exclude` replaces the parent's). `MANAGED_BY_THIRD_PARTY`
-  (`lib/managed.ts`) is the only managed-path registry — never hand-edit a
-  listed file; report its errors upstream instead of fixing them.
+- `tsconfig.json` carries its own `exclude` list directly — keep it in
+  step with the directories the repo actually generates (`.lavish/`,
+  `lib/.probes/`).
 - Traps: `pi.exec` takes `(command, args[], options)` with `cwd` in
   options; the result field is `code`. Shelling out to the host `pi` goes
   through the sdk-version helper (a `node_modules/.bin` shim shadows the

@@ -1,9 +1,4 @@
 {
-  "extensions": [
-    "-extensions/orca-agent-status.ts",
-    "-extensions/orca-prefill.ts",
-    "-extensions/orca-titlebar-spinner.ts"
-  ],
   "compaction": {
     "enabled": true,
     "keepRecentTokens": 8000,

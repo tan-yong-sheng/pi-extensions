@@ -14,7 +14,7 @@
 # Gates:
 #   extensions extensions/**, lefthook.yml (extensions/lib/git-env.test.ts
 #              pins the env-scrub line in it), or .opencodereview/** changed
-#              (extensions/lib/managed-coverage.test.ts reads rule.json and
+#              (extensions/lib/config-coverage.test.ts reads rule.json and
 #              asserts its exclude paths exist at the repo root).
 #
 # path-gate.sh itself and .circleci/** are in the allowlist: changing the
