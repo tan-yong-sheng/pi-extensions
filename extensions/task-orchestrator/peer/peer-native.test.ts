@@ -650,7 +650,7 @@ describe("peer service end to end", () => {
 		// 0o600 check cannot pass or fail because of the caller's umask.
 		const previousUmask = process.umask(0o022);
 		try {
-			const receipt = await a.send({ target: "beta", text: "queued across restart" });
+			const receipt = await a.send({ target: "beta", text: "x".repeat(200_000) });
 			expect(receipt.status).toBe("queued");
 			expect(b.inbox().pending.count).toBe(1);
 			const pendingDir = join(dir, "peer-pending");
@@ -670,9 +670,10 @@ describe("peer service end to end", () => {
 		});
 		await b2.start();
 		expect(b2.inbox().pending.count).toBe(1);
+		expect(b2.inbox().pending.rows[0]?.text.length).toBe(200_000);
 		await b2.flushPending();
 		expect(received).toHaveLength(1);
-		expect(received[0].text).toBe("queued across restart");
+		expect(received[0].text.length).toBe(200_000);
 	});
 
 	test("a symlinked pending file is ignored and its target is left alone", async () => {
@@ -730,7 +731,7 @@ describe("peer service end to end", () => {
 		expect(statSync(target).mode & 0o777).toBe(0o644);
 	});
 
-	test("a mode-000 pending file is tightened and its rows still load", async () => {
+	test.skipIf(process.getuid?.() === 0)("a mode-000 pending file is tightened and its rows still load", async () => {
 		const dir = tempDir("peer-e2e-pending-mode-");
 		const pendingDir = join(dir, "peer-pending");
 		mkdirSync(pendingDir, { recursive: true });

@@ -17,6 +17,7 @@ import {
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
 	MAX_REGISTRATION_BYTES,
+	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
 	LATCH_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
@@ -351,17 +352,23 @@ export function createPeerService(opts: {
 		}
 		try {
 			const stat = fstatSync(fd);
-			// The queue is at most MAX_PENDING small rows; a larger file is
-			// not ours, so bound the read instead of buffering it whole.
-			if (!stat.isFile() || stat.size > MAX_REGISTRATION_BYTES * 4) return;
+			if (!stat.isFile()) return;
 			try {
-				// Tighten the mode before reading: an unreadable or corrupt
-				// file must not keep loose permissions just because the parse
-				// fails.
+				// Tighten permissions before any early return (including an
+				// oversized file) and before parsing. A corrupt file must not
+				// keep loose permissions just because parsing fails.
 				fchmodSync(fd, 0o600);
 			} catch {
 				// Best-effort: a mode change must never suppress rows on disk.
 			}
+			// Each pending row stores the frame and details (including text)
+			// separately. The frame itself is bounded by MAX_FRAME_BYTES and
+			// the sender metadata by MAX_REGISTRATION_BYTES; allow both copies
+			// for every row plus top-level JSON overhead, without a small cap
+			// that can discard a valid confirmed queue on restart.
+			const maxPendingBytes =
+				MAX_PENDING * (2 * MAX_FRAME_BYTES + MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
+			if (stat.size > maxPendingBytes) return;
 			const raw = JSON.parse(readFileSync(fd, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
