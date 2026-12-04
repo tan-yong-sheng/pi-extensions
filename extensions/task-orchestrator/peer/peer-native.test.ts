@@ -5,7 +5,7 @@
 // agent dir - the same layout two Pi sessions share in production.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -648,6 +648,11 @@ describe("peer service end to end", () => {
 		const receipt = await a.send({ target: "beta", text: "queued across restart" });
 		expect(receipt.status).toBe("queued");
 		expect(b.inbox().pending.count).toBe(1);
+		const pendingDir = join(dir, "peer-pending");
+		const pendingFiles = readdirSync(pendingDir).filter((name) => name.endsWith(".json"));
+		expect(pendingFiles).toHaveLength(1);
+		expect(statSync(pendingDir).mode & 0o777).toBe(0o700);
+		expect(statSync(join(pendingDir, pendingFiles[0]!)).mode & 0o777).toBe(0o600);
 
 		await b.stop();
 		canSubmit = true;

@@ -44,7 +44,7 @@ package.json      Pi package manifest and extension entry points
 install.sh        one-line installer: bootstraps Pi, then `pi install git:`
 extensions/       extension source, tests, documentation, and development tools
 LESSONS.md        repository maintenance lessons
-.agents/skills/   project-level agent skills
+.agents/           project-level agent skills and contributor-quality policy
 lefthook.yml      local git-hook wiring
 .opencodereview/  review rules for open-code-review
 .circleci/        continuous-integration configuration

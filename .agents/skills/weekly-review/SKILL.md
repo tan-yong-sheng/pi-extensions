@@ -25,8 +25,11 @@ guard readest uses, stretched to a week.
 <!-- reviewed-through: <sha> (<date time>) -->
 ```
 
-The window is `<sha>..origin/main` after `git fetch`. If the window is
-younger than 7 days, stop — there is nothing new to review.
+The window is `<sha>..refs/remotes/origin/main` after `git fetch`. Verify the
+marker first: `git merge-base --is-ancestor <sha> refs/remotes/origin/main`.
+If it fails, history was rewritten — find the equivalent commit by PR number
+or subject, use that as the base, and fix the marker in `LESSONS.md`. If the
+window is younger than 7 days, stop — there is nothing new to review.
 
 Work in a fresh worktree, following `extensions/AGENTS.md` → "Worktree
 placement" (in this repo: `.worktrees/<branch>`, never `/tmp`). Never
@@ -50,9 +53,13 @@ How far to read depends on who wrote it:
 - The owner's own PRs (`gh api user --jq .login` compared by login, never by
   a name in text): read the PR body, the review comments, and the check
   runs on the merged head.
-- Anyone else's PR: read the merged diff, the CI result on the merged head,
-  and the owner's review comments. Do not fetch the branch, do not run the
-  code, do not comment. Only the owner decides on a community PR.
+- Anyone else's PR: check `.agents/contributor-quality.md` first and do not
+  fetch the branch or run the code without explicit owner approval. A
+  `blocked` author is closed with the reason and never executed; `watch` and
+  unlisted authors still need owner approval before fetch/run/merge. For an
+  approved non-owner PR, read the merged diff, the CI result on the merged
+  head, and the owner's review comments. Only the owner decides on a
+  community PR.
 
 Red or cancelled CI at merge time is "verified too thinly" — the runs on
 the merged head that finished before the merge are the ones that count; a
@@ -113,15 +120,18 @@ behaviour stays identical — say how that is shown.
 ## 5. Ship
 
 1. Set `reviewed-through` to the window's last sha.
-2. Commit `LESSONS.md` (and the promoted rule) as
+2. Commit `LESSONS.md` (and the promoted rule, plus any
+   `.agents/contributor-quality.md` update) as
    `chore(agent): lessons from <date range>`.
 3. Open a PR, merge it like any other (the owner's rules in
    `extensions/AGENTS.md` and `CODING_STANDARDS.md` apply to this PR too).
-4. Report: commits reviewed, lessons added, lessons promoted, cleanup PRs.
+4. Report: commits reviewed, lessons added, lessons promoted, cleanup PRs,
+   and contributor-quality changes.
 
 ## Not in scope
 
-The Reply Desk (a human approval page before the loop posts publicly) and
-the community-PR trust boundary are deferred until a PR from someone other
-than the owner arrives. Until then the owner is the only reviewer and there
-is nothing to approve.
+The Reply Desk (a human approval page before the loop posts publicly)
+remains deferred. The community-PR trust boundary is active through
+`.agents/contributor-quality.md`: check the author's status before any
+non-owner merge, close `blocked` authors with a reason, and require explicit
+owner approval for `watch` authors.

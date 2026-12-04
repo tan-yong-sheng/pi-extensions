@@ -218,16 +218,25 @@ export const BINARY_DEPENDENCIES: readonly BinaryDependency[] = [
 	{
 		name: "gh",
 		label: "gh (GitHub CLI)",
-		purpose: "Reads pull request state and resolves review threads; required by the PR merge guard.",
-		consumers: ["pr-merge-guard/index.ts", "lib/pr-snapshot.ts"],
+		purpose:
+			"Resolves pull request state for merge gating and advisory hooks (body template, CI notice, issue templates, review threads).",
+		consumers: [
+			"pr-merge-guard/index.ts",
+			"lib/gh-runner.ts",
+			"lib/pr-snapshot.ts",
+			"pr-body-check.ts",
+			"pr-ci-notice.ts",
+			"issue-template-gate.ts",
+			"git-repo-gates.ts",
+		],
 		severity: "optional",
 		envVar: "PI_PR_GUARD_GH",
-		// The guard spawns `gh`, so it only finds a PATH entry.
+		// PR extensions spawn `gh` through lib/gh-runner.ts, so they only find a PATH entry.
 		lookup: "path",
 		install: "none",
 		source: "https://github.com/cli/cli",
 		degradeMode:
-			"Every merge is blocked because the guard cannot verify it, and one session_start warning names the missing binary.",
+			"The merge guard blocks merges it cannot verify and warns once at session_start; advisory PR hooks degrade or warn without blocking.",
 	},
 	{
 		name: "git",

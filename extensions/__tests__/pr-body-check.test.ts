@@ -106,6 +106,12 @@ describe("pr create detection", () => {
   it("extracts the PR number and slug from create output", () => {
     expect(prFromCreateOutput("https://github.com/acme/widgets/pull/42\n")).toEqual({
       slug: "acme/widgets",
+      host: "github.com",
+      number: 42,
+    });
+    expect(prFromCreateOutput("https://ghe.example.com/acme/widgets/pull/42\n")).toEqual({
+      slug: "acme/widgets",
+      host: "ghe.example.com",
       number: 42,
     });
   });
@@ -227,11 +233,21 @@ describe("prBodyNote", () => {
 describe("pr-body-check tool_result handler", () => {
   it("appends a note naming the missing sections", async () => {
     const { result, calls } = await fireCreate("## Summary\n\nAdds a thing.\n");
-    expect(calls).toEqual([["pr", "view", "42", "--json", "body"]]);
+    expect(calls).toEqual([["pr", "view", "42", "--json", "body", "--repo", "github.com/acme/widgets"]]);
     const text = textOf(result);
     expect(text).toContain("PR #42");
     expect(text).toContain("Evidence, Testing, Risk, How to revert, Merge Danger");
     expect(text).toContain("## Merge Danger");
+  });
+
+  it("uses the repo and host from the create URL when fetching the body", async () => {
+    const { calls } = await fireCreate(
+      "## Summary\n",
+      "https://ghe.example.com/acme/widgets/pull/42\n",
+    );
+    expect(calls).toEqual([
+      ["pr", "view", "42", "--json", "body", "--repo", "ghe.example.com/acme/widgets"],
+    ]);
   });
 
   it("stays quiet when all six sections are present", async () => {

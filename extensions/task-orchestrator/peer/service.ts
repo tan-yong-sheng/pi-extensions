@@ -288,15 +288,31 @@ export function createPeerService(opts: {
 		`${opts.session.id.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(opts.session.id).digest("hex").slice(0, 12)}.json`,
 	);
 
+	let pendingDirModeEnsured = false;
+
+	function ensurePendingDirMode() {
+		if (pendingDirModeEnsured) return;
+		try {
+			chmodSync(pendingDir, 0o700);
+			pendingDirModeEnsured = true;
+		} catch {
+			// Best-effort: a missing dir must not stop the service.
+		}
+	}
+
 	function persistPending() {
 		try {
 			if (pending.length === 0) {
 				rmSync(pendingFile, { force: true });
+				ensurePendingDirMode();
 				return;
 			}
-			mkdirSync(pendingDir, { recursive: true });
+			mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
+			ensurePendingDirMode();
 			const tmp = `${pendingFile}.tmp`;
-			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }));
+			rmSync(tmp, { force: true });
+			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
+			chmodSync(tmp, 0o600);
 			renameSync(tmp, pendingFile);
 		} catch {
 			// Best-effort: the in-memory queue still works without it.
@@ -304,8 +320,14 @@ export function createPeerService(opts: {
 	}
 
 	function loadPending() {
+		ensurePendingDirMode();
 		try {
 			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			try {
+				chmodSync(pendingFile, 0o600);
+			} catch {
+				// A mode change must never suppress rows that are already on disk.
+			}
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {

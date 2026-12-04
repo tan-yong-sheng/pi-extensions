@@ -26,12 +26,13 @@
 // moved to an explicit section, so this hook asks for the section rather than
 // inferring it.
 
-import { execFile } from "node:child_process";
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
+import { runGh } from "./lib/gh-runner.ts";
+import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
 
@@ -95,30 +96,22 @@ export interface GhResult {
 
 export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
 
-/** PATH `gh`, for the same reason pr-ci-notice.ts uses it: a pinned system
- * path can be denied by the sandbox while the PATH shim works. */
-export function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
-  return new Promise((resolve) => {
-    execFile(
-      process.env.PI_PR_BODY_GH ?? "gh",
-      args,
-      { cwd, timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, encoding: "utf8" },
-      (error, stdout, stderr) => {
-        resolve({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" });
-      },
-    );
+/** Advisory `gh` runner on a short leash: a slow network must not delay the
+ * create result. Binary resolution and PI_PR_GUARD_GH live in
+ * lib/gh-runner.ts. */
+export async function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
+  const result = await runGh(args, cwd, {
+    timeoutMs: GH_TIMEOUT_MS,
+    maxBuffer: 1024 * 1024,
   });
+  return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
 }
 
-const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/;
-
 /** `gh pr create` prints the new PR's URL on stdout. */
-export function prFromCreateOutput(output: string): { number: number; slug?: string } | undefined {
-  const url = PR_URL.exec(output)?.[0];
-  if (!url) return undefined;
-  const match = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
-  if (!match) return undefined;
-  return { slug: match[1], number: Number(match[2]) };
+export function prFromCreateOutput(output: string): { number: number; slug: string; host: string } | undefined {
+  const parsed = parsePrUrl(output);
+  if (!parsed) return undefined;
+  return { slug: `${parsed.owner}/${parsed.repo}`, host: parsed.host, number: parsed.number };
 }
 
 /** The shell command a bash tool call ran, when the event carries one. */
@@ -559,15 +552,16 @@ export const PR_BODY_TEMPLATE = [
 ].join("\n");
 
 /** The advisory note appended to the `gh pr create` result. */
-export function prBodyNote(prNumber: number, missing: readonly PrBodySection[]): string {
+export function prBodyNote(prNumber: number, missing: readonly PrBodySection[], repo?: string): string {
   const names = missing.map((section) => SECTION_LABELS[section]).join(", ");
+  const repoArg = repo ? ` --repo ${repo}` : "";
   return [
     `[pr-body-check] PR #${prNumber} is missing ${missing.length} template section${missing.length === 1 ? "" : "s"}: ${names}.`,
     "Add them per the template:",
     "",
     PR_BODY_TEMPLATE,
     "",
-    `Before editing, re-read the current body (\`gh pr view ${prNumber} --json body\`) -`,
+    `Before editing, re-read the current body (\`gh pr view${repoArg} ${prNumber} --json body\`) -`,
     "review bots may have changed it. Non-application repos may omit sections that",
     "do not apply; add the ones this PR warrants reviewer attention for.",
   ].join("\n");
@@ -579,11 +573,11 @@ async function fetchPrBody(
   prNumber: number,
   cwd: string,
   runGh: RunGh,
+  repo?: string,
 ): Promise<string | undefined> {
-  const result = await runGh(
-    ["pr", "view", String(prNumber), "--json", "body"],
-    cwd,
-  );
+  const args = ["pr", "view", String(prNumber), "--json", "body"];
+  if (repo) args.push("--repo", repo);
+  const result = await runGh(args, cwd);
   if (!result.ok) return undefined;
   try {
     const parsed = JSON.parse(result.stdout) as { body?: unknown };
@@ -615,7 +609,10 @@ export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunG
     const created = prFromCreateOutput(bashOutputText(event));
     if (!created) return;
 
-    const body = await fetchPrBody(created.number, ctx.cwd, runGh);
+    // Always pass HOST/OWNER/REPO: a bare OWNER/REPO would be resolved against
+    // GH_HOST when the create ran under `GH_HOST=ghe ...`.
+    const repo = `${created.host}/${created.slug}`;
+    const body = await fetchPrBody(created.number, ctx.cwd, runGh, repo);
     if (body === undefined) return;
 
     const missing = missingSections(body);
@@ -624,7 +621,7 @@ export function registerPrBodyCheck(pi: ExtensionAPI, runGh: RunGh = defaultRunG
     return {
       content: [
         ...event.content,
-        { type: "text", text: boundedText(prBodyNote(created.number, missing), MAX_NOTE_CHARS, "pr-body-check") },
+        { type: "text", text: boundedText(prBodyNote(created.number, missing, repo), MAX_NOTE_CHARS, "pr-body-check") },
       ],
       // Appending to content without returning structuredContent would drop it.
       structuredContent: event.structuredContent,

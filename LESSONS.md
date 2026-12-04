@@ -1,4 +1,4 @@
-<!-- reviewed-through: 95e6806 (2026-11-30 19:15 +0800) -->
+<!-- reviewed-through: 1a69412 (2026-12-04 06:57 +0800) -->
 
 # Lessons
 
@@ -24,8 +24,57 @@ history. Keep it lean. Promote first, trim second.
   fixed 51 minutes later in #261) and one with no review at all (#196, four
   defects fixed three days later in #285). Review status did not predict
   rework: 59% reviewed vs 41% unreviewed.
+- 2026-11-30 -> 2026-12-04: 33 commits, 22 merged PRs (#292-#317; #294-296 are
+  issues, #306 was closed unmerged). The reviewed-through marker still pointed at rewritten-away
+  95e6806; packaging (#311-#316) needed same-day follow-ups; several
+  policy-sensitive PRs merged without formal review. This pass fixed a
+  cross-repo/enterprise repo bug in pr-body-check and tightened peer-pending
+  file permissions and consolidated the three private `gh` env overrides into
+  `lib/gh-runner.ts`.
 
 ## Rules that came out of it
+
+**A review marker must resolve on the branch it claims to cover.**
+- `LESSONS.md` pointed at `95e6806`, which is not an ancestor of the rewritten
+  `main`; `95e6806..main` spans unrelated history. The reachable equivalent is
+  `74aea2b` (#291).
+- Rule: after `git fetch`, verify the marker with `git merge-base --is-ancestor`.
+  If history was rewritten, map by PR number or subject, update the marker, and
+  record the rewrite here.
+- Seen 1× (2026-12-04).
+
+**An installer is verified by a fresh install, not only by unit tests.**
+- #311 made the collection installable; #315 added `install.sh` package-dir
+  lookup tests and #316 fixed the doctor path on the same day. The merge order
+  let installer bugs reach `main` before coverage existed.
+- Rule: package/install changes include a clean-checkout install simulation and
+  path/credential fixtures in the same PR.
+- Seen 1× (2026-12-04).
+
+**Policy and security-sensitive merges need a second reader even when tests are green.**
+- #297, #301 and #303 merged with zero formal reviews. Audit found
+  `pr-body-check` ignored the repo/host in `gh pr create` output (fixed here)
+  and peer-pending files were not owner-only (hardened to `0600`).
+- Rule: changes to hooks, gates, peer messaging, or persisted queues require a
+  review comment or an explicit owner risk note before merge.
+- Seen 2× (2026-11-30, 2026-12-01).
+
+**Public-repo cleanup is one audit, not a series of follow-up PRs.**
+- #310-#316 removed bootstrap/dotfiles/local artifacts and published docs, but
+  needed six PRs and still left this pass to find a stale marker and a
+  permission gap.
+- Rule: before declaring the repo public, run one checklist for machine paths,
+  generated files, secrets, ignored artifacts, docs drift, and install behavior.
+- Seen 1× (2026-12-04).
+
+**A binary override has exactly one name.**
+- `pr-body-check`, `pr-ci-notice`, and `issue-template-gate` each resolved `gh`
+  with a private env var (`PI_PR_BODY_GH`, `PI_CI_NOTICE_GH`,
+  `PI_ISSUE_GATE_GH`) that `lib/binary-deps.ts` did not know about, so the
+  documented `PI_PR_GUARD_GH` override silently did not apply to them.
+- Rule: every external binary goes through its `lib/binary-deps.ts` contract
+  entry and one shared runner; do not invent per-extension env vars.
+- Seen 1× (2026-12-04).
 
 **A second reader with no stake finds what the author cannot.**
 - fa4eba4: the open-code-review pass found the OCR bypass route and the
@@ -80,15 +129,9 @@ history. Keep it lean. Promote first, trim second.
 
 ## Not doing yet
 
-The Reply Desk (a human approval page before the loop posts publicly) and the
-community-PR trust boundary are deferred. Revisit when the first PR from
-someone other than the owner arrives; until then the owner is the only
-reviewer and there is nothing to approve.
-
-The second trigger fired on 2026-11-29: PR #256 from @app/kody-ai was the
-first non-owner PR (a config-init PR from the Kodus review bot, closed
-unmerged). That is one closed PR, not a reviewable contribution, so the
-trust boundary stays deferred — but the deferred text no longer holds
-"until then the owner is the only reviewer". Whoever picks this up next
-should decide what a bot-authored config PR deserves: read-only triage
-with no merge authority, versus the same path a human gets.
+The Reply Desk (a human approval page before the loop posts publicly) remains
+deferred. The community-PR trust boundary is now tracked in
+`.agents/contributor-quality.md`: the first non-owner PR (#256 from
+@app/kody-ai) was a config-only bot PR closed unmerged, so it is watch-listed,
+not blocked. A blocked entry requires repeated low-quality submissions,
+malicious content, or verified deception.
