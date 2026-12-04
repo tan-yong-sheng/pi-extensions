@@ -1,0 +1,165 @@
+/**
+ * Reading the current branch without spawning git.
+ *
+ * `git symbolic-ref --quiet --short HEAD` costs ~3.5 ms because it spawns a
+ * process. The answer it gives is, in the ordinary case, one line of a file:
+ * `.git/HEAD` holds `ref: refs/heads/<branch>`, and the short name is the
+ * tail of that ref.
+ *
+ * So the fast path reads the file. It is used ONLY when the answer is
+ * unambiguous, and it falls back to the spawn in every other case. The
+ * fallback is not a nicety: this module is used by a guard, and a guard that
+ * guesses wrong is worse than a guard that is slow.
+ *
+ * The cases that fall back, and why:
+ *
+ *   - `.git` is a FILE, not a directory: a linked worktree or a submodule.
+ *     The git dir lives elsewhere and is named in the file.
+ *   - `.git` is a directory but `HEAD` is missing: unreadable, so the answer
+ *     is unknown.
+ *   - `HEAD` does not start with `ref: `: detached HEAD, or an unborn branch
+ *     in some layouts. Both are answered by git, not by a guess.
+ *   - the ref is not `refs/heads/<name>`: HEAD points at a tag, a remote ref
+ *     or a note. `symbolic-ref --short` would print the full ref; that is
+ *     git's answer to make, not this module's.
+ *   - the ref does not exist as a loose ref under `.git/refs/heads/`: git
+ *     resolves refs through `packed-refs` too, and only git knows the full
+ *     precedence. An absent loose ref proves nothing.
+ *   - any repository-local environment variable is set: `GIT_DIR`,
+ *     `GIT_WORK_TREE`, `GIT_COMMON_DIR` and friends outrank the working
+ *     directory, and the file on disk may describe a different repository
+ *     than the one the caller meant.
+ *
+ * In short: the fast path answers only the case where the file on disk and
+ * git must agree, and refuses to guess everywhere else.
+ */
+import { readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+/**
+ * Repository-local environment variables that make a working directory's
+ * `.git` describe something other than the repository the caller means.
+ *
+ * The list matches `LOCAL_REPO_ENV_VARS` in `git-env.ts`: those variables are
+ * local to a repository and outrank both `cwd` and `-C`. When any of them is
+ * set in this process, the on-disk `.git` cannot be trusted.
+ */
+const REPO_LOCAL_ENV_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_PREFIX",
+  "GIT_GRAFT_FILE",
+  "GIT_SHALLOW_FILE",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_CONFIG",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_PARAMETERS",
+] as const;
+
+/** True when a repository-local variable is set in this process. */
+export function hasRepoLocalEnv(): boolean {
+  return REPO_LOCAL_ENV_VARS.some((name) => {
+    const value = process.env[name];
+    return typeof value === "string" && value.length > 0;
+  });
+}
+
+/** The `ref: ` prefix git writes in HEAD. */
+const HEAD_REF_PREFIX = "ref: ";
+
+/** The prefix of a branch ref. */
+const HEADS_PREFIX = "refs/heads/";
+
+/**
+ * The current branch name read from `.git/HEAD`, or null when the file does
+ * not answer the question unambiguously.
+ *
+ * Null means "ask git", never "there is no branch". Detached HEAD also
+ * returns null: git answers it with a non-zero exit, and the caller treats
+ * that as "no branch to protect", which the spawn path reproduces.
+ */
+export function readBranchFromHead(cwd: string): string | null {
+  // A set repository-local variable outranks the working directory, so the
+  // `.git` directory here may not be the repository the caller means.
+  if (hasRepoLocalEnv()) return null;
+
+  let gitDir: string;
+  try {
+    // `statSync` on the directory: a linked worktree has a `.git` FILE that
+    // names a different git dir entirely.
+    const stat = statSync(join(cwd, ".git"));
+    if (!stat.isDirectory()) return null;
+    gitDir = join(cwd, ".git");
+  } catch {
+    // No `.git` here: not a repository, or not readable.
+    return null;
+  }
+
+  let head: string;
+  try {
+    head = readFileSync(join(gitDir, "HEAD"), "utf8");
+  } catch {
+    return null;
+  }
+
+  const line = head.split("\n", 1)[0]?.trim() ?? "";
+  if (!line.startsWith(HEAD_REF_PREFIX)) return null;
+
+  const ref = line.slice(HEAD_REF_PREFIX.length).trim();
+  if (!ref.startsWith(HEADS_PREFIX)) return null;
+
+  const branch = ref.slice(HEADS_PREFIX.length);
+  if (branch.length === 0) return null;
+  // A ref with a `..` or a trailing dot is not a valid branch name, and git
+  // would refuse it. A name that cannot be a branch is not this module's
+  // to answer.
+  if (!isValidBranchName(branch)) return null;
+
+  // Only a LOOSE ref proves the branch exists. git also resolves refs from
+  // `packed-refs`, and the precedence between a loose ref and a packed one
+  // is git's business. An absent loose ref therefore proves nothing, so the
+  // answer is deferred to git.
+  try {
+    const refStat = statSync(join(gitDir, "refs", "heads", ...branch.split("/")));
+    if (!refStat.isFile()) return null;
+  } catch {
+    return null;
+  }
+
+  return branch;
+}
+
+/** The characters git refuses in a branch name. */
+function isValidBranchName(branch: string): boolean {
+  if (branch.startsWith("/") || branch.endsWith("/")) return false;
+  if (branch.endsWith(".")) return false;
+  if (branch.includes("..")) return false;
+  if (branch.includes("//")) return false;
+  if (branch.includes("@{")) return false;
+  if (branch.startsWith("-")) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f ~^:?*[\\]/.test(branch)) return false;
+  return true;
+}
+
+/**
+ * The git directory for a working directory, when it is a plain one.
+ *
+ * Exposed for the fallback path: a linked worktree's `.git` file names its
+ * git dir, which the caller may want to pass as `--git-dir`.
+ */
+export function plainGitDir(cwd: string): string | null {
+  try {
+    const stat = statSync(resolve(cwd, ".git"));
+    if (!stat.isDirectory()) return null;
+    return resolve(cwd, ".git");
+  } catch {
+    return null;
+  }
+}

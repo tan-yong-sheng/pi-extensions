@@ -1,0 +1,171 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hasRepoLocalEnv, readBranchFromHead } from "../lib/git-branch-fast.ts";
+
+// The fast path reads `.git/HEAD` instead of spawning `git symbolic-ref`.
+// It is only ever allowed to answer when the file and git must agree, and
+// to answer null (meaning "ask git") otherwise.
+//
+// These tests are differential: the oracle is git itself. Every fixture is
+// built with real git, and the fast path must either return exactly what git
+// returns, or return null so the caller falls back to git. It must never
+// return a different branch than git does.
+
+const dirs: string[] = [];
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "branchfast-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+  });
+}
+
+/** What `git symbolic-ref --quiet --short HEAD` says, or null. */
+function gitBranch(cwd: string): string | null {
+  try {
+    const out = execFileSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+    });
+    const name = out.trim();
+    return name.length > 0 ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A repo with one commit on `main`. */
+function repoWithCommit(branch = "main"): string {
+  const dir = scratch();
+  git(dir, "init", "-q", "-b", branch);
+  git(dir, "config", "user.email", "t@example.com");
+  git(dir, "config", "user.name", "T");
+  writeFileSync(join(dir, "a.txt"), "hello\n");
+  git(dir, "add", "a.txt");
+  git(dir, "commit", "-qm", "init");
+  return dir;
+}
+
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+describe("readBranchFromHead - matches git exactly, or declines", () => {
+  it("answers the branch git reports on a normal repo", () => {
+    const dir = repoWithCommit("main");
+    expect(readBranchFromHead(dir)).toBe("main");
+    expect(readBranchFromHead(dir)).toBe(gitBranch(dir));
+  });
+
+  it("answers a nested branch name", () => {
+    const dir = repoWithCommit("main");
+    git(dir, "checkout", "-q", "-b", "feature/deep/name");
+    expect(readBranchFromHead(dir)).toBe("feature/deep/name");
+    expect(readBranchFromHead(dir)).toBe(gitBranch(dir));
+  });
+
+  it("declines on a detached HEAD", () => {
+    const dir = repoWithCommit("main");
+    git(dir, "checkout", "-q", "--detach", "HEAD");
+    expect(gitBranch(dir)).toBeNull();
+    // Either null (fall back to git) or the same answer git gives.
+    const fast = readBranchFromHead(dir);
+    expect(fast).toBeNull();
+  });
+
+  it("declines when the branch is packed, not loose", () => {
+    const dir = repoWithCommit("main");
+    git(dir, "pack-refs", "--all");
+    // git still knows the branch, but only through packed-refs.
+    expect(gitBranch(dir)).toBe("main");
+    const fast = readBranchFromHead(dir);
+    // The fast path must not answer from packed-refs; it must decline.
+    expect(fast).toBeNull();
+  });
+
+  it("declines in a linked worktree", () => {
+    const dir = repoWithCommit("main");
+    const wt = scratch();
+    git(dir, "worktree", "add", "-q", wt, "-b", "wtbranch");
+    // The worktree's `.git` is a FILE, not a directory.
+    expect(readBranchFromHead(wt)).toBeNull();
+    // git agrees there is a branch there; the fast path just declines.
+    expect(gitBranch(wt)).toBe("wtbranch");
+  });
+
+  it("declines outside a repository", () => {
+    const dir = scratch();
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBeNull();
+  });
+
+  it("declines in a fresh repo with an unborn branch", () => {
+    const dir = scratch();
+    git(dir, "init", "-q", "-b", "main");
+    // git reports the branch even with no commit; the fast path declines
+    // because there is no loose ref yet.
+    expect(readBranchFromHead(dir)).toBeNull();
+    expect(gitBranch(dir)).toBe("main");
+  });
+
+  it("declines when HEAD points at a non-branch ref", () => {
+    const dir = repoWithCommit("main");
+    const tag = git(dir, "rev-parse", "HEAD").trim();
+    writeFileSync(join(dir, ".git", "HEAD"), `ref: refs/tags/v1\n`);
+    git(dir, "tag", "-f", "v1", tag);
+    const fast = readBranchFromHead(dir);
+    expect(fast).toBeNull();
+  });
+
+  it("declines when the loose ref is missing but HEAD names one", () => {
+    const dir = repoWithCommit("main");
+    writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/ghost\n");
+    expect(readBranchFromHead(dir)).toBeNull();
+  });
+
+  it("declines when a repository-local env var is set", () => {
+    const dir = repoWithCommit("main");
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(dir, ".git");
+    try {
+      expect(hasRepoLocalEnv()).toBe(true);
+      expect(readBranchFromHead(dir)).toBeNull();
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+    }
+    // With the variable gone, the same directory answers normally.
+    expect(readBranchFromHead(dir)).toBe("main");
+  });
+
+  it("declines when HEAD is not a ref at all", () => {
+    const dir = repoWithCommit("main");
+    writeFileSync(join(dir, ".git", "HEAD"), "not a ref\n");
+    expect(readBranchFromHead(dir)).toBeNull();
+  });
+
+  it("agrees with git across a batch of branch names", () => {
+    const dir = repoWithCommit("main");
+    const names = ["feature/x", "release-1.2", "bugfix_42", "a", "wip/scratch/branch"];
+    for (const name of names) {
+      git(dir, "checkout", "-q", "-b", name);
+      const fast = readBranchFromHead(dir);
+      const slow = gitBranch(dir);
+      // The fast path answers only where git would answer the same, and
+      // declines (null) everywhere else.
+      if (fast !== null) expect(fast).toBe(slow as string);
+    }
+  });
+});
