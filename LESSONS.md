@@ -29,7 +29,8 @@ history. Keep it lean. Promote first, trim second.
   95e6806; packaging (#311-#316) needed same-day follow-ups; several
   policy-sensitive PRs merged without formal review. This pass fixed a
   cross-repo/enterprise repo bug in pr-body-check and tightened peer-pending
-  file permissions.
+  file permissions and consolidated the three private `gh` env overrides into
+  `lib/gh-runner.ts`.
 
 ## Rules that came out of it
 
@@ -64,6 +65,15 @@ history. Keep it lean. Promote first, trim second.
   permission gap.
 - Rule: before declaring the repo public, run one checklist for machine paths,
   generated files, secrets, ignored artifacts, docs drift, and install behavior.
+- Seen 1× (2026-12-04).
+
+**A binary override has exactly one name.**
+- `pr-body-check`, `pr-ci-notice`, and `issue-template-gate` each resolved `gh`
+  with a private env var (`PI_PR_BODY_GH`, `PI_CI_NOTICE_GH`,
+  `PI_ISSUE_GATE_GH`) that `lib/binary-deps.ts` did not know about, so the
+  documented `PI_PR_GUARD_GH` override silently did not apply to them.
+- Rule: every external binary goes through its `lib/binary-deps.ts` contract
+  entry and one shared runner; do not invent per-extension env vars.
 - Seen 1× (2026-12-04).
 
 **A second reader with no stake finds what the author cannot.**
