@@ -590,6 +590,12 @@ describe("findBranchMoves — context and wrappers", () => {
     ).toEqual(["/proj"]);
     // exec replaces this shell; a failed `exec cd` exits before the next segment.
     expect(findBranchMoves("exec cd /featrepo; git switch feat", "/proj")).toEqual([]);
+    // exec in ( ), a pipeline or & cannot end the parent; execfail keeps it alive.
+    for (const prefix of ["(exec true); ", "exec true | cat; ", "exec true & "]) {
+      expect(findBranchMoves(`${prefix}git switch feat`, "/proj")).toHaveLength(1);
+    }
+    expect(findBranchMoves("set -o execfail; exec cd /x; git switch feat", "/proj")).toHaveLength(1);
+    expect(findBranchMoves('bash -O execfail -c "exec cd /x; git switch feat"', "/proj")).toHaveLength(1);
     // `command`, `builtin` and `time` run in the current shell, so their
     // `cd` does move the cwd the next segment is checked under.
     for (const wrapper of ["command", "builtin", "time"]) {

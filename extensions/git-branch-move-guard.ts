@@ -1684,10 +1684,13 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
   const scan = (cmd: string): void => {
     // A subshell's `cd` must not leak into the parent segment stream.
     const saved = cur;
-    for (const move of findBranchMovesIn(cmd, cur)) out.push(move);
+    for (const move of findBranchMovesIn(cmd, cur, undefined, execfailOn)) out.push(move);
     cur = saved;
   };
-  for (const seg of splitSegments(command)) {
+  let execfailOn = false;
+  const seps: string[] = [];
+  const segments = splitSegments(command, seps);
+  for (const [si, seg] of segments.entries()) {
     // The segment is read as the shell reads it: redirections, comments
     // and here-document bodies are already out of the way.
     // Subshell scope: `(cd /x && git switch feat)` leaves the parent cwd alone.
@@ -1723,6 +1726,10 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
       if (SHELL_KEYWORDS.has(t)) {
         i++;
         continue;
+      }
+      if (baseName(t) === "set") {
+        execfailOn = setExecfail(toks, i) ?? execfailOn;
+        break;
       }
       if (baseName(t) === "cd" || baseName(t) === "pushd" || baseName(t) === "popd") {
         if (childScope || childCommand) break; // `cd` is a shell builtin; as argv it fails
@@ -1762,7 +1769,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
         // `eval` takes the rest of the tokens as a command (no flag needed).
         if (t === "eval") {
           const rest = toks.slice(i + 1).join(" ");
-          out.push(...evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir)));
+          out.push(...evalPayloadMoves(rest, cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), execfailOn));
           break;
         }
         const valueFlags = WRAPPER_VALUE_FLAGS[t] ?? new Set<string>();
@@ -1770,7 +1777,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
           const a = toks[k];
           const slot = payloadSlot(t, a, valueFlags);
           if (slot !== undefined) {
-            out.push(...findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir)));
+            out.push(...findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), t === "bash" ? shellExecfail(toks, i + 1, k) : false));
             break;
           }
           if (a.startsWith("-") && a !== "-") {
@@ -1793,7 +1800,7 @@ export function findBranchMoves(command: string, sessionCwd?: string): BranchMov
       }
       break; // some other command: this segment is not a git branch move
     }
-    if (exitsShell) break;
+    if (exitsShell && execExitsShell(seps, si, stack.length, execfailOn)) break;
   }
   return out;
 }
