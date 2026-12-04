@@ -50,4 +50,20 @@ describe("runGh", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("times out a hanging gh instead of waiting forever", async () => {
+		const dir = tempDir();
+		try {
+			const bin = join(dir, "fake-gh");
+			writeFileSync(bin, "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+			chmodSync(bin, 0o755);
+
+			await withGhEnv(bin, async () => {
+				const res = await runGh(["version"], dir, { timeoutMs: 200 });
+				expect(res.ok).toBe(false);
+			});
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

@@ -312,7 +312,12 @@ export function createPeerService(opts: {
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
 			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
-			chmodSync(tmp, 0o600);
+			try {
+				chmodSync(tmp, 0o600);
+			} catch {
+				// writeFileSync's mode is best-effort; a failed chmod must not
+				// drop the persist and lose the queued rows.
+			}
 			renameSync(tmp, pendingFile);
 		} catch {
 			// Best-effort: the in-memory queue still works without it.
@@ -322,12 +327,15 @@ export function createPeerService(opts: {
 	function loadPending() {
 		ensurePendingDirMode();
 		try {
+			// Tighten the mode before reading: an unreadable or corrupt file
+			// must not keep loose permissions just because the parse fails.
+			chmodSync(pendingFile, 0o600);
+		} catch {
+			// Best-effort: a missing file is handled below, and a mode change
+			// must never suppress rows that are already on disk.
+		}
+		try {
 			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
-			try {
-				chmodSync(pendingFile, 0o600);
-			} catch {
-				// A mode change must never suppress rows that are already on disk.
-			}
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {

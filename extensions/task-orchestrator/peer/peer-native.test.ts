@@ -645,14 +645,21 @@ describe("peer service end to end", () => {
 		await a.start();
 		await b.start();
 
-		const receipt = await a.send({ target: "beta", text: "queued across restart" });
-		expect(receipt.status).toBe("queued");
-		expect(b.inbox().pending.count).toBe(1);
-		const pendingDir = join(dir, "peer-pending");
-		const pendingFiles = readdirSync(pendingDir).filter((name) => name.endsWith(".json"));
-		expect(pendingFiles).toHaveLength(1);
-		expect(statSync(pendingDir).mode & 0o777).toBe(0o700);
-		expect(statSync(join(pendingDir, pendingFiles[0]!)).mode & 0o777).toBe(0o600);
+		// Pin the umask the mode assertions were written against, so the
+		// 0o600 check cannot pass or fail because of the caller's umask.
+		const previousUmask = process.umask(0o022);
+		try {
+			const receipt = await a.send({ target: "beta", text: "queued across restart" });
+			expect(receipt.status).toBe("queued");
+			expect(b.inbox().pending.count).toBe(1);
+			const pendingDir = join(dir, "peer-pending");
+			const pendingFiles = readdirSync(pendingDir).filter((name) => name.endsWith(".json"));
+			expect(pendingFiles).toHaveLength(1);
+			expect(statSync(pendingDir).mode & 0o777).toBe(0o700);
+			expect(statSync(join(pendingDir, pendingFiles[0]!)).mode & 0o777).toBe(0o600);
+		} finally {
+			process.umask(previousUmask);
+		}
 
 		await b.stop();
 		canSubmit = true;
