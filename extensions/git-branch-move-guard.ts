@@ -1503,8 +1503,14 @@ function attachRepo(
         : { cwd: resolve(segCwd, workDir), gitDir };
     }
   } else if (workDir !== undefined) {
-    // Opaque -C dir: fall back to the segment cwd (fails closed when protected).
+    // Opaque -C/env -C dir: the repository the command targets cannot be
+    // resolved, so fail closed rather than judging the session's repo.
     if (segCwd !== undefined) repo = { cwd: segCwd };
+    return {
+      ...move,
+      repo: repo ?? { cwd: segmentCwd.path },
+      unresolvedCwd: unresolved ?? "unresolvable repository target",
+    };
   } else if (gitDir !== undefined) {
     if (segCwd !== undefined) repo = { cwd: segCwd, gitDir };
   } else if (gitDirOpaque) {

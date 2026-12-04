@@ -843,18 +843,15 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     expect(decision.blocked).toBe(true);
   });
   it("fails closed when the -C directory is an indirection", async () => {
-    const onProtected = await decideBranchGuard(
-      findBranchMoves('git -C "$REPO" switch feat', "/proj"),
-      branchAt,
-      "/proj",
-    );
-    expect(onProtected.blocked).toBe(true);
-    const onFeature = await decideBranchGuard(
-      findBranchMoves('git -C "$REPO" switch feat', "/featrepo"),
-      branchAt,
-      "/featrepo",
-    );
-    expect(onFeature).toEqual({ blocked: false });
+    // An opaque -C dir means the target repository is unknown: the move is
+    // blocked outright, not judged against whichever repo the session sits
+    // in — the same posture `cd "$D"` and `--git-dir "$D"` already take.
+    for (const cwd of ["/proj", "/featrepo"]) {
+      for (const cmd of ['git -C "$REPO" switch feat', 'env -C "$REPO" git switch feat']) {
+        const decision = await decideBranchGuard(findBranchMoves(cmd, cwd), branchAt, cwd);
+        expect(decision.blocked).toBe(true);
+      }
+    }
   });
   it("looks --git-dir targets up with the global, from the segment cwd", async () => {
     // The lookup runs in the segment cwd with --git-dir passed through —
