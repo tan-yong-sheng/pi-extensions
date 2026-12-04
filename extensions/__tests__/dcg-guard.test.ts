@@ -115,23 +115,31 @@ const ctx = {
   ui: { notify: () => {} },
 } as unknown as ExtensionContext;
 
+function fakeDcg(script: string): { call: () => Promise<unknown>; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "dcg-fallback-"));
+  const bin = join(dir, "dcg");
+  writeFileSync(bin, `#!/bin/sh\nif [ "$1" = "mcp-server" ]; then exit 1; fi\n${script}\n`);
+  chmodSync(bin, 0o755);
+  const saved = process.env.DCG_BIN;
+  process.env.DCG_BIN = bin;
+  const { handlers, shutdown } = wire();
+  return {
+    call: async () => handlers[0]?.({ toolName: "bash", input: { command: "git status" } }, ctx),
+    cleanup: () => {
+      shutdown();
+      if (saved === undefined) delete process.env.DCG_BIN;
+      else process.env.DCG_BIN = saved;
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 describe("dcg denial reason bounds", () => {
   it("keeps the rule id suffix inside the total character limit", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "dcg-reason-"));
-    const bin = join(dir, "dcg");
     const response = JSON.stringify({ reason: "r".repeat(1300), rule_id: `\n\u001b[31m${"i".repeat(1300)}` });
-    writeFileSync(
-      bin,
-      `#!/bin/sh\nif [ "$1" = "mcp-server" ]; then exit 1; fi\nprintf '%s\\n' '${response}'\nexit 1\n`,
-    );
-    chmodSync(bin, 0o755);
-    const saved = process.env.DCG_BIN;
-    process.env.DCG_BIN = bin;
-    const { handlers, shutdown } = wire();
+    const fixture = fakeDcg(`printf '%s\\n' '${response}'\nexit 1`);
     try {
-      const result = (await handlers[0]?.({ toolName: "bash", input: { command: "git status" } }, ctx)) as
-        | { block?: boolean; reason?: string }
-        | undefined;
+      const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
       expect(result?.block).toBe(true);
       expect(result?.reason?.length).toBeLessThanOrEqual(1200);
       expect(result?.reason).toContain("dcg rule id truncated");
@@ -141,12 +149,35 @@ describe("dcg denial reason bounds", () => {
       expect(visibleId).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
       expect(boundedId).toHaveLength(120);
     } finally {
-      shutdown();
-      if (saved === undefined) delete process.env.DCG_BIN;
-      else process.env.DCG_BIN = saved;
-      rmSync(dir, { recursive: true, force: true });
+      fixture.cleanup();
     }
   }, 15_000);
+});
+
+describe("dcg spawn fallback limits", () => {
+  it("fails open when the child emits more than the output limit", async () => {
+    const fixture = fakeDcg(
+      `exec '${process.execPath}' -e 'process.stdout.write(Buffer.alloc(2 * 1024 * 1024, 120), () => process.exit(1))'`,
+    );
+    const startedAt = Date.now();
+    try {
+      expect(await fixture.call()).toBeUndefined();
+      expect(Date.now() - startedAt).toBeLessThan(4_500);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 10_000);
+
+  it("fails open and terminates a child that never exits", async () => {
+    const fixture = fakeDcg(`exec '${process.execPath}' -e 'setTimeout(() => {}, 60000)'`);
+    const startedAt = Date.now();
+    try {
+      expect(await fixture.call()).toBeUndefined();
+      expect(Date.now() - startedAt).toBeLessThan(10_000);
+    } finally {
+      fixture.cleanup();
+    }
+  }, 12_000);
 });
 
 async function decide(command: string): Promise<{ blocked: boolean; reason: string }> {

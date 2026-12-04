@@ -16,6 +16,12 @@ import { resolveExecutable } from "./lib/resolve-bin.ts";
 /** How long a failed lookup is trusted before resolving again, in ms. */
 const MISS_RETRY_MS = 60_000;
 
+/** The dcg check normally takes under 100 ms; never wait forever on spawn. */
+const DCG_SPAWN_TIMEOUT_MS = 5_000;
+
+/** A robot verdict is small; reject output that grows past the JSON-RPC cap. */
+const MAX_DCG_STDOUT_BYTES = 1 << 20;
+
 /** The declared dependency, so the override name has one definition. */
 const DCG = findBinaryDependency("dcg");
 const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
@@ -152,9 +158,14 @@ function dcgDecision(command: string): Promise<Decision> {
     // Resolve exactly once: "error" and "close" can both fire, and a
     // synchronous spawn failure must not race a later event.
     let settled = false;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
     const settle = (decision: Decision) => {
       if (settled) return;
       settled = true;
+      if (timeout !== null) {
+        clearTimeout(timeout);
+        timeout = null;
+      }
       resolve(decision);
     };
 
@@ -175,13 +186,37 @@ function dcgDecision(command: string): Promise<Decision> {
     }
 
     let stdout = "";
+    let stdoutBytes = 0;
+    timeout = setTimeout(() => {
+      settle(UNAVAILABLE);
+      try {
+        child.kill();
+      } catch {
+        // A process that exited at the timeout boundary is already stopped.
+      }
+    }, DCG_SPAWN_TIMEOUT_MS);
+
     child.stdout?.on("data", (chunk) => {
-      stdout += chunk.toString();
+      if (settled) return;
+      const text = chunk.toString();
+      const bytes = Buffer.byteLength(text, "utf8");
+      if (stdoutBytes + bytes > MAX_DCG_STDOUT_BYTES) {
+        settle(UNAVAILABLE);
+        try {
+          child.kill();
+        } catch {
+          // A process that exited at the output boundary is already stopped.
+        }
+        return;
+      }
+      stdoutBytes += bytes;
+      stdout += text;
     });
 
     child.on("error", () => settle(UNAVAILABLE));
 
     child.on("close", (code) => {
+      if (settled) return;
       if (code === 1) {
         // Denied. The reason lives in the robot-mode JSON.
         let reason = "Blocked by dcg (destructive command).";
