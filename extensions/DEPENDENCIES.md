@@ -17,7 +17,6 @@ All paths are relative to this directory (the installed Pi extensions package).
 |---|---|---|
 | `required` | the extension's protection or capability silently stops working | the extension does nothing, and nothing tells the user |
 | `optional` | one feature degrades and the extension says so itself | a warning at `session_start`; the rest of the extension still works |
-| `managed` | a third-party tool owns both the binary and the extension file | installing it here would fight that tool; we only report it |
 
 `dcg` is the case that matters. `dcg-guard.ts` fails **open** by design — a
 broken install must never wedge Pi — so on a machine without `dcg` every
@@ -40,7 +39,6 @@ destructive command runs unguarded and the user is never told. That is why
 ```sh
 bun run doctor          # report what is present, and the impact of what is not
 bun run doctor --json   # machine-readable
-bun run doctor --all    # treat managed binaries as required too
 ```
 
 `doctor` resolves each binary through the same `resolveExecutable` seam the
