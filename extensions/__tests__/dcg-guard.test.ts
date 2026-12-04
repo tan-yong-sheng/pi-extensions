@@ -63,16 +63,23 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
     // A payload script may hold several commands. Re-tokenizing the whole
     // payload as one word list turned its `;` into an argument and hid
     // every command after the first from dcg. The commands are wrapped in
-    // a brace group so a redirect on the outer command still scopes the
-    // whole script, not just its last command.
+    // a brace group, one per line, so a redirect on the outer command
+    // still scopes the whole script, not just its last command, and a
+    // trailing `# comment` in a part cannot comment out the group close.
     expect(dcgInput(`rtk run -c 'rtk echo one ; rtk git push --force'`)).toBe(
-      "{ echo one ; git push --force; }"
+      "{\necho one ;\ngit push --force\n}"
     );
     expect(dcgInput(`rtk err --shell bash 'rtk echo one ; rtk echo two'`)).toBe(
-      "{ echo one ; echo two; }"
+      "{\necho one ;\necho two\n}"
     );
     expect(dcgInput(`rtk run -c 'rtk echo one ; rtk echo two' > /tmp/log`)).toBe(
-      "{ echo one ; echo two; } > /tmp/log"
+      "{\necho one ;\necho two\n} > /tmp/log"
+    );
+    // A part after a newline-terminated comment still joins safely: the
+    // tokenizer strips the comment, and the group closes on its own line.
+    expect(dcgInput(`rtk run -c 'echo hi # note
+git push --force'`)).toBe(
+      "{\necho hi ;\ngit push --force\n}"
     );
   });
 

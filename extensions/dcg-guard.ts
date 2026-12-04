@@ -200,7 +200,10 @@ export function dcgInput(command: string): string {
         if (parts.length > 1) {
           const inner = parts.flatMap((part) => rewrite(part));
           const tail = redirectTail(seg);
-          const group = `{ ${inner.join(" ; ")}; }`;
+          // One command per line: a part ending in `# comment` must not
+          // comment out the closing `; }`, and a here-doc body keeps its
+          // own lines. dcg parses and judges inside brace groups.
+          const group = `{\n${inner.join(" ;\n")}\n}`;
           return [tail === "" ? group : `${group} ${tail}`];
         }
         if (scan === current) break; // no progress: stop instead of looping
