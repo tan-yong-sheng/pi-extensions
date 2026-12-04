@@ -727,6 +727,33 @@ function substitutionAt(text: string, i: number): { text: string; end: number } 
 }
 
 /**
+ * The byte range of every `$(...)` and backtick substitution in a word's
+ * text. Callers that must re-quote a word use this to leave a substitution
+ * body byte-identical: inside `$(…)` the shell starts a fresh quoting
+ * context, so an escape added there changes the nested command's arguments
+ * (`"$(printf \"%s\" x)"` runs a different printf than
+ * `$(printf "%s" x)`).
+ */
+export function substitutionSpans(text: string): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    const sub = substitutionAt(text, i);
+    if (sub) {
+      spans.push({ start: i, end: sub.end });
+      i = sub.end;
+      continue;
+    }
+    i++;
+  }
+  return spans;
+}
+
+/**
  * Inner commands from `$(...)` and backticks. Found unquoted AND inside
  * double quotes (both execute); single-quoted forms are literal and ignored
  * unless the quotes are literal text (a here-document body), where every

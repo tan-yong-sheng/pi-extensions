@@ -106,6 +106,12 @@ describe("dcgInput — unwraps rtk so dcg sees the real command", () => {
     expect(dcgInput('rtk git push "$@"')).toBe('git push "$@"');
     expect(dcgInput("rtk git push $?")).toBe('git push "$?"');
     expect(dcgInput('rtk git commit -m "${x:-a > b}"')).toBe('git commit -m "${x:-a > b}"');
+    // A substitution body is copied byte for byte. Escaping it changes the
+    // nested command: bash runs `printf "%s" x` here and prints `x`; the
+    // escaped form dcg used to receive prints `"x"`.
+    expect(dcgInput('rtk echo $(printf "%s" x)')).toBe('echo "$(printf "%s" x)"');
+    expect(dcgInput("rtk echo $(printf 'a b')")).toBe(`echo "$(printf 'a b')"`);
+    expect(dcgInput('rtk echo pre$(printf "%s" x)post')).toBe('echo "pre$(printf "%s" x)post"');
   });
 
   it("keeps other segments verbatim and joins with ;", () => {

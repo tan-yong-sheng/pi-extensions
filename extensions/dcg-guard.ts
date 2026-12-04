@@ -9,7 +9,13 @@ import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
-import { extractInnerCommands, redirectTail, splitSegments, splitWords } from "./lib/shell-tokenize.ts";
+import {
+  extractInnerCommands,
+  redirectTail,
+  splitSegments,
+  splitWords,
+  substitutionSpans,
+} from "./lib/shell-tokenize.ts";
 import { unwrapPrefixes } from "./lib/unwrap-prefixes.ts";
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
@@ -111,9 +117,22 @@ function dcgDecision(command: string): Promise<Decision> {
 /** Double-quote a word that carries a live shell expansion, keeping the
  * expansion live for dcg: `$` and backticks stay unescaped inside double
  * quotes, only `"` and `\` are escaped. Re-emitting such a word through
- * `shellQuote` would single-quote it and hide the substitution from dcg. */
+ * `shellQuote` would single-quote it and hide the substitution from dcg.
+ *
+ * A substitution body is copied byte for byte. The shell parses `$(…)` in a
+ * fresh quoting context, so escaping a `"` or `\` in there changes the
+ * nested command's arguments: `$(printf "%s" x)` prints `x`, but
+ * `$(printf \"%s\" x)` prints `"x"`, and dcg would be judging text the
+ * shell never runs. */
 function liveQuote(text: string): string {
-  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  let out = "";
+  let last = 0;
+  const escape = (part: string): string => part.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  for (const span of substitutionSpans(text)) {
+    out += escape(text.slice(last, span.start)) + text.slice(span.start, span.end);
+    last = span.end;
+  }
+  return `"${out}${escape(text.slice(last))}"`;
 }
 
 /** Join rewritten segments back into one command line. `splitSegments`
