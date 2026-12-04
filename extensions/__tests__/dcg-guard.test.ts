@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import dcgGuard, { isDcgSegmentFailure } from "../dcg-guard.ts";
 
@@ -45,13 +45,18 @@ describe("isDcgSegmentFailure - tells a parse failure from a real deny", () => {
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
 
-/** Is dcg installed on this machine? The equivalence check needs the real one. */
+/**
+ * Is dcg installed on this machine? The equivalence check needs the real one.
+ *
+ * `spawn` cannot answer this: it returns a child object before the exec is
+ * attempted, so `spawnfile` is set even for a path that does not exist and
+ * the failure only arrives later as an `error` event. CI runs in a container
+ * with no dcg, so the probe has to be the blocking one.
+ */
 function dcgAvailable(): boolean {
   try {
-    const child = spawn(DCG_BIN, ["--version"], { stdio: ["ignore", "ignore", "ignore"] });
-    const ok = child.spawnfile !== undefined;
-    child.on("error", () => {});
-    return ok;
+    const result = spawnSync(DCG_BIN, ["--version"], { stdio: "ignore" });
+    return result.error === undefined && result.status === 0;
   } catch {
     return false;
   }
