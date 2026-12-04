@@ -5,6 +5,7 @@
 // agent dir - the same layout two Pi sessions share in production.
 
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -672,6 +673,61 @@ describe("peer service end to end", () => {
 		await b2.flushPending();
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("queued across restart");
+	});
+
+	test("a symlinked pending file is ignored and its target is left alone", async () => {
+		const dir = tempDir("peer-e2e-pending-link-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		// The pending filename is derived from the session id the same way
+		// service.ts derives it.
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const target = join(dir, "elsewhere.json");
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		writeFileSync(
+			target,
+			JSON.stringify({
+				sessionId,
+				rows: [
+					{
+						key: "k1",
+						sender,
+						frame: { v: 1, type: "message", requestId: "r1", messageId: "m1", text: "planted", summary: "planted", sentAt: Date.now() },
+						details: { from: sender, text: "planted", summary: "planted", messageId: "m1", sentAt: Date.now() },
+						createdAt: Date.now(),
+						attempts: 0,
+					},
+				],
+			}),
+		);
+		chmodSync(target, 0o644);
+		symlinkSync(target, join(pendingDir, pendingName));
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		// The link is never followed: no rows replay, and the target keeps
+		// its mode (a followed chmod would have tightened it to 0o600).
+		expect(b.inbox().pending.count).toBe(0);
+		expect(statSync(target).mode & 0o777).toBe(0o644);
 	});
 
 	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {

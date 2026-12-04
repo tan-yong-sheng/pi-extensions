@@ -9,7 +9,7 @@
 // without a Pi runtime and reused by any host that implements the seams.
 
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	DeliveryError,
@@ -326,18 +326,28 @@ export function createPeerService(opts: {
 
 	function loadPending() {
 		ensurePendingDirMode();
+		// Open through a descriptor with O_NOFOLLOW and tighten the mode via
+		// fchmod: chmod/readFileSync on the path both follow symlinks, and a
+		// planted link must not replay its target's rows into the queue (peer
+		// files reject symlinks everywhere else — link.ts, registry.ts).
+		let fd: number;
 		try {
-			// Tighten the mode before reading: an unreadable or corrupt file
-			// must not keep loose permissions just because the parse fails.
-			// lstat first: chmod follows symlinks, and the peer code rejects
-			// them everywhere else.
-			if (!lstatSync(pendingFile).isSymbolicLink()) chmodSync(pendingFile, 0o600);
+			fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 		} catch {
-			// Best-effort: a missing file is handled below, and a mode change
-			// must never suppress rows that are already on disk.
+			// Missing file, or a symlink (ELOOP): nothing pending.
+			return;
 		}
 		try {
-			const raw = JSON.parse(readFileSync(pendingFile, "utf8")) as { sessionId?: unknown; rows?: unknown };
+			if (!fstatSync(fd).isFile()) return;
+			try {
+				// Tighten the mode before reading: an unreadable or corrupt
+				// file must not keep loose permissions just because the parse
+				// fails.
+				fchmodSync(fd, 0o600);
+			} catch {
+				// Best-effort: a mode change must never suppress rows on disk.
+			}
+			const raw = JSON.parse(readFileSync(fd, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {
@@ -369,6 +379,8 @@ export function createPeerService(opts: {
 			persistPending();
 		} catch {
 			// Missing or corrupt file: start with an empty queue.
+		} finally {
+			closeSync(fd);
 		}
 	}
 
