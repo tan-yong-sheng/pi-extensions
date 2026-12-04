@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import dcgGuard, { dcgInput, isDcgSegmentFailure } from "../dcg-guard.ts";
 
@@ -159,13 +159,18 @@ git push --force'`)).toBe(
 
 const DCG_BIN = process.env.DCG_BIN ?? "dcg";
 
-/** Is dcg installed on this machine? The equivalence check needs the real one. */
+/**
+ * Is dcg installed on this machine? The equivalence check needs the real one.
+ *
+ * `spawn` cannot answer this: it returns a child object before the exec is
+ * attempted, so `spawnfile` is set even for a path that does not exist and
+ * the failure only arrives later as an `error` event. CI runs in a container
+ * with no dcg, so the probe has to be the blocking one.
+ */
 function dcgAvailable(): boolean {
   try {
-    const child = spawn(DCG_BIN, ["--version"], { stdio: ["ignore", "ignore", "ignore"] });
-    const ok = child.spawnfile !== undefined;
-    child.on("error", () => {});
-    return ok;
+    const result = spawnSync(DCG_BIN, ["--version"], { stdio: "ignore" });
+    return result.error === undefined && result.status === 0;
   } catch {
     return false;
   }
@@ -262,7 +267,10 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
       const oracle = await spawnDecision(command);
       const warm = await decide(command);
       expect({ command, blocked: warm.blocked }).toEqual({ command, blocked: oracle.blocked });
-      expect({ command, blocked: blocked }).toEqual({ command, blocked });
+      // The table is the expectation; the oracle is real dcg. Keeping both
+      // assertions means a dcg rule-pack change shows up here instead of
+      // silently redefining what the test expects.
+      expect({ command, blocked: oracle.blocked }).toEqual({ command, blocked });
     }
   }, 120_000);
 
