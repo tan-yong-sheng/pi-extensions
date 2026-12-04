@@ -543,15 +543,16 @@ function createInRtk(
  * createInSegment lands on; a `--body-file` inside that command resolves
  * against this directory, not the session cwd.
  */
-function prefixChdir(words: ShellWord[]): string | undefined {
+function prefixChdir(words: ShellWord[]): { dir?: string; unknown?: boolean } {
   const known = (w: ShellWord | undefined): string | undefined =>
     w !== undefined && w.expands !== true && !w.text.startsWith("~") ? w.text : undefined;
   let i = 0;
   let dir: string | undefined;
+  let unknown = false;
   for (;;) {
     while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
     const command = baseName(words[i]?.text ?? "");
-    if (!PREFIX_COMMANDS.has(command)) return dir;
+    if (!PREFIX_COMMANDS.has(command)) return { dir, unknown };
     const values = PREFIX_VALUE_FLAGS[command] ?? [];
     i++;
     while (i < words.length) {
@@ -572,7 +573,8 @@ function prefixChdir(words: ShellWord[]): string | undefined {
               ? { text: v ?? "", expands: word?.expands === true }
               : words[i + 1];
           const d = known(w);
-          if (d !== undefined) dir = d;
+          dir = d;
+          unknown = d === undefined;
         } else if (eq < 0 && flag.startsWith("-") && !flag.startsWith("--") && flag.length > 2) {
           // Short cluster or attached `-CDIR`: scan to the first value-taker.
           const chars = flag.slice(1);
@@ -583,7 +585,8 @@ function prefixChdir(words: ShellWord[]): string | undefined {
             if (ch === "C") {
               const attached = chars.slice(c + 1);
               const d = attached !== "" ? attached : known(words[i + 1]);
-              if (d !== undefined) dir = d;
+              dir = d;
+              unknown = d === undefined;
             }
             break;
           }
@@ -621,9 +624,17 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
     }
     const chdir = prefixChdir(words);
     const segDir =
-      chdir === undefined ? dir : isAbsolute(chdir) ? chdir : resolve(dir, chdir);
+      chdir.dir === undefined
+        ? dir
+        : isAbsolute(chdir.dir)
+          ? chdir.dir
+          : resolve(dir, chdir.dir);
     const found = createInSegment(words, segDir);
-    if (found !== undefined) return found;
+    if (found === undefined) continue;
+    // An env chdir the shell expands makes the create's cwd unknown, so a
+    // `--body-file` cannot be resolved safely: fail closed like other
+    // uninspectable payloads.
+    return chdir.unknown ? { args: [], cwd } : found;
   }
   return undefined;
 }

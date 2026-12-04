@@ -363,6 +363,15 @@ describe("createArgs", () => {
     });
   });
 
+  it("fails closed when an env --chdir target is not a plain path", () => {
+    // Regression (kody 0WXN): an expanding chdir left cwd at the session dir,
+    // so --body-file resolved against a benign file while gh read the real one.
+    expect(createArgs(`env --chdir "$D" gh pr create --body-file body.md`, "/repo")?.args).toEqual(
+      [],
+    );
+    expect(createArgs(`env --chdir /tmp gh pr create --body-file body.md`, "/repo")?.cwd).toBe("/tmp");
+  });
+
   it("keeps the previous cwd for a cd target only the shell knows", () => {
     // Regression: the raw token text was treated as a path, so a body file
     // under a real repo root was reported unreadable
