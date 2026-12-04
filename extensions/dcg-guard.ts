@@ -188,6 +188,14 @@ export function dcgInput(command: string): string {
   const rewrite = (seg: string): string[] => {
     let current = seg;
     let segChanged = false;
+    // Redirections dropped by each descent: the outer segment's tail, then
+    // the payload's own tail. Both still apply to what finally runs, so
+    // they are re-appended together.
+    const tails: string[] = [];
+    const withTails = (text: string): string => {
+      const tail = tails.filter((t) => t !== "").join(" ");
+      return tail === "" ? text : `${text} ${tail}`;
+    };
     for (;;) {
       const words = splitWords(current);
       const unwrapped = unwrapPrefixes(words.map((w) => w.text));
@@ -199,14 +207,18 @@ export function dcgInput(command: string): string {
         const parts = splitSegments(scan);
         if (parts.length > 1) {
           const inner = parts.flatMap((part) => rewrite(part));
-          const tail = redirectTail(seg);
+          const tail = redirectTail(current);
+          if (tail !== "") tails.push(tail);
           // One command per line: a part ending in `# comment` must not
           // comment out the closing `; }`, and a here-doc body keeps its
-          // own lines. dcg parses and judges inside brace groups.
-          const group = `{\n${inner.join(" ;\n")}\n}`;
-          return [tail === "" ? group : `${group} ${tail}`];
+          // own lines. Inside the group the parts are joined with the same
+          // marker-aware rule as top-level segments, so a process
+          // substitution in the payload stays valid shell.
+          return [withTails(`{\n${joinSegments(inner)}\n}`)];
         }
         if (scan === current) break; // no progress: stop instead of looping
+        const outerTail = redirectTail(current);
+        if (outerTail !== "") tails.push(outerTail);
         current = scan;
         continue;
       }
@@ -220,16 +232,19 @@ export function dcgInput(command: string): string {
       const k = words.length - unwrapped.rest.length;
       const aligned =
         k >= 0 && unwrapped.rest.every((t, idx) => t === words[k + idx].text);
+      const before = current;
       current = unwrapped.rest
         .map((t, idx) =>
           aligned && words[k + idx].expands ? liveQuote(t) : shellQuote(t),
         )
         .join(" ");
+      // Token rebuilds drop redirections; put this level's own tail back
+      // (the payload's redirects, not just the outer segment's).
+      const ownTail = redirectTail(before);
+      if (ownTail !== "") tails.push(ownTail);
     }
     if (!segChanged) return [seg];
-    // Token rebuilds drop redirections; put the segment's own tail back.
-    const tail = redirectTail(seg);
-    return [tail === "" ? current : `${current} ${tail}`];
+    return [withTails(current)];
   };
 
   for (const seg of splitSegments(command)) out.push(...rewrite(seg));
