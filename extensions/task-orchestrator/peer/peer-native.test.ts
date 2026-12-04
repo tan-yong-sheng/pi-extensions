@@ -14,6 +14,7 @@ import {
 	DeliveryError,
 	MAX_FRAME_BYTES,
 	MAX_MESSAGE_CHARS,
+	MAX_PENDING,
 	encodeFrame,
 	frameReader,
 	isHello,
@@ -819,6 +820,9 @@ describe("peer service end to end", () => {
 					// A live send would have refused this text; a hand-edited or
 					// corrupt file must not smuggle it back in on restart.
 					row("m-big", "x".repeat(MAX_MESSAGE_CHARS + 1)),
+					// Under the char limit but over the frame byte limit: 400k
+					// euro signs are 400k code points yet ~1.2 MB on the wire.
+					row("m-frame", "€".repeat(400_000)),
 					row("m-ok", "still valid"),
 				],
 			}),
@@ -832,6 +836,52 @@ describe("peer service end to end", () => {
 		await b.start();
 		expect(b.inbox().pending.count).toBe(1);
 		expect(b.inbox().pending.rows[0]?.text).toBe("still valid");
+	});
+
+	test("pending load stops at MAX_PENDING rows", async () => {
+		const dir = tempDir("peer-e2e-pending-cap-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		const sessionId = "sb";
+		const pendingName = `${sessionId.replace(/[^A-Za-z0-9_-]/g, "_")}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const sender = {
+			version: 1,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "ia1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: Date.now(),
+			updatedAt: Date.now(),
+			status: "idle",
+			inbound: "accept",
+			socketPath: join(dir, "a.sock"),
+			ref: "alpha [deadbeef]",
+		};
+		const row = (n: number) => ({
+			key: `m-${n}`,
+			sender,
+			frame: { v: 1, type: "message", requestId: `r-${n}`, messageId: `m-${n}`, text: `msg ${n}`, summary: `msg ${n}`, sentAt: Date.now() },
+			details: { from: sender, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
+			createdAt: Date.now(),
+			attempts: 0,
+		});
+		writeFileSync(
+			join(pendingDir, pendingName),
+			JSON.stringify({
+				sessionId,
+				rows: Array.from({ length: MAX_PENDING + 5 }, (_, n) => row(n)),
+			}),
+		);
+
+		const received: IncomingDetails[] = [];
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(MAX_PENDING);
 	});
 
 	test("a hex session name resolves as a target, not as an instanceId prefix", async () => {

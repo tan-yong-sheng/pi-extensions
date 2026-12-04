@@ -390,8 +390,20 @@ export function createPeerService(opts: {
 				// The file is data on disk, not a trusted channel: re-apply the
 				// wire limits a live send would have enforced, so a tampered or
 				// corrupt queue cannot smuggle an oversized message back in.
-				if (codePointLength(r.details.text) > MAX_MESSAGE_CHARS) continue;
-				if (Buffer.byteLength(JSON.stringify(r.frame)) > MAX_FRAME_BYTES) continue;
+				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
+				// UTF-16 length bounds the code-point count from below by
+				// half, so a row over twice the limit is certainly over —
+				// reject it without materializing the whole string.
+				if (
+					r.details.text.length > 2 * MAX_MESSAGE_CHARS ||
+					(r.details.text.length > MAX_MESSAGE_CHARS &&
+						codePointLength(r.details.text) > MAX_MESSAGE_CHARS)
+				) {
+					continue;
+				}
+				// encodeFrame counts the trailing LF, so the JSON alone must
+				// leave one byte of headroom under MAX_FRAME_BYTES.
+				if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) continue;
 				pending.push({
 					key: r.key,
 					sender: r.sender,
