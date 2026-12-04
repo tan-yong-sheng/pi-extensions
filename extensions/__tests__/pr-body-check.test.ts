@@ -391,6 +391,11 @@ describe("createArgs", () => {
     // operands after it appended.
     expect(createTexts("env -S 'gh pr create --fill'")).toEqual(["--fill"]);
     expect(createTexts("env -S 'gh pr' create --fill")).toEqual(["--fill"]);
+    // A cluster -S consumes the next word as payload without
+    // skipPrefixes realising, so it must not be appended twice.
+    expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
+    // sudo's -S is --stdin, not a split-string: the gate still sees gh.
+    expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

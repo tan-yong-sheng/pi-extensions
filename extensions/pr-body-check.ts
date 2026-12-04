@@ -232,43 +232,73 @@ function skipPrefixes(words: ShellWord[]): number {
 }
 
 /** env's `-S`/`--split-string` payload is re-parsed as the command line,
- * so it decides what actually runs. Collect each payload's text and
- * whether the shell expands it — including short-option clusters like
- * `-iS`, where the first value-taking letter (u/C/S) owns the rest of
- * the token. */
-function splitStringPayloads(
-  words: ShellWord[],
-  end: number,
-): { text: string; expands: boolean }[] {
-  const out: { text: string; expands: boolean }[] = [];
-  for (let k = 0; k < end; k++) {
-    const word = words[k];
-    const w = word?.text ?? "";
-    if (w === "-S" || w === "--split-string") {
-      const p = words[k + 1];
-      if (p !== undefined) out.push({ text: p.text, expands: p.expands === true });
-      continue;
-    }
-    if (w.startsWith("--split-string=")) {
-      out.push({ text: w.slice("--split-string=".length), expands: word?.expands === true });
-      continue;
-    }
-    if (w.startsWith("-") && !w.startsWith("--") && w.length > 1) {
-      const chars = w.slice(1);
-      for (let c = 0; c < chars.length; c++) {
-        const ch = chars[c];
-        if (ch === "u" || ch === "C") break;
-        if (ch === "S") {
-          const attached = chars.slice(c + 1);
-          if (attached !== "") {
-            out.push({ text: attached, expands: word?.expands === true });
-          } else {
-            const p = words[k + 1];
-            if (p !== undefined) out.push({ text: p.text, expands: p.expands === true });
+ * so it decides what actually runs. Walk the same prefix chain
+ * skipPrefixes does, tracking the innermost prefix command — only env
+ * has a split-string option (sudo's -S is --stdin) — and collect each
+ * payload's text, whether the shell expands it, and the index of a
+ * separate payload word so the caller can keep it out of the appended
+ * tail when skipPrefixes did not consume it (short clusters like -iS). */
+function splitStringPayloads(words: ShellWord[]): {
+  text: string;
+  expands: boolean;
+  wordIndex: number; // payload word index, or -1 when inline in the flag
+}[] {
+  const out: { text: string; expands: boolean; wordIndex: number }[] = [];
+  let i = 0;
+  let active = "";
+  for (;;) {
+    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
+    const command = baseName(words[i]?.text ?? "");
+    if (!PREFIX_COMMANDS.has(command)) break;
+    active = command;
+    const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    i++;
+    while (i < words.length) {
+      const word = words[i];
+      const text = word?.text ?? "";
+      if (isAssignment(text)) {
+        i++;
+        continue;
+      }
+      if (!text.startsWith("-")) break;
+      const eq = text.indexOf("=");
+      const flag = eq > 0 ? text.slice(0, eq) : text;
+      if (active === "env") {
+        const payload =
+          eq > 0
+            ? { text: text.slice(eq + 1), expands: word?.expands === true, wordIndex: -1 }
+            : flag === "-S" || flag === "--split-string"
+              ? words[i + 1] === undefined
+                ? undefined
+                : { text: words[i + 1]?.text ?? "", expands: words[i + 1]?.expands === true, wordIndex: i + 1 }
+              : undefined;
+        if (payload !== undefined) {
+          out.push(payload);
+        } else if (eq < 0 && !flag.startsWith("--") && flag.length > 2) {
+          // Short-option cluster: scan letters until the first
+          // value-taker; only an S before any u/C is split-string.
+          const chars = flag.slice(1);
+          for (let c = 0; c < chars.length; c++) {
+            const ch = chars[c];
+            if (ch === "i" || ch === "0" || ch === "v") continue;
+            if (ch === "u" || ch === "C") break;
+            if (ch === "S") {
+              const attached = chars.slice(c + 1);
+              if (attached !== "") {
+                out.push({ text: attached, expands: word?.expands === true, wordIndex: -1 });
+              } else if (words[i + 1] !== undefined) {
+                out.push({
+                  text: words[i + 1]?.text ?? "",
+                  expands: words[i + 1]?.expands === true,
+                  wordIndex: i + 1,
+                });
+              }
+            }
+            break; // unknown letter or handled S: the cluster is done
           }
-          break;
         }
       }
+      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
     }
   }
   return out;
@@ -289,7 +319,7 @@ function createInSegment(
   cwd: string,
 ): ParsedCreate | undefined {
   const i = skipPrefixes(words);
-  const splitPayloads = splitStringPayloads(words, i);
+  const splitPayloads = splitStringPayloads(words);
   if (splitPayloads.some((p) => p.expands)) {
     // `env -S "$CMD" gh pr create` — the payload names the real command;
     // fail closed like an expanding command word.
@@ -298,9 +328,15 @@ function createInSegment(
   if (splitPayloads.length > 0) {
     // env -S splits its payload into the command and its leading args;
     // operands after it are appended. Recurse on the joined word list so
-    // `env -S 'gh pr' create --fill` is inspected like the real argv.
+    // `env -S 'gh pr' create --fill` is inspected like the real argv. A
+    // payload word skipPrefixes did not consume (a cluster like -iS
+    // leaves it at index i) must not be appended twice.
     const inner = splitPayloads.flatMap((p) => splitWords(p.text));
-    return createInSegment([...inner, ...words.slice(i)], cwd);
+    const unconsumed = new Set(
+      splitPayloads.map((p) => p.wordIndex).filter((x) => x >= i),
+    );
+    const tail = words.filter((_, idx) => idx >= i && !unconsumed.has(idx));
+    return createInSegment([...inner, ...tail], cwd);
   }
   if (baseName(words[i]?.text ?? "") === "rtk") {
     return createInRtk(words, i, cwd);
