@@ -85,36 +85,75 @@ export function buildDocument(sections: readonly DocSection[]): DocRow[] {
  * something to select, so one keypress moves to the next real row.
  * An empty document has no cursor: 0 is returned so callers can index
  * safely, but `rows[0]` is undefined and every caller checks that first.
+ *
+ * `options.wrap` makes the move cyclic instead of clamped: pressing Down on
+ * the last row lands on the first row, and Up on the first row lands on the
+ * last. The overlay's single-row Up/Down use it so the top of the document
+ * is always reachable from the bottom; page-sized moves (PageUp/PageDown)
+ * stay clamped, because wrapping a page lands on an unrelated place.
  */
-export function moveCursor(rows: readonly DocRow[], cursor: number, delta: number): number {
+export function moveCursor(
+	rows: readonly DocRow[],
+	cursor: number,
+	delta: number,
+	options?: { wrap?: boolean },
+): number {
 	if (rows.length === 0) return 0;
 	const at = Math.min(Math.max(0, Number.isFinite(cursor) ? cursor : 0), rows.length - 1);
 	if (delta === 0) return at;
+	const wrap = options?.wrap === true;
 	const dir = delta > 0 ? 1 : -1;
-	let steps = Math.abs(delta);
-	let index = at;
-	while (steps > 0) {
-		let next = -1;
+	const steps = Math.abs(delta);
+
+	// The data rows, in document order. Working on their indexes keeps the
+	// header-skipping rule in one place and makes wrapping a plain modulo.
+	const data: number[] = [];
+	for (let i = 0; i < rows.length; i++) {
+		if (rows[i]!.kind !== "section") data.push(i);
+	}
+	if (data.length === 0) return at;
+
+	const atInData = data.indexOf(at);
+	let position: number;
+	let remaining = steps;
+	if (atInData >= 0) {
+		position = atInData;
+	} else {
+		// The cursor sits on a section header: the first step lands on the
+		// nearest data row in the direction of travel.
+		let landing = -1;
 		if (dir > 0) {
-			for (let i = index + 1; i < rows.length; i++) {
-				if (rows[i]!.kind !== "section") {
-					next = i;
+			for (const index of data) {
+				if (index > at) {
+					landing = data.indexOf(index);
 					break;
 				}
 			}
 		} else {
-			for (let i = index - 1; i >= 0; i--) {
-				if (rows[i]!.kind !== "section") {
-					next = i;
+			for (let k = data.length - 1; k >= 0; k--) {
+				if (data[k]! < at) {
+					landing = k;
 					break;
 				}
 			}
 		}
-		if (next < 0) break;
-		index = next;
-		steps--;
+		if (landing < 0) {
+			if (!wrap) return at;
+			// Nothing in this direction: wrap to the far end of the list.
+			landing = dir > 0 ? 0 : data.length - 1;
+		}
+		position = landing;
+		remaining = steps - 1;
 	}
-	return index;
+
+	let target = position + dir * remaining;
+	if (wrap) {
+		const n = data.length;
+		target = ((target % n) + n) % n;
+	} else {
+		target = Math.min(Math.max(0, target), data.length - 1);
+	}
+	return data[target]!;
 }
 
 /** Index of the first data row after a section header, or -1 when that

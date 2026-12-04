@@ -313,11 +313,11 @@ export class TaskInspector implements Component {
 			}
 		} else {
 			if (matchesKey(data, "up") || data === "w" || data === "W") {
-				this.moveSelection(-1);
+				this.moveSelection(-1, true);
 				return;
 			}
 			if (matchesKey(data, "down") || data === "s" || data === "S") {
-				this.moveSelection(1);
+				this.moveSelection(1, true);
 				return;
 			}
 			if (matchesKey(data, "home")) {
@@ -496,10 +496,13 @@ export class TaskInspector implements Component {
 		this.inbox = undefined;
 	}
 
-	private moveSelection(delta: number): void {
+	/** Move the document cursor. `wrap` makes a single-row Up/Down cyclic,
+	 * so the top of the document stays reachable from the bottom; page-sized
+	 * moves stay clamped. */
+	private moveSelection(delta: number, wrap = false): void {
 		const rows = this.ensureDocRows();
 		if (rows.length === 0) return;
-		this.moveCursorTo(moveCursor(rows, this.docCursor, delta));
+		this.moveCursorTo(moveCursor(rows, this.docCursor, delta, { wrap }));
 	}
 
 	/** One viewport of document rows for PageUp/PageDown. */

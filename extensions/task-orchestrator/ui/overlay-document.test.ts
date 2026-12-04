@@ -77,6 +77,19 @@ describe("moveCursor", () => {
 		expect(moveCursor(rows, last, 1)).toBe(last);
 	});
 
+	test("wraps from the last data row to the first when asked", () => {
+		const first = rows.findIndex((row) => row.kind === "task");
+		const last = rows.length - 1;
+		expect(moveCursor(rows, last, 1, { wrap: true })).toBe(first);
+		expect(moveCursor(rows, first, -1, { wrap: true })).toBe(last);
+	});
+
+	test("wrapping skips section headers", () => {
+		const last = rows.length - 1;
+		const wrapped = moveCursor(rows, last, 1, { wrap: true });
+		expect(rows[wrapped]!.kind).not.toBe("section");
+	});
+
 	test("a delta of zero keeps the cursor", () => {
 		expect(moveCursor(rows, 2, 0)).toBe(2);
 	});
