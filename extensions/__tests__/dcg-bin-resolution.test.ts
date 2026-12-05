@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { createDcgBinResolver, resolveOverride } from "../dcg-guard.ts";
 import { hasRunnableExtension, isPeImage, resolveOnPath } from "../lib/resolve-bin.ts";
 
@@ -370,7 +370,7 @@ describe("dcg binary override - the Windows rule", () => {
 			writeFileSync(accepted, "runnable\n");
 			chmodSync(accepted, 0o755);
 			const savedPath = process.env.PATH;
-			process.env.PATH = `${first}:${second}:${savedPath ?? ""}`;
+			process.env.PATH = [first, second, savedPath ?? ""].join(delimiter);
 			try {
 				// Without the filter the first PATH entry wins.
 				expect(resolveOnPath({ names: "dcg-nightly" })).toBe(rejected);
@@ -389,6 +389,52 @@ describe("dcg binary override - the Windows rule", () => {
 			rmSync(second, { recursive: true, force: true });
 		}
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"keeps searching the which/where.exe result list past a rejected candidate",
+		() => {
+			// The PATH-directory loop above never reaches `pathLookup`: it finds
+			// the file by joining each PATH entry with the name. `pathLookup` is
+			// only consulted when that loop misses, which is the normal case on
+			// Windows, where `where.exe` expands a bare name to its extension
+			// variants. Its own `accept` check therefore needs its own test.
+			//
+			// The targets live outside every PATH directory, so the only way to
+			// find them is the resolver's output. A `which` stub reports both,
+			// the way `where.exe` reports every match.
+			const stub = mkdtempSync(join(tmpdir(), "dcg-which-"));
+			const targets = mkdtempSync(join(tmpdir(), "dcg-targets-"));
+			try {
+				const rejected = join(targets, "dcg-lookup-probe");
+				const accepted = join(targets, "dcg-lookup-probe-2");
+				writeFileSync(rejected, "x\n");
+				chmodSync(rejected, 0o755);
+				writeFileSync(accepted, "x\n");
+				chmodSync(accepted, 0o755);
+				writeFileSync(
+					join(stub, "which"),
+					`#!/bin/sh\nprintf '%s\\n%s\\n' '${rejected}' '${accepted}'\n`,
+				);
+				chmodSync(join(stub, "which"), 0o755);
+				const savedPath = process.env.PATH;
+				process.env.PATH = [stub, savedPath ?? ""].join(delimiter);
+				try {
+					expect(resolveOnPath({ names: "dcg-lookup-probe" })).toBe(rejected);
+					expect(
+						resolveOnPath({
+							names: "dcg-lookup-probe",
+							accept: (path) => path !== rejected,
+						}),
+					).toBe(accepted);
+				} finally {
+					process.env.PATH = savedPath;
+				}
+			} finally {
+				rmSync(stub, { recursive: true, force: true });
+				rmSync(targets, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("rejects a bare name whose PATH entry Windows would not run", () => {
 		// The bare name resolves through PATH, so the Windows rule has to
