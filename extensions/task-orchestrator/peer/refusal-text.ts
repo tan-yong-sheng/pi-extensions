@@ -4,6 +4,8 @@
 // control channel) refuse with these strings, so a mistyped target
 // teaches the accepted grammar instead of only the failure.
 
+import { cutByGrapheme } from "../../lib/output-limits.ts";
+
 /** The accepted target forms, named once so every refusal teaches the
  * same grammar. */
 export const TARGET_FORMS =
@@ -26,6 +28,12 @@ const MAX_PEER_NAME_LENGTH = 64;
  * protocol cap: an unbounded echo would push the accepted-forms sentence
  * (the part that teaches the grammar) off the end. */
 const MAX_TARGET_LENGTH = 120;
+
+/** Characters that must never be echoed into a refusal: control, format, and
+ * the Unicode line and paragraph separators. Any of them can forge an extra
+ * line in output that other tooling renders. */
+const UNSAFE_ECHO_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+
 /** A hex string that is not a live peer is very often a git object id.
  *
  * Session names and instance refs are both hex, so a target like
@@ -56,10 +64,9 @@ function livePeerSuffix(livePeers: readonly string[] | undefined, budget = MAX_R
 		// is kept as-is: a session named "equipe" is a valid peer name
 		// (`cleanName` preserves it), and replacing it with "?" would list
 		// a name the reader cannot actually target.
-		const printable = name
-			.replace(/[\p{Cc}\p{Cf}]+/gu, "?")
-			.slice(0, MAX_PEER_NAME_LENGTH);
-		return printable.length === name.length ? printable : `${printable}...`;
+		const printable = name.replace(UNSAFE_ECHO_CHARS, "?");
+		const cut = cutByGrapheme(printable, MAX_PEER_NAME_LENGTH);
+		return cut === printable ? cut : `${cut}...`;
 	});
 	const rest = livePeers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
@@ -80,13 +87,14 @@ function livePeerSuffix(livePeers: readonly string[] | undefined, budget = MAX_R
  * The result is capped so it always fits the protocol's error limit. */
 export function notFoundRefusal(target: string, livePeers?: readonly string[]): string {
 	const wanted = target.trim();
-	// The target is caller-supplied text of unbounded length. Echoing all of
-	// it would push the accepted-forms sentence - the part that teaches the
-	// grammar - off the end of the capped refusal.
-	const echoed =
-		wanted.length <= MAX_TARGET_LENGTH
-			? wanted
-			: `${wanted.slice(0, MAX_TARGET_LENGTH)}...`;
+	// The target is untrusted, caller-supplied text echoed into a refusal
+	// that other tooling renders, so control and format characters are
+	// replaced before it is shown: a newline in a target must not forge a
+	// second line of output. The echo is cut on a grapheme boundary, so a
+	// long target cannot end on half an astral character.
+	const clean = wanted.replace(UNSAFE_ECHO_CHARS, "?");
+	const cut = cutByGrapheme(clean, MAX_TARGET_LENGTH);
+	const echoed = cut === clean ? clean : `${cut}...`;
 	const head = `No live peer matches "${echoed}".`;
 	const gitShaped = looksLikeGitObject(wanted);
 	const note = gitShaped

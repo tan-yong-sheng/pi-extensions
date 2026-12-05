@@ -99,8 +99,11 @@ return index;
 
 So the loop stops at the first data row with no further data row behind it: Down on the
 last row is a no-op, Up from the first row is a no-op. Section headers are skipped, so a
-step can cross a header. The only way back to the top section is Tab (section jump).
-`ui/overlay-cursor.ts` `stepCursor` *does*
+step can cross a header. Home and End do reach the ends
+(`ui/background-task-inspector.ts:323-329` calls `moveCursorTo(0)` and
+`moveCursorTo(rows.length - 1)`), and Tab jumps between sections — but nothing wraps:
+pressing Up on the first row stays put, so a reader who scrolled past the top has to
+know Home exists. `ui/overlay-cursor.ts` `stepCursor` *does*
 wrap but is dead code — nothing in `ui/` imports it (only its own test).
 
 **Fix:** give `moveCursor` a `wrap` option that, for a single-row move, continues
@@ -279,9 +282,11 @@ the peer registry already solved. What the peer registry actually does
 `processAlive` (`registry.ts:293`, `process.kill(pid, 0)`, `EPERM` counts as alive),
 and `pruneDeadPeers` removes any registered peer whose pid is dead
 (`registry.ts:279-285`). There is **no heartbeat and no TTL**: liveness is the
-kernel's view of the process, which is exactly why a stale file cannot outlive its
-process. A coordination registry should copy that mechanism (pid + `processAlive` +
-prune), not invent a TTL — a TTL would expire a long-running but healthy task.
+kernel's view of the process. A dead peer's registration file is not deleted on its
+own — it sits on disk until the next `pruneDeadPeers` call probes the pid and
+removes it, so the file can outlive the process it describes. A coordination
+registry should copy that mechanism (pid + `processAlive` + prune), not invent a
+TTL — a TTL would expire a long-running but healthy task.
 
 ---
 

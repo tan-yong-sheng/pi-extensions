@@ -83,6 +83,29 @@ describe("notFoundRefusal", () => {
 		expect(refusal).toContain("x".repeat(120) + "...");
 	});
 
+	test("a target cannot forge extra lines in the refusal", () => {
+		// A target is untrusted text that other tooling renders, so a
+		// newline in it must not become a second line of output.
+		const refusal = notFoundRefusal("evil\nInjected: line");
+		expect(refusal.split("\n")).toHaveLength(1);
+		expect(refusal).toContain("evil?Injected: line");
+		expect(refusal).not.toContain("evil\n");
+	});
+
+	test("a long target is cut on a grapheme boundary", () => {
+		// 119 ASCII characters then an astral emoji straddles the 120-unit
+		// cut. A plain slice would leave a lone high surrogate behind.
+		const target = "x".repeat(119) + "\u{1F600}" + "tail";
+		const refusal = notFoundRefusal(target);
+		const echoed = refusal.slice(
+			refusal.indexOf('"') + 1,
+			refusal.indexOf('"', refusal.indexOf('"') + 1),
+		);
+		const loneSurrogate =
+			/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+		expect(loneSurrogate.test(echoed)).toBe(false);
+	});
+
 	test("the refusal always fits the protocol's error limit", () => {
 		// The peer protocol rejects an error string longer than 4096
 		// characters, so a busy machine must not turn a miss into an
