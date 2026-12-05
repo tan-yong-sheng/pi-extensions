@@ -151,7 +151,7 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
         // instead of running unchecked; the stack-aware follow-up enables it.
         if (parsed.async) {
           return {
-            label: `gh api ${p}`,
+            label: "gh api REST merge-async",
             route: "api",
             cwd: "",
             unverifiable:

@@ -47,8 +47,14 @@ describe("parseRestMergeEndpoint", () => {
       async: false,
     });
   });
-  it("parses the asynchronous merge path", () => {
-    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge-async")).toEqual({
+  it("parses merge endpoints with query and fragment suffixes", () => {
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge?foo=bar")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: false,
+    });
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge-async?foo=bar#frag")).toEqual({
       owner: "o",
       repo: "r",
       number: 5,
@@ -278,6 +284,27 @@ describe("findMergeSites", () => {
     );
     expect(sites).toHaveLength(1);
     expect(sites[0].unverifiable).toContain("merge-async");
+  });
+
+  it("refuses merge-async endpoints with query parameters", () => {
+    const sites = findMergeSites(
+      "gh api -X PUT 'repos/o/r/pulls/5/merge-async?foo=bar'",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+  });
+
+  it("refuses an absolute merge-async URL without exposing URL credentials", () => {
+    const username = "url-user";
+    const password = "not-a-secret-test-value";
+    const endpoint = `https://${username}:${password}@ghe.example.com/repos/o/r/pulls/5/merge-async`;
+    const sites = findMergeSites(`gh api -X PUT "${endpoint}"`, cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+    expect(sites[0].label).toBe("gh api REST merge-async");
+    expect(sites[0].label).not.toContain(username);
+    expect(sites[0].label).not.toContain(password);
   });
 
   it("ignores REST writes that are not merges", () => {

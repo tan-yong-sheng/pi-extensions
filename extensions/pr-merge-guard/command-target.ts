@@ -1,7 +1,7 @@
 import { extractInnerCommands, splitSegments, splitTokens } from "../lib/shell-tokenize.ts";
 import { SHELLS, shellPayload, unwrapPrefixes } from "../git-trunk-commit-guard.ts";
 
-const REST_MERGE_RE = /(?:^|\/)repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(merge|merge-async)\/?$/;
+const REST_MERGE_RE = /(?:^|\/)repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(merge|merge-async)\/?(?:[?#].*)?$/;
 // parsePrUrl moved to ../lib/pr-snapshot.ts (issue #206); re-exported here so
 // existing `./command-target.ts` importers keep working.
 export { parsePrUrl } from "../lib/pr-snapshot.ts";
