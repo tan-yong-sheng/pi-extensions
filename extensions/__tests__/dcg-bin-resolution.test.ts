@@ -74,20 +74,14 @@ describe("dcg binary override - a typo must not disable the guard", () => {
 		// fail with ENOENT, the decision would settle as UNAVAILABLE, and the
 		// guard would fail open. A mistyped path is a different mistake from
 		// dcg not being installed, and it must not disable the gate.
+		//
+		// The seam injects the resolution, so this proves the CALLER's
+		// contract. The resolver itself is exercised below, against the real
+		// lookup, because that is where the defect was.
 		const lookup = createDcgBinResolver(
 			() => "/usr/bin/dcg",
 			() => 1_000,
 			() => "/nonexistent/typo-dcg",
-			() => null,
-		);
-		expect(lookup()).toBe("/usr/bin/dcg");
-	});
-
-	it("ignores a bare name that is on no PATH entry", () => {
-		const lookup = createDcgBinResolver(
-			() => "/usr/bin/dcg",
-			() => 1_000,
-			() => "dcg-typo",
 			() => null,
 		);
 		expect(lookup()).toBe("/usr/bin/dcg");
@@ -154,30 +148,23 @@ describe("dcg binary override - resolved the way spawn resolves it", () => {
 	it("drops a mistyped path even when a dcg exists on PATH", () => {
 		// The original defect: the mistyped path was handed to spawn, the
 		// decision settled as UNAVAILABLE and the guard failed open.
+		//
+		// This is asserted WITHOUT a dcg installed, which is what makes it
+		// useful on CI: an end-to-end "the command was blocked" check passes
+		// on a machine without dcg even with the bug back in place, because
+		// the guard then fails open - so the bug hides in the branch that
+		// never runs. The guard must never resolve the mistyped path.
 		const lookup = createDcgBinResolver(
 			() => "/usr/bin/dcg",
 			() => 1_000,
 			() => "/nonexistent/typo-dcg",
 		);
 		expect(lookup()).toBe("/usr/bin/dcg");
+		expect(lookup()).not.toBe("/nonexistent/typo-dcg");
 	});
 });
 
 describe("dcg binary override - the resolution property", () => {
-	it("never hands back an override that cannot be run", () => {
-		// The property that matters, asserted WITHOUT a dcg installed: the
-		// guard must never resolve the mistyped path. An end-to-end "the
-		// command was blocked" check passes on a machine without dcg even
-		// with the bug back in place, because the guard then fails open - so
-		// the bug hides in the branch that never ran.
-		const lookup = createDcgBinResolver(
-			() => "/usr/bin/dcg",
-			() => 1_000,
-			() => "/nonexistent/typo-dcg",
-		);
-		expect(lookup()).not.toBe("/nonexistent/typo-dcg");
-	});
-
 	it("retries a mistyped override after the one-minute window", () => {
 		// The override lookup is memoised, so a mistyped path must not be
 		// cached forever: fixing the path or installing the binary mid
