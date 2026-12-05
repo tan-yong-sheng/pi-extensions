@@ -197,7 +197,7 @@ describe("dcg binary override - resolved the way spawn resolves it", () => {
 });
 
 describe("dcg binary override - the resolution property", () => {
-	it("always reflects the current filesystem, not a cached answer", () => {
+	it("never caches a hit, and holds a miss for the retry window", () => {
 		// A positive override must not outlive its binary: if the file is
 		// moved or uninstalled mid session, handing the stale path to
 		// `spawn` fails ENOENT, the decision settles as UNAVAILABLE, and the
