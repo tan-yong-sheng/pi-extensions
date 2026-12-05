@@ -81,6 +81,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, dirname, join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
+import { readBranchFromHead } from "./lib/git-branch-fast.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
 import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import {
@@ -2353,8 +2354,19 @@ export default function protectBranchSwitching(
     // user text reaches an interpreter. `--git-dir` moves look the branch up
     // with the call's own global so the metadata dir resolves; otherwise the
     // lookup runs in the move's cwd.
-    const branchAt = (repo: { cwd: string; gitDir?: string }): Promise<string | null> =>
-      runGit(
+    //
+    // A plain working directory is answered from `.git/HEAD` without
+    // spawning git. `readBranchFromHead` returns null in every case where
+    // git has to decide, so the fast path never disagrees with the spawn.
+    const branchAt = (repo: { cwd: string; gitDir?: string }): Promise<string | null> => {
+      // The fast path reads the real filesystem, so it may only answer when the
+      // caller is asking about the real filesystem: a test or another caller
+      // that injected its own runner expects every read to go through it.
+      if (runGit === execGit && repo.gitDir === undefined) {
+        const fast = readBranchFromHead(repo.cwd);
+        if (fast !== null) return Promise.resolve(fast);
+      }
+      return runGit(
         { cwd: repo.cwd },
         repo.gitDir === undefined
           ? ["symbolic-ref", "--quiet", "--short", "HEAD"]
@@ -2364,6 +2376,7 @@ export default function protectBranchSwitching(
         const branch = r.stdout.trim();
         return branch.length > 0 ? branch : null;
       });
+    };
     // One registry read per tool call, shared across the command's moves.
     // A registry that holds no records yields no pin, never a throw: this
     // handler must not fail a tool call over its own bookkeeping. A

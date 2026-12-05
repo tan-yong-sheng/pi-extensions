@@ -27,6 +27,7 @@ import {
   type ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { runGitIn } from "./git-env.ts";
+import { readBranchFromHead } from "./git-branch-fast.ts";
 
 /** Narrow a tool-call event to a bash call. */
 export function isBashToolCall(event: ToolCallEvent): event is BashToolCallEvent {
@@ -87,11 +88,23 @@ export async function execGit(
  * there is no branch to protect: not a repository, detached HEAD, or a lookup
  * failure. Callers can therefore treat a non-null result as "this is the branch
  * we are on", with no further error handling.
+ *
+ * The lookup reads `.git/HEAD` first and spawns git only when the file does
+ * not answer unambiguously. `readBranchFromHead` returns null in exactly the
+ * cases where git has to decide, so the two paths cannot disagree: the fast
+ * path only answers where git would give the same answer.
  */
 export async function currentGitBranch(
   ctx: Pick<ExtensionContext, "cwd">,
   runGit: GitCommandRunner = execGit,
 ): Promise<string | null> {
+  // Only the default runner may use the fast path. An injected runner exists
+  // so a test can drive the lookup; a test that installs a fake git must see
+  // its fake called.
+  if (runGit === execGit) {
+    const fast = readBranchFromHead(ctx.cwd);
+    if (fast !== null) return fast;
+  }
   const result = await runGit(
     ctx,
     ["symbolic-ref", "--quiet", "--short", "HEAD"],
