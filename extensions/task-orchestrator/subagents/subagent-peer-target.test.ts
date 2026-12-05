@@ -100,13 +100,30 @@ describe("routePeerControlTarget", () => {
 });
 
 describe("peerControlRefusal", () => {
-	test("an unknown target names the valid forms", () => {
+	test("an unknown target keeps the resolver's miss reason", () => {
 		const route = routePeerControlTarget("nothing-here", participants());
 		const text = peerControlRefusal("nothing-here", route);
-		expect(text).toContain('Unknown target "nothing-here"');
+		// The resolver's reason, not a flattened "unknown target": the control
+		// channel and `peer send` must refuse with the same wording.
+		expect(text).toContain('No live peer matches "nothing-here"');
 		expect(text).toContain("Valid targets");
 		expect(text).toContain("pueue:<id>");
 		expect(text).toContain("instance-id prefix");
+	});
+
+	test("a hex-shaped miss keeps the git-object note instead of dropping it", () => {
+		const route = routePeerControlTarget("d08bff32", participants());
+		const text = peerControlRefusal("d08bff32", route);
+		expect(text).toContain("NOT interpreted as a git object");
+		expect(text).toContain("Valid targets");
+	});
+
+	test("a run reference keeps the short reason and gains the accepted forms once", () => {
+		const route = routePeerControlTarget("pueue:42", participants());
+		const text = peerControlRefusal("pueue:42", route);
+		expect(text).toContain('No live peer matches "pueue:42"');
+		// TARGET_FORMS must not appear twice.
+		expect(text.split("Valid targets").length - 1).toBe(1);
 	});
 
 	test("an ambiguous target lists the candidates", () => {
@@ -152,7 +169,7 @@ describe("deliverPeerControlMessage", () => {
 		});
 		expect(delivery.kind).toBe("unknown");
 		if (delivery.kind === "unknown") {
-			expect(delivery.text).toContain("Unknown target");
+			expect(delivery.text).toContain('No live peer matches "nothing-here"');
 			expect(delivery.text).toContain("pueue:<id>");
 		}
 	});

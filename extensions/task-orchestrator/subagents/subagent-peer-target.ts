@@ -131,7 +131,11 @@ export function peerControlRefusal(target: string, route: PeerControlRoute): str
 	if (candidates.length > 0) {
 		return `Ambiguous target "${wanted}": ${candidates.join(", ")}. ${TARGET_FORMS}`;
 	}
-	return `Unknown target "${wanted}". ${TARGET_FORMS}`;
+	// The resolver's miss reason already carries the git-object note and the
+	// live-peer list (the hex-shape hole #223 closed), so the control channel
+	// must keep it instead of flattening it to "unknown target". The accepted
+	// forms are appended only when the reason does not already end with them.
+	return route.reason.includes(TARGET_FORMS) ? route.reason : `${route.reason} ${TARGET_FORMS}`;
 }
 
 /** What the bridge can do for a peer session. */
