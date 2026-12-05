@@ -24,13 +24,13 @@ describe("notFoundRefusal", () => {
 	});
 
 	test("lists the live peers when the caller knows them", () => {
-		const refusal = notFoundRefusal("nobody", ["01a2324f", "01a23e37"]);
+		const refusal = notFoundRefusal("d08bff32", ["01a2324f", "01a23e37"]);
 		expect(refusal).toContain("Live peers: 01a2324f, 01a23e37.");
 	});
 
 	test("no live peers listed when none are known", () => {
-		expect(notFoundRefusal("nobody", [])).not.toContain("Live peers");
-		expect(notFoundRefusal("nobody")).not.toContain("Live peers");
+		expect(notFoundRefusal("d08bff32", [])).not.toContain("Live peers");
+		expect(notFoundRefusal("d08bff32")).not.toContain("Live peers");
 	});
 
 	test("the hex branch lists the live peers too", () => {
@@ -42,12 +42,12 @@ describe("notFoundRefusal", () => {
 	});
 
 	test("a plainly mistyped name keeps the short refusal", () => {
-		// The git-object lecture is only useful for a target that could be
-		// mistaken for a commit. The live-peer list still applies: naming who
-		// the reader could have meant is the point of the list.
+		// Only a target that could be mistaken for a commit earns the
+		// git-object lecture and the live-peer list. An ordinary miss keeps
+		// the wording it had before this fix.
 		const refusal = notFoundRefusal("somebody", ["01a2324f"]);
 		expect(refusal).not.toContain("git object");
-		expect(refusal).toContain("Live peers: 01a2324f.");
+		expect(refusal).not.toContain("Live peers");
 		expect(refusal).toContain(TARGET_FORMS);
 	});
 
@@ -68,7 +68,7 @@ describe("notFoundRefusal", () => {
 	test("a printable non-ASCII peer name stays readable", () => {
 		// A session named "equipe" is a valid peer name, so the refusal must
 		// list it exactly: a name the reader cannot target is no help.
-		const refusal = notFoundRefusal("nobody", ["équipe", "01a2324f"]);
+		const refusal = notFoundRefusal("d08bff32", ["équipe", "01a2324f"]);
 		expect(refusal).toContain("Live peers: équipe, 01a2324f.");
 		expect(refusal).not.toContain("?quipe");
 	});
@@ -80,7 +80,7 @@ describe("notFoundRefusal", () => {
 		const refusal = notFoundRefusal("x".repeat(5000), ["01a2324f", "01a23e37"]);
 		expect(refusal.length).toBeLessThanOrEqual(4096);
 		expect(refusal).toContain(TARGET_FORMS);
-		expect(refusal).toContain("Live peers:");
+		expect(refusal).toContain("x".repeat(120) + "...");
 	});
 
 	test("the refusal always fits the protocol's error limit", () => {

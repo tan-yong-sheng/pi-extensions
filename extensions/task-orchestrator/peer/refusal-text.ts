@@ -88,17 +88,19 @@ export function notFoundRefusal(target: string, livePeers?: readonly string[]): 
 			? wanted
 			: `${wanted.slice(0, MAX_TARGET_LENGTH)}...`;
 	const head = `No live peer matches "${echoed}".`;
-	const note = looksLikeGitObject(wanted)
+	const gitShaped = looksLikeGitObject(wanted);
+	const note = gitShaped
 		? " This target was NOT interpreted as a git object — " +
 			"no commit, branch or ref was looked up. Peer targets are session ids (like \"01a2324f\") or " +
 			"instance refs (like \"a1b2c3d4\")."
-		: // A plainly mistyped name keeps the SHORT refusal: it does not get
-		// the git-object lecture. It still lists the live peers, because
-		// naming who the reader could have meant is the point of the list.
-		"";
+		: // A plainly mistyped name keeps the SHORT refusal it has always had:
+			// no git-object lecture, and no live-peer list either. Extending the
+			// list to every miss would change established user-facing wording,
+			// which is not what this fix is for.
+			"";
 	// The accepted forms always fit; the live-peer list is trimmed to the
 	// remaining budget so a long list never costs the grammar.
 	const budget = MAX_REFUSAL_LENGTH - head.length - note.length - TARGET_FORMS.length - 1;
-	const live = livePeerSuffix(livePeers, budget);
+	const live = gitShaped ? livePeerSuffix(livePeers, budget) : "";
 	return `${head}${note}${live} ${TARGET_FORMS}`;
 }
