@@ -203,19 +203,30 @@ describe("dcg binary override - the resolution property", () => {
 		// A positive override must not outlive its binary: if the file is
 		// moved or uninstalled mid session, handing the stale path to
 		// `spawn` fails ENOENT, the decision settles as UNAVAILABLE, and the
-		// guard fails open - the deny-to-allow this PR exists to close.
+		// guard fails open - the deny-to-allow this PR exists to close. A
+		// miss is cached for the same brief window a missing dcg gets, since
+		// resolving a bare name ends in a `which` spawn.
 		let resolvable = true;
+		let currentTime = 1_000;
 		const lookup = createDcgBinResolver(
 			() => "/usr/bin/dcg",
-			() => 1_000,
+			() => currentTime,
 			() => "/opt/dcg/dcg",
 			() => (resolvable ? "/opt/dcg/dcg" : null),
 		);
 
+		// Never cached: the moment the file stops resolving, the override is
+		// dropped and the ordinary lookup takes over.
 		expect(lookup()).toBe("/opt/dcg/dcg");
 		resolvable = false;
 		expect(lookup()).toBe("/usr/bin/dcg");
+
+		// The miss is held briefly so a broken override does not cost a
+		// spawn on every bash call...
 		resolvable = true;
+		expect(lookup()).toBe("/usr/bin/dcg");
+		// ...but the window ends, and a fixed override is picked up.
+		currentTime += 60_000;
 		expect(lookup()).toBe("/opt/dcg/dcg");
 	});
 });

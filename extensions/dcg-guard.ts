@@ -91,6 +91,7 @@ export function createDcgBinResolver(
 ): () => string {
   let resolvedBin: string | null = null;
   let missedAt = 0;
+  let overrideMissed: { key: string; at: number } | null = null;
 
   return () => {
     const override = readOverride()?.trim();
@@ -101,11 +102,18 @@ export function createDcgBinResolver(
     // allow. The guard is meant to fail open when dcg is NOT INSTALLED;
     // a mistyped path is a different mistake and must not disable the gate.
     if (override) {
-      // Not memoised: a positive result would outlive a binary that was moved
-      // or uninstalled and then be handed to `spawn`, which fails open. The
-      // check is a `stat`, and only a bare-name override reaches a PATH scan.
-      const found = resolveOverridePath(override);
-      if (found !== null) return found;
+      // Only a miss is cached. A positive result must not outlive its binary:
+      // `spawn` would then fail, the decision would settle as UNAVAILABLE and
+      // the guard would grant the command. A miss, though, costs a `which`
+      // spawn (four `where.exe` on Windows), so repeating it on every bash
+      // call is wasteful - it gets the same brief window a missing dcg gets.
+      const currentTime = now();
+      const missed = overrideMissed;
+      if (missed === null || missed.key !== override || currentTime - missed.at >= MISS_RETRY_MS) {
+        const found = resolveOverridePath(override);
+        overrideMissed = found === null ? { key: override, at: currentTime } : null;
+        if (found !== null) return found;
+      }
     }
     if (resolvedBin !== null) return resolvedBin;
     // A miss is cached briefly rather than forever: `resolveExecutable` ends in
