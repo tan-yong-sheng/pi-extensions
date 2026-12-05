@@ -672,15 +672,23 @@ export default function protectGitBranches(
       // Reuse the command's own git globals so `-C`/`--git-dir` targets
       // are judged by the repo they point at, not the session cwd.
       // Passed as argv (no shell), so this cannot reintroduce injection.
+      //
+      // Ask for the FULLY QUALIFIED ref. `symbolic-ref --short` answers the
+      // shortest UNAMBIGUOUS name, so a tag named `main` makes it answer
+      // `heads/main` - which is not in the protected set, and a direct commit
+      // to protected `main` would be allowed.
       const result = await runGit({ cwd: site.cwd }, [
         ...site.globals,
         "symbolic-ref",
         "--quiet",
-        "--short",
         "HEAD",
       ]);
       if (result.code !== 0) continue;
-      const branch = result.stdout.trim();
+      const ref = result.stdout.trim();
+      // Only a branch ref names a branch; a tag or a remote ref means HEAD
+      // is not on a branch at all.
+      if (!ref.startsWith("refs/heads/")) continue;
+      const branch = ref.slice("refs/heads/".length);
       if (branch && protectedBranches.has(branch)) {
         return {
           block: true,
