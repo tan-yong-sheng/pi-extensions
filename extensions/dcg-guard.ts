@@ -15,6 +15,7 @@ import {
 	resolveExecutable,
 	resolveOnPath,
 	isRunnable,
+	isWindowsRunnable,
 	windowsExecutablePath,
 } from "./lib/resolve-bin.ts";
 import { dcgInput } from "./lib/dcg-input.ts";
@@ -62,7 +63,12 @@ export function resolveOverride(override: string, platform: string = process.pla
     ? override.includes("/") || override.includes("\\") || /^[A-Za-z]:/.test(override)
     : override.includes("/");
   if (isPath) return runnablePath(override, windows);
-  const found = resolveOnPath({ names: override });
+  // Keep searching past a candidate Windows cannot run: a `.cmd` earlier on
+  // PATH must not hide the `.exe` behind it, or the guard fails open.
+  const found = resolveOnPath({
+    names: override,
+    accept: windows ? (path) => isWindowsRunnable(path) : undefined,
+  });
   return found === null ? null : runnablePath(found, windows);
 }
 

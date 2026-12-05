@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDcgBinResolver, resolveOverride } from "../dcg-guard.ts";
-import { hasRunnableExtension, isPeImage } from "../lib/resolve-bin.ts";
+import { hasRunnableExtension, isPeImage, resolveOnPath } from "../lib/resolve-bin.ts";
 
 /**
  * A minimal PE image: the `MZ` DOS header, the `e_lfanew` offset, and the
@@ -348,6 +348,45 @@ describe("dcg binary override - the Windows rule", () => {
 			expect(resolveOverride(data, "linux")).toBe(data);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps searching PATH past a candidate the consumer rejects", () => {
+		// `where.exe` lists every match in PATH order. A caller whose spawn
+		// rules reject the first match (on Windows a `.cmd`, which needs
+		// `cmd.exe`) must be able to keep searching: taking that hit, rejecting
+		// it, and giving up would report "not found" and fail open while a
+		// runnable copy sits right behind it.
+		//
+		// The two entries share one literal name so the lookup finds both on
+		// any host; Windows adds its extension variants on top of this.
+		const first = mkdtempSync(join(tmpdir(), "dcg-win-a-"));
+		const second = mkdtempSync(join(tmpdir(), "dcg-win-b-"));
+		try {
+			const rejected = join(first, "dcg-nightly");
+			const accepted = join(second, "dcg-nightly");
+			writeFileSync(rejected, "not runnable\n");
+			chmodSync(rejected, 0o755);
+			writeFileSync(accepted, "runnable\n");
+			chmodSync(accepted, 0o755);
+			const savedPath = process.env.PATH;
+			process.env.PATH = `${first}:${second}:${savedPath ?? ""}`;
+			try {
+				// Without the filter the first PATH entry wins.
+				expect(resolveOnPath({ names: "dcg-nightly" })).toBe(rejected);
+				// With it, the search continues past the rejected entry.
+				expect(
+					resolveOnPath({
+						names: "dcg-nightly",
+						accept: (path) => path !== rejected,
+					}),
+				).toBe(accepted);
+			} finally {
+				process.env.PATH = savedPath;
+			}
+		} finally {
+			rmSync(first, { recursive: true, force: true });
+			rmSync(second, { recursive: true, force: true });
 		}
 	});
 

@@ -16,6 +16,16 @@ export interface ResolveExecutableOptions {
 	 * keeps the resolution honest for such a consumer.
 	 */
 	pathOnly?: boolean;
+	/**
+	 * Reject a candidate the consumer cannot actually use, and keep searching.
+	 *
+	 * PATH lookup returns the first file it finds, which on Windows may be a
+	 * batch file (`.cmd`) that a spawn without a shell cannot launch. Without
+	 * this the caller would take that first hit, reject it, and give up -
+	 * reporting "not found" even though a runnable copy sits later on PATH.
+	 * Returning true keeps the candidate; returning false continues the search.
+	 */
+	accept?: (path: string) => boolean;
 }
 
 function commandNames(names: string | readonly string[]): string[] {
@@ -171,7 +181,7 @@ function platformBinDirs(): string[] {
 	return dirs;
 }
 
-function pathLookup(name: string): string | null {
+function pathLookup(name: string, accept: (path: string) => boolean): string | null {
 	const resolver = process.platform === "win32" ? "where.exe" : "which";
 	try {
 		const output = execFileSync(resolver, [name], {
@@ -181,7 +191,7 @@ function pathLookup(name: string): string | null {
 		});
 		for (const line of output.split(/\r?\n/)) {
 			const candidate = line.trim();
-			if (candidate && isRunnable(candidate)) return candidate;
+			if (candidate && isRunnable(candidate) && accept(candidate)) return candidate;
 		}
 	} catch {
 		// PATH lookup is best effort. Explicit candidates remain deterministic.
@@ -198,10 +208,11 @@ export function resolveExecutable(
 	options: ResolveExecutableOptions,
 ): string | null {
 	const names = commandNames(options.names);
+	const accept = options.accept ?? (() => true);
 	const override = options.envVar
 		? process.env[options.envVar]?.trim()
 		: undefined;
-	if (override && isRunnable(override)) return override;
+	if (override && isRunnable(override) && accept(override)) return override;
 
 	const candidates = options.pathOnly
 		? []
@@ -210,16 +221,16 @@ export function resolveExecutable(
 				...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
 			];
 	for (const candidate of candidates) {
-		if (isRunnable(candidate)) return candidate;
+		if (isRunnable(candidate) && accept(candidate)) return candidate;
 	}
 
 	const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
 	for (const name of names) {
 		for (const dir of pathEntries) {
 			const candidate = join(dir, name);
-			if (isRunnable(candidate)) return candidate;
+			if (isRunnable(candidate) && accept(candidate)) return candidate;
 		}
-		const resolved = pathLookup(name);
+		const resolved = pathLookup(name, accept);
 		if (resolved) return resolved;
 	}
 	return null;
