@@ -287,32 +287,33 @@ describe("findMergeSites", () => {
     expect(sites[0].bypassRules).toBe(true);
   });
 
-  it("refuses the asynchronous merge route until stack support lands", () => {
+  it("allows the asynchronous merge endpoint for stack checking", () => {
     const sites = findMergeSites(
       "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234",
       cwd,
     );
     expect(sites).toHaveLength(1);
-    expect(sites[0].unverifiable).toContain("merge-async");
+    expect(sites[0].asyncMerge).toBe(true);
+    expect(sites[0].unverifiable).toBeUndefined();
   });
 
-  it("refuses merge-async endpoints with query parameters", () => {
+  it("parses merge-async endpoints with query parameters", () => {
     const sites = findMergeSites(
       "gh api -X PUT 'repos/o/r/pulls/5/merge-async?foo=bar'",
       cwd,
     );
     expect(sites).toHaveLength(1);
-    expect(sites[0].unverifiable).toContain("merge-async");
+    expect(sites[0].asyncMerge).toBe(true);
+    expect(sites[0].unverifiable).toBeUndefined();
   });
 
-  it("refuses an absolute merge-async URL without exposing URL credentials", () => {
+  it("accepts an absolute merge-async URL without exposing URL credentials", () => {
     const username = "url-user";
     const password = "not-a-secret-test-value";
     const endpoint = `https://${username}:${password}@ghe.example.com/repos/o/r/pulls/5/merge-async`;
     const sites = findMergeSites(`gh api -X PUT "${endpoint}"`, cwd);
     expect(sites).toHaveLength(1);
-    expect(sites[0].unverifiable).toContain("merge-async");
-    expect(sites[0].label).toBe("gh api REST merge-async");
+    expect(sites[0].unverifiable).toContain("non-github.com host");
     expect(sites[0].label).not.toContain(username);
     expect(sites[0].label).not.toContain(password);
   });
