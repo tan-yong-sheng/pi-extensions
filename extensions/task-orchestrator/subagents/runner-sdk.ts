@@ -37,6 +37,7 @@ import {
 	readFileSync,
 	readdirSync,
 	readlinkSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 } from "node:fs";
@@ -51,10 +52,18 @@ const SUPPORTED_LAYOUT = "releases-v1";
 /** The package-manager layout marker written by Pi's managed installer. */
 const MANAGED_MARKER = "managed-install.json";
 
+/** The marker fields a managed install must carry. A marker that is present
+ * but incomplete names an install this module does not understand, so it is
+ * not treated as "no opinion". */
+const MANAGED_MARKER_KIND = "pi-managed-install";
+const MANAGED_MARKER_SCHEMA = 1;
+
 /** Same charset the launcher validates before interpolating the version
  * into a path, so a corrupt version file can never escape the releases
- * directory. */
-const VERSION_RE = /^[0-9A-Za-z._+-]+$/;
+ * directory. The launcher also rejects the relative path segments `.` and
+ * `..`; this regex must do the same, because `path.join(root, "releases",
+ * "..")` resolves OUTSIDE `releases` while still matching the charset. */
+const VERSION_RE = /^(?!\.{1,2}$)[0-9A-Za-z._+-]+$/;
 
 /** The `@earendil-works` scope directory the child imports from. */
 const SDK_SCOPE = "@earendil-works";
@@ -71,6 +80,9 @@ export interface EnsureSdkLinksResult {
 	/** Entries left alone because they were already a real directory or a
 	 * correct symlink. */
 	kept?: string[];
+	/** Managed aliases removed because the current release no longer ships
+	 * that package. */
+	removed?: string[];
 }
 
 /** The repository/package root that owns `node_modules`: three levels above
@@ -81,15 +93,29 @@ export function packageRoot(): string {
 
 /** Read the managed layout marker, best-effort. Absent means "no opinion"
  * (the launcher itself does not require it); a present-but-different layout
- * is what makes us refuse. */
+ * is what makes us refuse.
+ *
+ * Returns the layout string when the marker is valid, `null` when there is
+ * no marker at all, and the empty string when a marker EXISTS but does not
+ * describe a managed install this module understands. An empty string is
+ * different from `null` on purpose: "no marker" may still be a valid
+ * install, but "malformed marker" is an unrecognized install and must
+ * no-op. */
 function managedLayout(managedRoot: string): string | null {
 	const marker = path.join(managedRoot, MANAGED_MARKER);
 	if (!existsSync(marker)) return null;
 	try {
-		const parsed = JSON.parse(readFileSync(marker, "utf8")) as { layout?: unknown };
-		return typeof parsed.layout === "string" ? parsed.layout : null;
+		const parsed = JSON.parse(readFileSync(marker, "utf8")) as {
+			kind?: unknown;
+			schemaVersion?: unknown;
+			layout?: unknown;
+		};
+		if (parsed.kind !== MANAGED_MARKER_KIND) return "";
+		if (parsed.schemaVersion !== MANAGED_MARKER_SCHEMA) return "";
+		if (typeof parsed.layout !== "string") return "";
+		return parsed.layout;
 	} catch {
-		return null;
+		return "";
 	}
 }
 
@@ -130,7 +156,7 @@ export function ensureRunnerSdkLinks(
 
 		const layout = managedLayout(managedRoot);
 		if (layout !== null && layout !== SUPPORTED_LAYOUT) {
-			return { ok: false, reason: `unsupported managed layout: ${layout}` };
+			return { ok: false, reason: `unsupported managed layout: ${layout || "invalid marker"}` };
 		}
 
 		let version: string;
@@ -152,6 +178,7 @@ export function ensureRunnerSdkLinks(
 
 		const linked: string[] = [];
 		const kept: string[] = [];
+		const releasesRoot = path.join(managedRoot, "releases") + path.sep;
 		for (const name of names) {
 			const target = path.join(source, name);
 			const link = path.join(destination, name);
@@ -167,13 +194,40 @@ export function ensureRunnerSdkLinks(
 						kept.push(name);
 						continue;
 					}
-					// Stale alias (an earlier Pi version) — repoint it.
+					// Only a link THIS module owns may be repointed: one whose
+					// target sits under `<managedRoot>/releases/`. A symlink the
+					// user or a workspace manager created points somewhere
+					// else on purpose, and rewiring it would silently break
+					// their setup — the same reason a real directory is kept.
+					if (current !== null && !path.resolve(current).startsWith(releasesRoot)) {
+						kept.push(name);
+						continue;
+					}
+					// Stale alias (an earlier Pi version) — repoint it. The new
+					// link is created beside the old one and renamed over it,
+					// so a failure leaves the old alias intact rather than
+					// leaving no alias at all.
 					try {
-						rmSync(link, { force: true });
-						symlinkSync(target, link);
+						const temp = link + ".tmp-" + process.pid;
+						try {
+							rmSync(temp, { force: true });
+						} catch {
+							// A leftover temp from an earlier run: ignore.
+						}
+						symlinkSync(target, temp);
+						renameSync(temp, link);
 						linked.push(name);
 					} catch {
-						kept.push(name);
+						// The alias is gone (or was never replaced) and the
+						// child will fail to resolve it. Report the failure
+						// instead of claiming success.
+						return {
+							ok: false,
+							reason: `could not repoint ${name}`,
+							version,
+							linked,
+							kept,
+						};
 					}
 					continue;
 				}
@@ -195,6 +249,33 @@ export function ensureRunnerSdkLinks(
 				kept.push(name);
 			}
 		}
+
+		// Reconcile aliases this module owns whose package is no longer in the
+		// current release. Without this, a package dropped by a later Pi
+		// release keeps its old alias and stays resolvable from an SDK that
+		// no longer ships it. Only links pointing INTO the managed releases
+		// tree are removed: a real directory or a user's own symlink stays.
+		const removed: string[] = [];
+		for (const name of entryNames(destination)) {
+			if (names.includes(name)) continue;
+			const link = path.join(destination, name);
+			if (!isSymlink(link)) continue;
+			let current: string | null = null;
+			try {
+				current = readlinkSync(link);
+			} catch {
+				current = null;
+			}
+			if (current === null) continue;
+			if (!path.resolve(current).startsWith(releasesRoot)) continue;
+			try {
+				rmSync(link, { force: true });
+				removed.push(name);
+			} catch {
+				// Leave it: a stale alias is better than a failed ensure.
+			}
+		}
+		if (removed.length > 0) return { ok: true, version, linked, kept, removed };
 		return { ok: true, version, linked, kept };
 	} catch (error) {
 		return { ok: false, reason: error instanceof Error ? error.message : String(error) };

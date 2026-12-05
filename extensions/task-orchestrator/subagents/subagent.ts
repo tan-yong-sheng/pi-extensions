@@ -949,7 +949,18 @@ export async function runSingleAgentBackground(
 	// runner-sdk.ts). Best-effort: when it cannot act (a dev checkout or
 	// npm/Nix install already has the modules) it is a no-op, and a failure
 	// only surfaces as a clear ERR_MODULE_NOT_FOUND in the child.
-	ensureRunnerSdkLinks();
+	//
+	// Inside a managed install the failure means the child WILL die with
+	// ERR_MODULE_NOT_FOUND and nothing else says why, so surface the reason
+	// here. Outside one there is nothing to warn about: the modules come
+	// from the dev checkout or the npm peer copy and no alias was needed.
+	const sdkLinks = ensureRunnerSdkLinks();
+	if (!sdkLinks.ok && process.env.PI_MANAGED_INSTALL_ROOT) {
+		ctx.ui.notify(
+			`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
+			"warning",
+		);
+	}
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
 	const groupNames = sessionGroups(sessionId);

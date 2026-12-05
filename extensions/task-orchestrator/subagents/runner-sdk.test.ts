@@ -106,7 +106,13 @@ describe("ensureRunnerSdkLinks", () => {
 			const dest = path.join(pkg, "node_modules", "@earendil-works");
 			fs.mkdirSync(dest, { recursive: true });
 			const stale = path.join(dest, "pi-ai");
-			fs.symlinkSync("/nonexistent/releases/1.7.0/pi-ai", stale);
+			// A real stale alias points into the managed releases tree (an
+			// earlier Pi version), which is what this module owns and may
+			// repoint.
+			fs.symlinkSync(
+				path.join(managed, "releases", "1.7.0", "node_modules", "@earendil-works", "pi-ai"),
+				stale,
+			);
 
 			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
 
@@ -188,6 +194,104 @@ describe("ensureRunnerSdkLinks", () => {
 			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
 			expect(result.ok).toBe(false);
 			expect(result.reason).toContain("SDK not found");
+		});
+	});
+	test("refuses a version of '.' or '..' that would escape the releases directory", () => {
+		// `path.join(root, "releases", "..")` resolves OUTSIDE releases while
+		// still matching the launcher's charset, so the charset alone is not
+		// the guarantee the comment claims.
+		for (const version of [".", ".."]) {
+			withTmp((dir) => {
+				const managed = fakeManaged(dir);
+				fs.writeFileSync(path.join(managed, "current-version"), `${version}\n`);
+				const pkg = fakePackage(dir);
+				const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+				expect(result.ok).toBe(false);
+				expect(result.reason).toContain("invalid version");
+				expect(fs.existsSync(path.join(pkg, "node_modules"))).toBe(false);
+			});
+		}
+	});
+
+	test("keeps a symlink the user created outside the managed releases tree", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			const dest = path.join(pkg, "node_modules", "@earendil-works");
+			fs.mkdirSync(dest, { recursive: true });
+			// A workspace link the user made on purpose, pointing elsewhere.
+			const own = path.join(dir, "my-pi-ai");
+			fs.mkdirSync(own, { recursive: true });
+			const link = path.join(dest, "pi-ai");
+			fs.symlinkSync(own, link);
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(result.kept).toContain("pi-ai");
+			// The user's link is untouched, still pointing at their own tree.
+			expect(fs.readlinkSync(link)).toBe(own);
+		});
+	});
+
+	test("removes a managed alias for a package the current release dropped", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			const dest = path.join(pkg, "node_modules", "@earendil-works");
+			fs.mkdirSync(dest, { recursive: true });
+			// An alias from an earlier release for a package that is gone now.
+			const stale = path.join(dest, "pi-old");
+			fs.symlinkSync(path.join(managed, "releases", "1.7.0", "node_modules", "@earendil-works", "pi-old"), stale);
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(result.removed).toContain("pi-old");
+			expect(fs.existsSync(stale)).toBe(false);
+		});
+	});
+
+	test("keeps a real directory for a package the current release dropped", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			const dest = path.join(pkg, "node_modules", "@earendil-works");
+			fs.mkdirSync(dest, { recursive: true });
+			const real = path.join(dest, "pi-old");
+			fs.mkdirSync(real, { recursive: true });
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(true);
+			expect(fs.existsSync(real)).toBe(true);
+			expect(fs.lstatSync(real).isSymbolicLink()).toBe(false);
+		});
+	});
+
+	test("refuses an install whose managed-install.json marker is malformed", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			fs.writeFileSync(path.join(managed, "managed-install.json"), "{ not json");
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("unsupported managed layout");
+			expect(fs.existsSync(path.join(pkg, "node_modules"))).toBe(false);
+		});
+	});
+
+	test("refuses an install whose marker is missing its kind or schema", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir);
+			fs.writeFileSync(
+				path.join(managed, "managed-install.json"),
+				JSON.stringify({ layout: "releases-v1" }),
+			);
+			const pkg = fakePackage(dir);
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("unsupported managed layout");
 		});
 	});
 });
