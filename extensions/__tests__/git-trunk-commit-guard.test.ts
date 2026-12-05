@@ -498,4 +498,36 @@ describe("the registered handler - a same-named tag does not unprotect a branch"
     expect(decision?.block).toBe(true);
     expect(decision?.reason).toContain("protected");
   });
+
+  it("does not block when HEAD is not a branch ref", async () => {
+    // Only `refs/heads/` names a branch. A HEAD pointing at a tag (or any
+    // other ref) is not on a protected branch, so the commit is left alone -
+    // the guard must not invent a branch name for it.
+    const runGit = async (): Promise<ExecResult> => ({
+      stdout: "refs/tags/main\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+      truncated: false,
+    });
+
+    let handler:
+      | ((event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(
+        name: string,
+        h: (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>,
+      ) {
+        if (name === "tool_call") handler = h;
+      },
+    };
+    protectGitBranches(pi as never, runGit as never);
+
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git commit -m hi" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBeUndefined();
+  });
 });
