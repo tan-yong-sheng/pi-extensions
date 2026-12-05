@@ -336,3 +336,90 @@ describe("ensureRunnerSdkLinks", () => {
 		});
 	});
 });
+
+	describe("ownership checks resolve a link from its own directory", () => {
+		test("keeps a relative user link that only looks owned from some other cwd", () => {
+			withTmp((dir) => {
+				const managed = fakeManaged(dir, "1.8.0");
+				const pkg = fakePackage(dir);
+				const dest = path.join(pkg, "node_modules", "@earendil-works");
+				fs.mkdirSync(dest, { recursive: true });
+				const link = path.join(dest, "pi-ai");
+				// A relative target. Read from `dest` it lands in the user's own
+				// tree; read from `managed` (the cwd below) the same text resolves
+				// under releases/, so a cwd-based ownership check calls it an
+				// alias of ours and repoints the user's link.
+				const relative = path.join("releases", "1.7.0", "node_modules", "@earendil-works", "pi-ai");
+				fs.symlinkSync(relative, link);
+
+				const before = process.cwd();
+				process.chdir(managed);
+				try {
+					const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+					expect(result.ok).toBe(true);
+					expect(result.kept).toContain("pi-ai");
+					expect(result.linked).not.toContain("pi-ai");
+					// Still the user's relative link, not repointed at the release.
+					expect(fs.readlinkSync(link)).toBe(relative);
+				} finally {
+					process.chdir(before);
+				}
+			});
+		});
+
+		test("still repoints a relative alias this module owns", () => {
+			withTmp((dir) => {
+				const managed = fakeManaged(dir, "1.8.0");
+				const pkg = fakePackage(dir);
+				const dest = path.join(pkg, "node_modules", "@earendil-works");
+				fs.mkdirSync(dest, { recursive: true });
+				const link = path.join(dest, "pi-ai");
+				fs.symlinkSync(
+					path.relative(dest, path.join(managed, "releases", "1.7.0", "node_modules", "@earendil-works", "pi-ai")),
+					link,
+				);
+
+				const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+				expect(result.ok).toBe(true);
+				expect(result.linked).toContain("pi-ai");
+				expect(fs.readlinkSync(link)).toBe(
+					path.join(managed, "releases", "1.8.0", "node_modules", "@earendil-works", "pi-ai"),
+				);
+			});
+		});
+	});
+
+	describe("reason text is safe to show", () => {
+		test("strips escapes and folds a hostile version file to one line", () => {
+			withTmp((dir) => {
+				const managed = fakeManaged(dir);
+				fs.writeFileSync(
+					path.join(managed, "current-version"),
+					"\u001b[31mevil\u001b[0m\nforged line\n",
+				);
+				const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, fakePackage(dir));
+				expect(result.ok).toBe(false);
+				expect(result.reason).not.toContain("\u001b");
+				expect(result.reason).not.toContain("\n");
+				expect(result.reason).toBe("invalid version: evil forged line");
+			});
+		});
+
+		test("strips escapes from a hostile layout marker", () => {
+			withTmp((dir) => {
+				const managed = path.join(dir, "install");
+				fs.mkdirSync(managed, { recursive: true });
+				fs.writeFileSync(path.join(managed, "current-version"), "1.8.0\n");
+				fs.writeFileSync(
+					path.join(managed, "managed-install.json"),
+					JSON.stringify({ kind: "pi-managed-install", schemaVersion: 1, layout: "\u001b]0;pwned\u0007bad" }),
+				);
+				const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, fakePackage(dir));
+				expect(result.ok).toBe(false);
+				expect(result.reason).toContain("unsupported managed layout");
+				expect(result.reason).not.toContain("\u001b");
+				expect(result.reason).not.toContain("\u0007");
+			});
+		});
+	});

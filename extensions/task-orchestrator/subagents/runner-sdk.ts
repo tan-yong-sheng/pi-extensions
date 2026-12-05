@@ -44,6 +44,15 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
+
+/** Reason strings reach `ctx.ui.notify`, which is a terminal, and `version`,
+ * `layout` and directory entries come from files and listings a managed
+ * install controls. Strip escapes and fold to one line so they cannot drive
+ * the terminal or forge extra lines. */
+function safeText(value: string): string {
+	return stripTerminalEscapes(value).replace(/\s+/g, " ").trim();
+}
 
 /** The only managed-install layout this module understands. A different
  * layout means the on-disk shape changed and guessing would be worse than
@@ -157,7 +166,7 @@ export function ensureRunnerSdkLinks(
 
 		const layout = managedLayout(managedRoot);
 		if (layout !== null && layout !== SUPPORTED_LAYOUT) {
-			return { ok: false, reason: `unsupported managed layout: ${layout || "invalid marker"}` };
+			return { ok: false, reason: `unsupported managed layout: ${safeText(layout || "invalid marker")}` };
 		}
 
 		let version: string;
@@ -166,13 +175,13 @@ export function ensureRunnerSdkLinks(
 		} catch {
 			return { ok: false, reason: "no current-version" };
 		}
-		if (!VERSION_RE.test(version)) return { ok: false, reason: `invalid version: ${version}` };
+		if (!VERSION_RE.test(version)) return { ok: false, reason: `invalid version: ${safeText(version)}` };
 
 		const source = path.join(managedRoot, "releases", version, "node_modules", SDK_SCOPE);
-		if (!existsSync(source)) return { ok: false, reason: `SDK not found at ${source}`, version };
+		if (!existsSync(source)) return { ok: false, reason: `SDK not found at ${safeText(source)}`, version };
 
 		const names = entryNames(source);
-		if (names.length === 0) return { ok: false, reason: `no SDK packages at ${source}`, version };
+		if (names.length === 0) return { ok: false, reason: `no SDK packages at ${safeText(source)}`, version };
 
 		const destination = path.join(root, "node_modules", SDK_SCOPE);
 		// A symlinked `node_modules` (or scope dir) is someone's deliberate
@@ -181,14 +190,21 @@ export function ensureRunnerSdkLinks(
 		// rather than follow it.
 		for (const parent of [path.join(root, "node_modules"), destination]) {
 			if (isSymlink(parent)) {
-				return { ok: false, reason: `destination parent is a symlink: ${parent}` };
+				return { ok: false, reason: `destination parent is a symlink: ${safeText(parent)}` };
 			}
 		}
 		mkdirSync(destination, { recursive: true });
 
 		const linked: string[] = [];
 		const kept: string[] = [];
-		const releasesRoot = path.join(managedRoot, "releases") + path.sep;
+		const releasesRoot = path.resolve(managedRoot, "releases") + path.sep;
+		// A link's stored target is relative to the LINK's directory, not to
+		// the process cwd. Resolving it against cwd (as a bare
+		// path.resolve(current) does) misjudges a relative user symlink whose
+		// text happens to travel under releases/ from wherever we were
+		// started, and we would then repoint or unlink their link.
+		const pointsIntoReleases = (link: string, stored: string): boolean =>
+			path.resolve(path.dirname(link), stored).startsWith(releasesRoot);
 		for (const name of names) {
 			const target = path.join(source, name);
 			const link = path.join(destination, name);
@@ -209,7 +225,7 @@ export function ensureRunnerSdkLinks(
 					// user or a workspace manager created points somewhere
 					// else on purpose, and rewiring it would silently break
 					// their setup — the same reason a real directory is kept.
-					if (current !== null && !path.resolve(current).startsWith(releasesRoot)) {
+					if (current !== null && !pointsIntoReleases(link, current)) {
 						kept.push(name);
 						continue;
 					}
@@ -233,7 +249,7 @@ export function ensureRunnerSdkLinks(
 						// instead of claiming success.
 						return {
 							ok: false,
-							reason: `could not repoint ${name}`,
+							reason: `could not repoint ${safeText(name)}`,
 							version,
 							linked,
 							kept,
@@ -254,7 +270,7 @@ export function ensureRunnerSdkLinks(
 				// A concurrent dispatch may have won the race; treat EEXIST as
 				// already-handled rather than failing the ensure.
 				if (!existsSync(link) && !isSymlink(link)) {
-					return { ok: false, reason: `could not link ${name}`, version, linked, kept };
+					return { ok: false, reason: `could not link ${safeText(name)}`, version, linked, kept };
 				}
 				kept.push(name);
 			}
@@ -277,7 +293,7 @@ export function ensureRunnerSdkLinks(
 				current = null;
 			}
 			if (current === null) continue;
-			if (!path.resolve(current).startsWith(releasesRoot)) continue;
+			if (!pointsIntoReleases(link, current)) continue;
 			try {
 				// unlinkSync, not rmSync: the entry is a symlink by the guard
 				// above, and unlink names that intent. rm would also work here

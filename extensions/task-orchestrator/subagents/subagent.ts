@@ -958,7 +958,8 @@ export async function runSingleAgentBackground(
 	if (!sdkLinks.ok && process.env.PI_MANAGED_INSTALL_ROOT) {
 		// Best-effort, like the pueue-missing warning above: a notify that
 		// throws (a harness without a UI, or a broken one) must not abort the
-		// dispatch the warning is only describing.
+		// dispatch the warning is only describing. `reason` is already
+		// stripped and folded to one line where runner-sdk.ts builds it.
 		try {
 			ctx.ui.notify(
 				`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
