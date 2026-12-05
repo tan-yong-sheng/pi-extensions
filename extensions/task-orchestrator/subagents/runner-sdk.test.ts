@@ -285,7 +285,11 @@ describe("ensureRunnerSdkLinks", () => {
 
 			expect(result.ok).toBe(true);
 			expect(result.removed).toContain("pi-old");
-			expect(fs.existsSync(stale)).toBe(false);
+			// Assert on the link entry itself. The alias is dangling (its
+			// 1.7.0 target is never created), so `existsSync` stats the
+			// missing target and is false even when the link is still on
+			// disk - the test would pass with reconcile broken.
+			expect(() => fs.lstatSync(stale)).toThrow();
 		});
 	});
 

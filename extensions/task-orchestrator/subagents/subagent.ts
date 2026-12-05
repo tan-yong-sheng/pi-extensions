@@ -956,10 +956,15 @@ export async function runSingleAgentBackground(
 	// from the dev checkout or the npm peer copy and no alias was needed.
 	const sdkLinks = ensureRunnerSdkLinks();
 	if (!sdkLinks.ok && process.env.PI_MANAGED_INSTALL_ROOT) {
-		ctx.ui.notify(
-			`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
-			"warning",
-		);
+		// Best-effort, like the pueue-missing warning above: a notify that
+		// throws (a harness without a UI, or a broken one) must not abort the
+		// dispatch the warning is only describing.
+		try {
+			ctx.ui.notify(
+				`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
+				"warning",
+			);
+		} catch {}
 	}
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();

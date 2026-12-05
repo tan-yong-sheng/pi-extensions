@@ -40,6 +40,7 @@ import {
 	renameSync,
 	rmSync,
 	symlinkSync,
+	unlinkSync,
 } from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -278,7 +279,12 @@ export function ensureRunnerSdkLinks(
 			if (current === null) continue;
 			if (!path.resolve(current).startsWith(releasesRoot)) continue;
 			try {
-				rmSync(link, { force: true });
+				// unlinkSync, not rmSync: the entry is a symlink by the guard
+				// above, and unlink names that intent. rm would also work here
+				// (it does not follow the link), but it is the recursive
+				// removal API, so reading it invites the question of whether it
+				// follows. unlink cannot.
+				unlinkSync(link);
 				removed.push(name);
 			} catch {
 				// Leave it: a stale alias is better than a failed ensure.
