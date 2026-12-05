@@ -6,12 +6,14 @@
 // file is copied by hand and maintained here. Fixes to the *rules* go to dcg;
 // fixes to this adapter go to this repo.
 import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, openSync, readSync } from "node:fs";
+import { basename, extname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
 import { boundedText, plainText } from "./lib/output-limits.ts";
-import { resolveExecutable, isRunnable } from "./lib/resolve-bin.ts";
+import { resolveExecutable, resolveOnPath, isRunnable } from "./lib/resolve-bin.ts";
 import { dcgInput } from "./lib/dcg-input.ts";
 
 /** How long a failed lookup is trusted before resolving again, in ms. */
@@ -32,30 +34,125 @@ const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
 const DCG_NAME = DCG?.name ?? "dcg";
 
 /**
+ * Whether a file name carries an extension Windows runs.
+ *
+ * `PATHEXT` lists the script and command types the shell executes, so a
+ * `.exe` or `.cmd` file runs and a `.txt` file does not.
+ */
+export function hasRunnableExtension(extension: string, pathext?: string): boolean {
+  const suffix = extension.toLowerCase();
+  if (suffix === "") return false;
+  const list = (pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter(Boolean);
+  return list.includes(suffix);
+}
+
+/**
+ * Whether a file starts with the PE header Windows executables carry.
+ *
+ * A PE binary runs whatever its extension is, so the header is the check that
+ * does not depend on the name.
+ */
+export function isPeImage(header: Buffer): boolean {
+  return header.length >= 2 && header[0] === 0x4d && header[1] === 0x5a;
+}
+
+/**
+ * Whether Windows would run this file.
+ *
+ * `isRunnable` proves only that a file exists there (Node's `X_OK` is a no-op
+ * on Windows), while `spawn` needs something it can execute: a PE binary, or
+ * a script type the shell runs. A plain data file would pass the existence
+ * check and then fail to launch, so the file has to be checked further.
+ */
+function isWindowsRunnable(path: string): boolean {
+  if (hasRunnableExtension(extname(basename(path)))) return true;
+  // A PE binary runs whatever its extension is, so check the header.
+  try {
+    const handle = openSync(path, "r");
+    try {
+      const header = Buffer.alloc(2);
+      const read = readSync(handle, header, 0, 2, 0);
+      return isPeImage(header.subarray(0, read));
+    } finally {
+      closeSync(handle);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve an explicit `DCG_BIN` override the way `spawn` would.
+ *
+ * The override may be a path (absolute or relative to the cwd) or a bare
+ * command name. A path is used only if it is runnable; a bare name is looked
+ * up on PATH, because that is what `spawn` does with it. Anything else - a
+ * mistyped path, or a name that is on no PATH entry - resolves to null, so
+ * the caller falls through to the normal lookup instead of handing `spawn` a
+ * binary that cannot run.
+ *
+ * On Windows `isRunnable` proves only that a file exists (see its doc), and
+ * `spawn` resolves a bare name through PATHEXT, so the resolved path must
+ * also be something Windows would run.
+ *
+ * `platform` is injected so the Windows rule is testable on any host.
+ */
+export function resolveOverride(override: string, platform: string = process.platform): string | null {
+  // A path separator makes it a path; without one it is a command name, which
+  // `spawn` resolves through PATH (and PATHEXT on Windows).
+  if (override.includes("/") || override.includes("\\")) {
+    if (!isRunnable(override)) return null;
+    if (platform === "win32" && !isWindowsRunnable(override)) return null;
+    return override;
+  }
+  const found = resolveOnPath({ names: override });
+  if (found === null) return null;
+  if (platform === "win32" && !isWindowsRunnable(found)) return null;
+  return found;
+}
+
+/**
  * Resolve dcg with a short negative cache so a missing binary does not cause a
  * synchronous PATH lookup on every bash call. An explicit `DCG_BIN` wins, but
- * only when it is actually runnable: a typo in the environment variable must
- * fall through to PATH rather than hand the guard an unrunnable path. The
- * injected clock and resolver keep the retry window directly testable.
+ * only when it actually resolves: a typo in the environment variable must fall
+ * through to PATH rather than hand the guard an unrunnable path. The injected
+ * clock, resolver and override reader keep the retry window directly testable.
  */
 export function createDcgBinResolver(
   resolve: typeof resolveExecutable = resolveExecutable,
   now: () => number = Date.now,
   readOverride: () => string | undefined = () => process.env[DCG_ENV_VAR],
-  isRunnableOverride: (path: string) => boolean = isRunnable,
+  resolveOverridePath: (override: string) => string | null = resolveOverride,
 ): () => string {
   let resolvedBin: string | null = null;
   let missedAt = 0;
+  let overrideMemo: { key: string; value: string | null; at: number } | null = null;
 
   return () => {
     const override = readOverride()?.trim();
-    // An override that cannot be run is treated as absent. Returning it
+    // An override that cannot be resolved is treated as absent. Returning it
     // verbatim would make `spawn` fail with ENOENT, the decision would
     // settle as UNAVAILABLE, and the guard would fail open - so one typo
     // in an environment variable would turn a hard deny into a silent
     // allow. The guard is meant to fail open when dcg is NOT INSTALLED;
     // a mistyped path is a different mistake and must not disable the gate.
-    if (override && isRunnableOverride(override)) return override;
+    if (override) {
+      // Memoised per override string: a PATH lookup that finds nothing ends
+      // in a `which` spawn, and the guard asks for the binary twice per bash
+      // call. A changed override is re-resolved, and a miss is retried after
+      // the same window a missing dcg gets, so an override that becomes
+      // valid later is picked up.
+      const currentTime = now();
+      const memo = overrideMemo;
+      if (memo !== null && memo.key === override && memo.value !== null) return memo.value;
+      if (memo === null || memo.key !== override || currentTime - memo.at >= MISS_RETRY_MS) {
+        overrideMemo = { key: override, value: resolveOverridePath(override), at: currentTime };
+        if (overrideMemo.value !== null) return overrideMemo.value;
+      }
+    }
     if (resolvedBin !== null) return resolvedBin;
     // A miss is cached briefly rather than forever: `resolveExecutable` ends in
     // a synchronous PATH lookup, and the guard asks for the binary twice per

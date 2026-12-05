@@ -35,6 +35,11 @@ function commandNames(names: string | readonly string[]): string[] {
 /**
  * Whether a path names a file that can actually be executed.
  *
+ * On POSIX this checks the executable bit. On Windows Node's `X_OK` is a
+ * no-op, so the check degrades to "the path exists and is a regular file" -
+ * it does NOT prove the file is something Windows would run. A caller that
+ * needs that guarantee has to check the file type itself.
+ *
  * Exported so callers that accept an explicit path override can check it
  * before using it, instead of handing a spawn call a path that cannot run.
  */

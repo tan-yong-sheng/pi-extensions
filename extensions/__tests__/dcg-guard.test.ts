@@ -446,6 +446,17 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
 });
 
 describe("dcg-guard: a typo in DCG_BIN does not disable the guard", () => {
+  const available = dcgResolves();
+  if (!available) {
+    // The end-to-end check needs a real dcg to judge the command with. The
+    // resolution property itself is covered unconditionally in
+    // `dcg-bin-resolution.test.ts`, so nothing is lost here.
+    it("skipped: dcg is not installed on this machine", () => {
+      expect(true).toBe(true);
+    });
+    return;
+  }
+
   it("does not let a mistyped override turn a deny into an allow", async () => {
     const saved = process.env.DCG_BIN;
     // A one-character typo in the override. Before the fix this path was
@@ -454,15 +465,8 @@ describe("dcg-guard: a typo in DCG_BIN does not disable the guard", () => {
     process.env.DCG_BIN = "/nonexistent/typo-dcg";
     try {
       const result = await decide("rm -rf ~/Documents");
-      if (dcgResolves()) {
-        // A real dcg was found, so the command is judged by it and denied.
-        expect(result.blocked).toBe(true);
-      } else {
-        // No dcg anywhere: the guard fails open rather than wedging the
-        // call. That is the documented behaviour, and it is only reachable
-        // after the mistyped override has been rejected.
-        expect(result.blocked).toBe(false);
-      }
+      // A real dcg was found, so the command is judged by it and denied.
+      expect(result.blocked).toBe(true);
     } finally {
       if (saved === undefined) delete process.env.DCG_BIN;
       else process.env.DCG_BIN = saved;
