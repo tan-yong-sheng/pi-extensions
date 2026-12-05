@@ -139,10 +139,18 @@ describe("merge routes that hide the merge", () => {
     expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
   });
 
-  it("refuses a GraphQL request with no inspectable query", () => {
+  it("refuses a GraphQL request with no inspectable query", async () => {
     const sites = findMergeSites("gh api graphql --input payload.json", cwd);
     expect(sites).toHaveLength(1);
     expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
+    let runnerCalled = false;
+    const verdict = await checkMergeTarget(sites[0], async () => {
+      runnerCalled = true;
+      throw new Error("the runner must not be called");
+    });
+    expect(verdict.allow).toBe(false);
+    expect(verdict.reasons.join(" ")).toContain("cannot be verified");
+    expect(runnerCalled).toBe(false);
   });
 
   it("refuses another host", () => {

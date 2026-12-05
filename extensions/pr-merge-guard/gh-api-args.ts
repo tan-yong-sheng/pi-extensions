@@ -3,9 +3,6 @@ import type { MergeTarget } from "./types.ts";
 import { parsePrMergeArgs } from "./merge-args.ts";
 import { DEFAULT_HOSTS, parseRestMergeEndpoint } from "./command-target.ts";
 
-// gh api accepts a full URL for the REST endpoint. The canonical API host for
-// github.com is api.github.com, which is not itself a repo host, so it is
-// allowed here without widening DEFAULT_HOSTS for repo overrides and PR URLs.
 const GITHUB_API_HOSTS = new Set(["api.github.com"]);
 
 function isAllowedApiHost(host: string): boolean {
