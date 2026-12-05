@@ -34,7 +34,11 @@ export function managedPeerTasks(tasks: readonly PueueTask[]): PueueTask[] {
 
 /** Counts-only activity for `peer action="peers"`: pull-only, computed from
  * the caller's Pueue snapshot, and limited to state counts so labels,
- * commands, envs, and previews never cross the peer boundary. */
+ * commands, envs, and previews never cross the peer boundary.
+ *
+ * A peer with no active managed tasks gets NO entry at all, rather than an
+ * `activity=none` annotation. The row should be quiet when there is nothing
+ * to report: the counts are the only signal, and "none" is not a count. */
 export function peerActivityAnnotations(
 	peers: readonly { id: string; instanceId: string }[],
 	tasks: readonly PueueTask[],
@@ -68,7 +72,8 @@ export function peerActivityAnnotations(
 					})
 					.map(([state, count]) => `${state}:${count}`)
 			: [];
-		annotations.set(peer.instanceId, ` activity=${parts.length > 0 ? parts.join(",") : "none"}`);
+		// No active managed tasks → no annotation. The row stays clean.
+		if (parts.length > 0) annotations.set(peer.instanceId, ` activity=${parts.join(",")}`);
 	}
 	return annotations;
 }
