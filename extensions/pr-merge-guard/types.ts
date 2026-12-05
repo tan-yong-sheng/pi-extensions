@@ -6,7 +6,7 @@
 export interface MergeTarget {
   /** Explicit repo override ("OWNER/REPO" or "HOST/OWNER/REPO") from -R/--repo or GH_REPO. */
   repoOverride?: string;
-  /** PR number when statically known (numeric positional, URL, or REST/GraphQL path). */
+  /** PR number when statically known (numeric positional, URL, or REST path). */
   number?: number;
   /** owner/repo parsed from a PR URL or REST path (authoritative over repoOverride). */
   owner?: string;
@@ -15,16 +15,20 @@ export interface MergeTarget {
   selector?: string;
   /** `--admin` bypass flag: always block. */
   admin?: boolean;
-  /** GraphQL mergePullRequest whose owner/repo/number could not all be resolved. */
-  graphqlIncomplete?: boolean;
   /** Why this route cannot be validated at all (file-backed query, foreign host). */
   unverifiable?: string;
-  /** Literal pullRequestId from a mergePullRequest mutation, when present. */
-  pullRequestId?: string;
-  /** Merge route: only `gh pr merge` can carry the head pin. */
+  /** Merge route: `gh pr merge`, or one of the GitHub API routes. */
   route?: "pr-merge" | "api";
+  /**
+   * The head pin the REST merge route carries in its request as `sha`. GitHub
+   * refuses the merge when the head has moved past it, so it is pinned like
+   * `gh pr merge --match-head-commit`.
+   */
+  apiPin?: string;
   /** `--match-head-commit` the caller already passed, when present. */
   matchHeadCommit?: string;
+  /** The request asks GitHub to skip repository rules (`bypass_rules`). */
+  bypassRules?: boolean;
   cwd: string;
   /** True when the cwd could not be resolved statically (cd through a variable, etc.). */
   unresolvedCwd?: boolean;

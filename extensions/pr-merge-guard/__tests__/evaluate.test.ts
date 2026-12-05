@@ -81,7 +81,7 @@ describe("evaluateMerge", () => {
 });
 
 describe("checkMergeTarget short-circuits", () => {
-  // admin, unverifiable and graphql-incomplete return before any fetch, so the
+  // admin, unverifiable and unpinned-route return before any fetch, so the
   // runner must never be called: a verdict that needed gh would prove nothing.
   const never: GhRunner = async () => {
     throw new Error("the runner must not be called");
@@ -133,20 +133,34 @@ describe("merge routes that hide the merge", () => {
     expect(findMergeSites("gh api graphql --hostname ghe.example.com -f 'query=query{viewer{login}}'", cwd)).toHaveLength(0);
   });
 
-  it("refuses a GraphQL query read from a file or stdin", () => {
-    const fromFile = findMergeSites("gh api graphql -F query=@payload.graphql", cwd);
-    expect(fromFile).toHaveLength(1);
-    expect(fromFile[0].unverifiable).toContain("file or stdin");
-    const viaInput = findMergeSites("gh api graphql --input payload.json", cwd);
-    expect(viaInput).toHaveLength(1);
-    expect(viaInput[0].unverifiable).toContain("file or stdin");
+  it("refuses an unreadable GraphQL query file", () => {
+    const sites = findMergeSites("gh api graphql -F query=@payload.graphql", cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
+  });
+
+  it("refuses a GraphQL request with no inspectable query", () => {
+    expect(findMergeSites("gh api graphql --input payload.json", cwd)).toHaveLength(1);
   });
 
   it("refuses another host", () => {
     for (const cmd of [
       "gh pr merge 5 -R enterprise.example.com/o/r",
       "gh pr merge https://ghe.example.com/o/r/pull/5",
-      "gh api graphql --hostname ghe.example.com -f 'query=mutation{mergePullRequest}'",
+    ]);
+  });
+
+  it("refuses a GraphQL merge on another host", () => {
+    const cmd = "gh api graphql --hostname ghe.example.com -f 'query=mutation{mergePullRequest}'";
+    const sites = findMergeSites(cmd, cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
+  });
+
+  it("refuses a REST merge on another host", () => {
+    for (const cmd of [
+      "gh api -X PUT --hostname ghe.example.com repos/o/r/pulls/5/merge",
+      "gh api -X PATCH https://ghe.example.com/repos/o/r/pulls/5/merge",
     ]) {
       const sites = findMergeSites(cmd, cwd);
       expect(sites).toHaveLength(1);
@@ -154,38 +168,25 @@ describe("merge routes that hide the merge", () => {
     }
   });
 
-  it("refuses a pullRequestId that names a different pull request", async () => {
+  it("refuses GraphQL merge requests", () => {
     const sites = findMergeSites(
       "gh api graphql -f 'query=mutation{mergePullRequest(input:{pullRequestId:\"PR_other\"})}' -F owner=o -F repo=r -F number=7",
       cwd,
     );
     expect(sites).toHaveLength(1);
-    expect(sites[0].pullRequestId).toBe("PR_other");
-    const snapshot = JSON.stringify({
-      data: {
-        repository: {
-          pullRequest: {
-            number: 7,
-            state: "OPEN",
-            isDraft: false,
-            mergeable: "MERGEABLE",
-            mergeStateStatus: "CLEAN",
-            reviewDecision: null,
-            headRefOid: "abc1234",
-            url: "https://github.com/o/r/pull/7",
-            statusCheckRollup: { state: "SUCCESS" },
-            reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-          },
-        },
-      },
-    });
-    const v = await checkMergeTarget(sites[0], async (args) => {
-      const out = args.some((a) => a.startsWith("query=query($id:ID!)"))
-        ? JSON.stringify({ data: { node: { number: 9, repository: { nameWithOwner: "o/r" } } } })
-        : snapshot;
-      return { ok: true, code: 0, stdout: out, stderr: "" };
+    expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
+  });
+
+  it("does not permit a GraphQL merge through checkMergeTarget", async () => {
+    const sites = findMergeSites(
+      "gh api graphql -f 'query=mutation{mergePullRequest(input:{pullRequestId:\"PR_other\"})}' -F owner=o -F repo=r -F number=7",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    const v = await checkMergeTarget(sites[0], async () => {
+      throw new Error("snapshot must not be fetched for an unsupported GraphQL merge");
     });
     expect(v.allow).toBe(false);
-    expect(v.reasons.join(" ")).toContain("via pullRequestId");
+    expect(v.reasons.join(" ")).toContain("GraphQL merge requests are not supported");
   });
 });

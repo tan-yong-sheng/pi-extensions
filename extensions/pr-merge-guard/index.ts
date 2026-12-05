@@ -132,7 +132,7 @@ export { evaluateMerge } from "./evaluate-merge.ts";
 export { findMergeSites } from "./merge-sites.ts";
 export { defaultRunGh } from "../lib/pr-snapshot.ts";
 export type { GhResult, GhRunner } from "../lib/pr-snapshot.ts";
-export { fetchHeadOid, fetchPullRequestById } from "./pr-lookup.ts";
+export { fetchHeadOid } from "./pr-lookup.ts";
 export { fetchSnapshot } from "../lib/pr-snapshot.ts";
 export type { SnapshotResult } from "../lib/pr-snapshot.ts";
 export { checkMergeTarget } from "./check-merge-target.ts";
