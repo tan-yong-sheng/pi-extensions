@@ -15,7 +15,7 @@ import {
 	resolveExecutable,
 	resolveOnPath,
 	isRunnable,
-	isWindowsRunnable,
+	windowsExecutablePath,
 } from "./lib/resolve-bin.ts";
 import { dcgInput } from "./lib/dcg-input.ts";
 
@@ -47,8 +47,8 @@ const DCG_NAME = DCG?.name ?? "dcg";
  * binary that cannot run.
  *
  * On Windows `isRunnable` proves only that a file exists (see its doc), and
- * `spawn` resolves a bare name through PATHEXT, so the resolved path must
- * also be something Windows would run.
+ * `spawn` resolves a bare name through PATHEXT and appends `.exe` to a path
+ * with no extension, so the result must also be something Windows would run.
  *
  * `platform` is injected so the Windows rule is testable on any host.
  */
@@ -61,15 +61,19 @@ export function resolveOverride(override: string, platform: string = process.pla
   const isPath = windows
     ? override.includes("/") || override.includes("\\") || /^[A-Za-z]:/.test(override)
     : override.includes("/");
-  if (isPath) {
-    if (!isRunnable(override)) return null;
-    if (windows && !isWindowsRunnable(override)) return null;
-    return override;
-  }
+  if (isPath) return runnablePath(override, windows);
   const found = resolveOnPath({ names: override });
-  if (found === null) return null;
-  if (windows && !isWindowsRunnable(found)) return null;
-  return found;
+  return found === null ? null : runnablePath(found, windows);
+}
+
+/**
+ * The override, if the platform can actually run the file it names.
+ *
+ * On Windows the file is completed the way `CreateProcess` completes it; on
+ * POSIX the executable bit is the whole question.
+ */
+function runnablePath(path: string, windows: boolean): string | null {
+  return windows ? windowsExecutablePath(path) : isRunnable(path) ? path : null;
 }
 
 /**
@@ -87,7 +91,6 @@ export function createDcgBinResolver(
 ): () => string {
   let resolvedBin: string | null = null;
   let missedAt = 0;
-  let overrideMemo: { key: string; value: string | null; at: number } | null = null;
 
   return () => {
     const override = readOverride()?.trim();
@@ -98,18 +101,11 @@ export function createDcgBinResolver(
     // allow. The guard is meant to fail open when dcg is NOT INSTALLED;
     // a mistyped path is a different mistake and must not disable the gate.
     if (override) {
-      // Memoised per override string: a PATH lookup that finds nothing ends
-      // in a `which` spawn, and the guard asks for the binary twice per bash
-      // call. A changed override is re-resolved, and a miss is retried after
-      // the same window a missing dcg gets, so an override that becomes
-      // valid later is picked up.
-      const currentTime = now();
-      const memo = overrideMemo;
-      if (memo !== null && memo.key === override && memo.value !== null) return memo.value;
-      if (memo === null || memo.key !== override || currentTime - memo.at >= MISS_RETRY_MS) {
-        overrideMemo = { key: override, value: resolveOverridePath(override), at: currentTime };
-        if (overrideMemo.value !== null) return overrideMemo.value;
-      }
+      // Not memoised: a positive result would outlive a binary that was moved
+      // or uninstalled and then be handed to `spawn`, which fails open. The
+      // check is a `stat`, and only a bare-name override reaches a PATH scan.
+      const found = resolveOverridePath(override);
+      if (found !== null) return found;
     }
     if (resolvedBin !== null) return resolvedBin;
     // A miss is cached briefly rather than forever: `resolveExecutable` ends in

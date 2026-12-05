@@ -197,32 +197,24 @@ describe("dcg binary override - resolved the way spawn resolves it", () => {
 });
 
 describe("dcg binary override - the resolution property", () => {
-	it("retries a mistyped override after the one-minute window", () => {
-		// The override lookup is memoised, so a mistyped path must not be
-		// cached forever: fixing the path or installing the binary mid
-		// session has to be picked up, exactly like a missing dcg.
-		let currentTime = 1_000;
-		let resolvable = false;
-		let attempts = 0;
+	it("always reflects the current filesystem, not a cached answer", () => {
+		// A positive override must not outlive its binary: if the file is
+		// moved or uninstalled mid session, handing the stale path to
+		// `spawn` fails ENOENT, the decision settles as UNAVAILABLE, and the
+		// guard fails open - the deny-to-allow this PR exists to close.
+		let resolvable = true;
 		const lookup = createDcgBinResolver(
 			() => "/usr/bin/dcg",
-			() => currentTime,
-			() => "/nonexistent/typo-dcg",
-			() => {
-				attempts += 1;
-				return resolvable ? "/opt/dcg/dcg" : null;
-			},
+			() => 1_000,
+			() => "/opt/dcg/dcg",
+			() => (resolvable ? "/opt/dcg/dcg" : null),
 		);
 
-		expect(lookup()).toBe("/usr/bin/dcg");
-		expect(attempts).toBe(1);
-		currentTime += 59_999;
-		expect(lookup()).toBe("/usr/bin/dcg");
-		expect(attempts).toBe(1);
-		resolvable = true;
-		currentTime += 1;
 		expect(lookup()).toBe("/opt/dcg/dcg");
-		expect(attempts).toBe(2);
+		resolvable = false;
+		expect(lookup()).toBe("/usr/bin/dcg");
+		resolvable = true;
+		expect(lookup()).toBe("/opt/dcg/dcg");
 	});
 });
 
@@ -251,6 +243,21 @@ describe("dcg binary override - the Windows rule", () => {
 			writeFileSync(exe, "MZ stub\n");
 			chmodSync(exe, 0o755);
 			expect(resolveOverride(exe, "win32")).toBe(exe);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("completes an extensionless path the way CreateProcess does", () => {
+		// `DCG_BIN=C:\\Tools\\dcg` runs `C:\\Tools\\dcg.exe`: CreateProcess
+		// appends `.exe` when the file name carries no extension. Rejecting
+		// the path as written would ignore a working override.
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			const exe = join(dir, "dcg.exe");
+			writeFileSync(exe, peImage());
+			chmodSync(exe, 0o755);
+			expect(resolveOverride(join(dir, "dcg"), "win32")).toBe(exe);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

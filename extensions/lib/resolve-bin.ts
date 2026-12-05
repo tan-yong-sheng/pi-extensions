@@ -100,6 +100,25 @@ export function isWindowsRunnable(path: string): boolean {
 }
 
 /**
+ * Resolve a Windows file path to the file `spawn` would actually run.
+ *
+ * `CreateProcess` appends `.exe` to a file name that carries no extension, so
+ * `C:\\Tools\\dcg` runs `C:\\Tools\\dcg.exe`. Checking only the path as written
+ * would reject an override that works, which silently uninstalls the guard.
+ *
+ * Returns null when nothing at that path can be run, so the caller falls
+ * through to the ordinary lookup.
+ */
+export function windowsExecutablePath(path: string): string | null {
+	if (isRunnable(path) && isWindowsRunnable(path)) return path;
+	// Only `.exe` is appended: the extension is what CreateProcess adds, and
+	// an extension that is already there is never replaced.
+	if (extname(path) !== "") return null;
+	const completed = `${path}.exe`;
+	return isRunnable(completed) && isWindowsRunnable(completed) ? completed : null;
+}
+
+/**
  * Whether a path names a file that can actually be executed.
  *
  * On POSIX this checks the executable bit. On Windows Node's `X_OK` is a
@@ -109,8 +128,7 @@ export function isWindowsRunnable(path: string): boolean {
  *
  * Exported so callers that accept an explicit path override can check it
  * before using it, instead of handing a spawn call a path that cannot run.
- */
-export function isRunnable(path: string): boolean {
+ */export function isRunnable(path: string): boolean {
 	try {
 		accessSync(
 			path,
