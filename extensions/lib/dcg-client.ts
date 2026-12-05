@@ -125,6 +125,11 @@ export class DcgClient {
       return await this.evaluate(command, dialect);
     } finally {
       this.inFlight -= 1;
+      // Arm only when the client is truly idle. `inFlight === 0` already
+      // implies no `start()` handshake is pending: `ensureInitialized` is
+      // reached only from `evaluate`, which is reached only from `check`,
+      // and `inFlight` is incremented before either. A check that is still
+      // starting the server is therefore still counted as in flight.
       if (this.inFlight === 0) this.armIdleTimer();
     }
   }
