@@ -335,7 +335,10 @@ export function memorySettledOutbox(seed: SettledOutboxEntry[] = []): {
 }
 export type WaitRunner = (numericId: number) => Promise<boolean>;
 // Bounded output tail reader (prod: `pueue log --json --lines <LOG_LINES>`).
-export type LogReader = (numericId: number) => Promise<string | undefined>;
+// The task rides along so the reader can size the window for the log's
+// kind: a subagent's `pi --mode json` stream needs the wide window or its
+// usage records fall outside the tail.
+export type LogReader = (numericId: number, task?: PueueTask) => Promise<string | undefined>;
 export type DeliverySource = "waiter" | "poll" | "catchup" | "reconcile";
 
 export type FollowUpTarget = { task: PueueTask; sessionId: string; live?: PueueTask[] };
@@ -753,9 +756,12 @@ export class Delivery {
 				if (this.readLog) {
 					const numericId = task.id;
 					const resultName = status.result;
-					void this.readLog(numericId).then((output) => {
+					void this.readLog(numericId, task).then((output) => {
 						if (this.closed) return;
 						this.stampBlob(numericId, output, resultName);
+						// Report the capture like the follow-up path does: a silent
+						// child's usage counts too (the recorder dedupes repeats).
+						reportCapturedLog(this.onLogCaptured, task, output);
 					});
 				}
 			}
@@ -1023,7 +1029,7 @@ export class Delivery {
 			return !this.closed && this.settled.has(key);
 		};
 		void Promise.resolve()
-			.then(() => readLog(task.id))
+			.then(() => readLog(task.id, task))
 			.then(
 				(output) => {
 					if (!settle()) return;

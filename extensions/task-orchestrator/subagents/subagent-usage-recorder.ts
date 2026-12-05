@@ -19,6 +19,7 @@
 // in `subagent-usage.ts`; this module owns the bound recorder and the
 // once-per-run dedupe.
 
+import { createHash } from "node:crypto";
 import { aggregateLogUsage, aggregateMessages, toUsageRecord, UsageSink, type UsageRecord } from "./subagent-usage.ts";
 import type { PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
@@ -26,16 +27,31 @@ import { taskMetadata } from "../model/task-label.ts";
 /** The Pi surface `pi.appendUsage()` needs, as a seam. */
 export type UsageRecorder = (record: UsageRecord) => void;
 
-let usageRecorder: UsageRecorder | null = null;
+/** Where a failed `appendUsage()` is reported. Optional: the recorder must
+ * never throw, so the host's debug sink is the only place a dropped usage
+ * entry becomes visible. */
+export type UsageErrorHandler = (error: unknown, record: UsageRecord) => void;
 
-/** Background runs are deduped by task id: the capture can run twice for one
- * task (a re-enqueue re-reads the log) and a child's cost must never be
- * counted twice. */
+let usageRecorder: UsageRecorder | null = null;
+let usageErrorHandler: UsageErrorHandler | null = null;
+
+/** Background runs are deduped per captured log: the capture can run twice
+ * for one task (a re-enqueue re-reads the log) and a child's cost must never
+ * be counted twice — but a RESTARTED task reuses the pueue id with a new
+ * log, and its usage must be recorded again. Keying on the log's content
+ * separates the two: the same log read twice dedupes, a new run's log does
+ * not. */
 const usageSink = new UsageSink();
 
+/** A short, stable fingerprint of a captured log, for the dedupe key. */
+function logFingerprint(output: string): string {
+	return createHash("sha256").update(output).digest("hex").slice(0, 16);
+}
+
 /** Bind the usage seam (the host calls this with the live Pi API). */
-export function bindUsageRecorder(recorder: UsageRecorder): void {
+export function bindUsageRecorder(recorder: UsageRecorder, onError?: UsageErrorHandler): void {
 	usageRecorder = recorder;
+	usageErrorHandler = onError ?? null;
 }
 
 /** Clear the usage seam (session shutdown). */
@@ -50,10 +66,16 @@ function recordUsage(record: UsageRecord): boolean {
 	try {
 		recorder(record);
 		return true;
-	} catch {
+	} catch (error) {
 		// A session that cannot take the usage entry keeps the run's output;
 		// the cost is then missing from the footer totals, which is
-		// strictly better than failing the dispatch.
+		// strictly better than failing the dispatch. Report it so a dropped
+		// entry is diagnosable instead of silent.
+		try {
+			usageErrorHandler?.(error, record);
+		} catch {
+			// The error handler is host code too; never let it break the run.
+		}
 		return false;
 	}
 }
@@ -82,7 +104,7 @@ export function recordBackgroundUsage(
 	output: string,
 	options: { kind: string; note?: string },
 ): boolean {
-	const key = `bg:${taskId}`;
+	const key = `bg:${taskId}:${logFingerprint(output)}`;
 	if (usageSink.has(key)) return false;
 	const summary = aggregateLogUsage(output);
 	if (!summary) return false;

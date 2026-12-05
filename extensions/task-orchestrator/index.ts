@@ -59,7 +59,7 @@ import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./dispatch/danger-patterns.ts";
 import { TaskInspector } from "./ui/background-task-inspector.ts";
-import { PiTaskBackend } from "./backend/task-backend.ts";
+import { PiTaskBackend, logLinesFor } from "./backend/task-backend.ts";
 import { ExecutionPolicy, duplicateBackgroundReason, normalizeExecutionCommand } from "./dispatch/execution-policy.ts";
 import {
 	allStatusSnapshot,
@@ -249,8 +249,11 @@ function deliveryWaitRunner(numericId: number): Promise<boolean> {
 		.then((waited) => waited.code === 0)
 		.catch(() => false);
 }
-function deliveryLogReader(numericId: number): Promise<string | undefined> {
-	return captureTaskOutput(numericId);
+function deliveryLogReader(numericId: number, task?: PueueTask): Promise<string | undefined> {
+	// The captured log is the subagent's `pi --mode json` stream, whose usage
+	// records sit far outside a plain-text tail. Size the window for the
+	// log's kind so the usage capture sees every `message_end`.
+	return captureTaskOutput(numericId, task ? logLinesFor(task, false) : LOG_LINES);
 }
 function deliveryHost(): Delivery {
 	// Tests construct their own Delivery with a memory store + scripted
@@ -1941,7 +1944,9 @@ export default function (pi: ExtensionAPI) {
 		// pre-change behaviour rather than a crash.
 		const appendUsage = (pi as unknown as { appendUsage?: (record: unknown) => void }).appendUsage;
 		if (typeof appendUsage === "function") {
-			bindUsageRecorder((record) => appendUsage.call(pi, record));
+			bindUsageRecorder((record) => appendUsage.call(pi, record), (error, record) => {
+				footerDebug("appendUsage failed", error, record.kind, record.note);
+			});
 		}
 		// Host gateway holds no state (plan row 7 reload rule): rebind
 		// the Pi adapter every session_start, null it on shutdown.

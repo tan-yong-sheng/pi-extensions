@@ -43,13 +43,21 @@ describe("the captured-log callback", () => {
 	test("a throwing consumer does not strand the completion", async () => {
 		const task = shellTask(23, "Done", "success", `pi-session:${SID};completion:follow-up`);
 		const delivered: number[] = [];
+		let consumerCalls = 0;
 		const d = new Delivery({
 			store: memoryPendingStore([blob(23)]),
 			readLog: async () => "CHILD_LOG",
-			onLogCaptured: () => { throw new Error("consumer broke"); },
+			onLogCaptured: () => {
+				consumerCalls++;
+				throw new Error("consumer broke");
+			},
 		});
 		d.enqueueFollowUp(task, SID);
 		await new Promise((resolve) => setTimeout(resolve, 0));
+		// The consumer really ran (and really threw) before the flush gate
+		// opened — otherwise this test would pass on a capture that never
+		// fired the callback at all.
+		expect(consumerCalls).toBe(1);
 		// The capture still settled: the entry is flushable, so the
 		// completion goes out despite the consumer throwing.
 		const flushable = d.flushable();
