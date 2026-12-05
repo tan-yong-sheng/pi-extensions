@@ -2721,15 +2721,21 @@ export default function protectBranchSwitching(
         const fast = readBranchFromHead(repo.cwd);
         if (fast !== null) return Promise.resolve(fast);
       }
+      // Ask for the FULLY QUALIFIED ref. `symbolic-ref --short` answers the
+      // shortest UNAMBIGUOUS name, so a tag named `main` makes it answer
+      // `heads/main`, which is not in the protected set.
       return runGit(
         { cwd: repo.cwd },
         repo.gitDir === undefined
-          ? ["symbolic-ref", "--quiet", "--short", "HEAD"]
-          : [`--git-dir=${repo.gitDir}`, "symbolic-ref", "--quiet", "--short", "HEAD"],
+          ? ["symbolic-ref", "--quiet", "HEAD"]
+          : [`--git-dir=${repo.gitDir}`, "symbolic-ref", "--quiet", "HEAD"],
       ).then((r) => {
         if (r.code !== 0) return null;
-        const branch = r.stdout.trim();
-        return branch.length > 0 ? branch : null;
+        const ref = r.stdout.trim();
+        // Only a branch ref names a branch; a tag or a remote ref means HEAD
+        // is not on a branch at all.
+        if (!ref.startsWith("refs/heads/")) return null;
+        return shortBranchName(ref) || null;
       });
     };
     // One registry read per tool call, shared across the command's moves.

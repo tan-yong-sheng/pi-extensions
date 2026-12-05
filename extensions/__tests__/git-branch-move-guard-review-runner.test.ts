@@ -47,10 +47,14 @@ describe("the registered handler — the branch lookup honours an injected runne
         handler = registered;
       },
     };
+    // The runner answers the FULLY QUALIFIED ref, the way `git symbolic-ref
+    // HEAD` does. The short form (`--short`) answers the shortest UNAMBIGUOUS
+    // name, so a tag named `main` would make it answer `heads/main` instead
+    // of `main`, and `heads/main` is not in the protected set.
     const runGit = (_ctx: { cwd: string }, args: string[]) =>
       Promise.resolve(
         args[0] === "symbolic-ref"
-          ? { code: 0, stdout: "main\n", stderr: "" }
+          ? { code: 0, stdout: "refs/heads/main\n", stderr: "" }
           : { code: 1, stdout: "", stderr: "" },
       );
     protectBranchSwitching(pi as never, () => [], runGit as never);
@@ -61,5 +65,55 @@ describe("the registered handler — the branch lookup honours an injected runne
     );
     expect(decision?.block).toBe(true);
     expect(decision?.reason).toContain("protected");
+  });
+});
+
+describe("the registered handler — a same-named tag does not unprotect a branch", () => {
+  it("blocks moving off a protected branch that has a tag of the same name", async () => {
+    // `git symbolic-ref --short HEAD` answers the shortest UNAMBIGUOUS name.
+    // With a tag named `main` in the repository it answers `heads/main`,
+    // which is not in the protected set - so the branch looked like an
+    // ordinary one and `git switch` was allowed from protected `main`.
+    //
+    // The guard asks for the fully qualified ref instead, so the short name
+    // is derived from `refs/heads/main` and the protection holds.
+    const repo = mkdtempSync(join(tmpdir(), "same-named-tag-"));
+    const gitIn = (...args: string[]): void => {
+      execFileSync("git", args, {
+        cwd: repo,
+        env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+        stdio: "pipe",
+      });
+    };
+    gitIn("init", "-q", "-b", "main");
+    gitIn("-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+    gitIn("tag", "main");
+
+    // The premise: git really does answer ambiguously in the short form.
+    const short = execFileSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      cwd: repo,
+      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+      encoding: "utf-8",
+    }).trim();
+    expect(short).toBe("heads/main");
+
+    let handler:
+      | ((event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(
+        name: string,
+        h: (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>,
+      ) {
+        if (name === "tool_call") handler = h;
+      },
+    };
+    protectBranchSwitching(pi as never, () => []);
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git switch feature-task" } },
+      { cwd: repo },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("main");
   });
 });
