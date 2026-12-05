@@ -32,7 +32,13 @@ function commandNames(names: string | readonly string[]): string[] {
 	return expanded;
 }
 
-function isRunnable(path: string): boolean {
+/**
+ * Whether a path names a file that can actually be executed.
+ *
+ * Exported so callers that accept an explicit path override can check it
+ * before using it, instead of handing a spawn call a path that cannot run.
+ */
+export function isRunnable(path: string): boolean {
 	try {
 		accessSync(
 			path,

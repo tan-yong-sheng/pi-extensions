@@ -11,7 +11,7 @@ import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
 import { boundedText, plainText } from "./lib/output-limits.ts";
-import { resolveExecutable } from "./lib/resolve-bin.ts";
+import { resolveExecutable, isRunnable } from "./lib/resolve-bin.ts";
 import { dcgInput } from "./lib/dcg-input.ts";
 
 /** How long a failed lookup is trusted before resolving again, in ms. */
@@ -33,20 +33,29 @@ const DCG_NAME = DCG?.name ?? "dcg";
 
 /**
  * Resolve dcg with a short negative cache so a missing binary does not cause a
- * synchronous PATH lookup on every bash call. Explicit `DCG_BIN` wins unchanged;
- * the injected clock and resolver keep the retry window directly testable.
+ * synchronous PATH lookup on every bash call. An explicit `DCG_BIN` wins, but
+ * only when it is actually runnable: a typo in the environment variable must
+ * fall through to PATH rather than hand the guard an unrunnable path. The
+ * injected clock and resolver keep the retry window directly testable.
  */
 export function createDcgBinResolver(
   resolve: typeof resolveExecutable = resolveExecutable,
   now: () => number = Date.now,
   readOverride: () => string | undefined = () => process.env[DCG_ENV_VAR],
+  isRunnableOverride: (path: string) => boolean = isRunnable,
 ): () => string {
   let resolvedBin: string | null = null;
   let missedAt = 0;
 
   return () => {
     const override = readOverride()?.trim();
-    if (override) return override;
+    // An override that cannot be run is treated as absent. Returning it
+    // verbatim would make `spawn` fail with ENOENT, the decision would
+    // settle as UNAVAILABLE, and the guard would fail open - so one typo
+    // in an environment variable would turn a hard deny into a silent
+    // allow. The guard is meant to fail open when dcg is NOT INSTALLED;
+    // a mistyped path is a different mistake and must not disable the gate.
+    if (override && isRunnableOverride(override)) return override;
     if (resolvedBin !== null) return resolvedBin;
     // A miss is cached briefly rather than forever: `resolveExecutable` ends in
     // a synchronous PATH lookup, and the guard asks for the binary twice per
