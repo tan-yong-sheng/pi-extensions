@@ -20,6 +20,12 @@ const MAX_LISTED_PEERS = 20;
 
 /** How many characters of a single peer name are shown. */
 const MAX_PEER_NAME_LENGTH = 64;
+
+/** How many characters of the refused target are echoed back. A target is
+ * caller-supplied text of unbounded length, and the refusal has a hard
+ * protocol cap: an unbounded echo would push the accepted-forms sentence
+ * (the part that teaches the grammar) off the end. */
+const MAX_TARGET_LENGTH = 120;
 /** A hex string that is not a live peer is very often a git object id.
  *
  * Session names and instance refs are both hex, so a target like
@@ -39,18 +45,30 @@ function looksLikeGitObject(target: string): boolean {
  *
  * Peer names come from other sessions, so they are untrusted text: a name
  * containing a newline or an ANSI escape must not be able to forge extra
- * lines in the refusal, and the list must not grow without bound. Names
- * are therefore stripped to printable characters, capped in length, and
- * the whole list is capped in count and in total size. */
-function livePeerSuffix(livePeers: readonly string[] | undefined): string {
+ * lines in the refusal, and the list must not grow without bound. Control
+ * and format characters are replaced, printable Unicode is kept (a session
+ * name is allowed to contain it), each name is capped in length, and the
+ * whole list is capped in count and trimmed to `budget`. */
+function livePeerSuffix(livePeers: readonly string[] | undefined, budget = MAX_REFUSAL_LENGTH): string {
 	if (!livePeers || livePeers.length === 0) return "";
 	const shown = livePeers.slice(0, MAX_LISTED_PEERS).map((name) => {
-		const printable = name.replace(/[^\x20-\x7e]/g, "?").slice(0, MAX_PEER_NAME_LENGTH);
+		// Only control and format characters are removed. Printable Unicode
+		// is kept as-is: a session named "equipe" is a valid peer name
+		// (`cleanName` preserves it), and replacing it with "?" would list
+		// a name the reader cannot actually target.
+		const printable = name
+			.replace(/[\p{Cc}\p{Cf}]+/gu, "?")
+			.slice(0, MAX_PEER_NAME_LENGTH);
 		return printable.length === name.length ? printable : `${printable}...`;
 	});
 	const rest = livePeers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
-	return ` Live peers: ${shown.join(", ")}${tail}.`;
+	// The list is a convenience; the accepted forms are the part that
+	// teaches the grammar. When the budget is tight the list gives way.
+	let list = `${shown.join(", ")}${tail}`;
+	const room = Math.max(0, budget - " Live peers: .".length);
+	if (list.length > room) list = `${list.slice(0, Math.max(0, room - 3))}...`;
+	return ` Live peers: ${list}.`;
 }
 
 /** A not-found refusal: names the refused target, the live peers when the
@@ -62,16 +80,25 @@ function livePeerSuffix(livePeers: readonly string[] | undefined): string {
  * The result is capped so it always fits the protocol's error limit. */
 export function notFoundRefusal(target: string, livePeers?: readonly string[]): string {
 	const wanted = target.trim();
-	const live = livePeerSuffix(livePeers);
-	const head = `No live peer matches "${target}".`;
-	const text = looksLikeGitObject(wanted)
-		? `${head} This target was NOT interpreted as a git object — ` +
-			`no commit, branch or ref was looked up. Peer targets are session ids (like "01a2324f") or ` +
-			`instance refs (like "a1b2c3d4").${live} ${TARGET_FORMS}`
+	// The target is caller-supplied text of unbounded length. Echoing all of
+	// it would push the accepted-forms sentence - the part that teaches the
+	// grammar - off the end of the capped refusal.
+	const echoed =
+		wanted.length <= MAX_TARGET_LENGTH
+			? wanted
+			: `${wanted.slice(0, MAX_TARGET_LENGTH)}...`;
+	const head = `No live peer matches "${echoed}".`;
+	const note = looksLikeGitObject(wanted)
+		? " This target was NOT interpreted as a git object — " +
+			"no commit, branch or ref was looked up. Peer targets are session ids (like \"01a2324f\") or " +
+			"instance refs (like \"a1b2c3d4\")."
 		: // A plainly mistyped name keeps the SHORT refusal: it does not get
 		// the git-object lecture. It still lists the live peers, because
 		// naming who the reader could have meant is the point of the list.
-		`${head}${live} ${TARGET_FORMS}`;
-	return text.length <= MAX_REFUSAL_LENGTH
-		? text
-		: `${text.slice(0, MAX_REFUSAL_LENGTH - 3)}...`;}
+		"";
+	// The accepted forms always fit; the live-peer list is trimmed to the
+	// remaining budget so a long list never costs the grammar.
+	const budget = MAX_REFUSAL_LENGTH - head.length - note.length - TARGET_FORMS.length - 1;
+	const live = livePeerSuffix(livePeers, budget);
+	return `${head}${note}${live} ${TARGET_FORMS}`;
+}

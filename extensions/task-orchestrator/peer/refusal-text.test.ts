@@ -65,6 +65,24 @@ describe("notFoundRefusal", () => {
 		expect(refusal).not.toContain("evil\n");
 	});
 
+	test("a printable non-ASCII peer name stays readable", () => {
+		// A session named "equipe" is a valid peer name, so the refusal must
+		// list it exactly: a name the reader cannot target is no help.
+		const refusal = notFoundRefusal("nobody", ["équipe", "01a2324f"]);
+		expect(refusal).toContain("Live peers: équipe, 01a2324f.");
+		expect(refusal).not.toContain("?quipe");
+	});
+
+	test("a long target does not push the accepted forms off the end", () => {
+		// The target is caller-supplied and unbounded; the refusal has a
+		// hard protocol cap. The accepted-forms sentence is the part that
+		// teaches the grammar, so it must survive.
+		const refusal = notFoundRefusal("x".repeat(5000), ["01a2324f", "01a23e37"]);
+		expect(refusal.length).toBeLessThanOrEqual(4096);
+		expect(refusal).toContain(TARGET_FORMS);
+		expect(refusal).toContain("Live peers:");
+	});
+
 	test("the refusal always fits the protocol's error limit", () => {
 		// The peer protocol rejects an error string longer than 4096
 		// characters, so a busy machine must not turn a miss into an

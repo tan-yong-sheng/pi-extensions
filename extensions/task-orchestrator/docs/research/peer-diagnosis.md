@@ -19,11 +19,24 @@ but a peer may end a turn without replying, may be compacted, or may have queued
 follow-ups; `agent_settled`/`agent_before_settle` are the "run is truly done" boundary.
 A reply is an *inbound ledger row*, not a lifecycle event. So `peer wait` should:
 
-- poll/subs on the inbound ledger for a message whose sender is the target peer
-  (`peer-inbound/<agent>.jsonl`, `peer/inbound-ledger.ts`),
+- poll/subs for a reply whose sender is the target peer, reading the durable
+  source that survives delivery — the **session transcript**, not only the ledger:
+  `confirm()` removes delivered records from the ledger (`peer/inbound-ledger.ts`,
+  `confirm(messageIds)`), so a poll that starts after the reply was confirmed
+  would miss it. The transcript is the durable record: a delivered peer message
+  appears as a `custom_message` entry with `customType: "peer-message"` whose
+  `details.messageId` (or `details.messageIds` for a batch) is the id
+  (`peer/inbound-peer.ts`, `peerMessageIdsInTranscript`). A `peer wait` should
+  therefore confirm a reply against the transcript, and treat the ledger's
+  inflight rows as the "still undelivered" hint.
 - with an optional timeout (default: none → block until first reply),
 - optionally also report `agent_settled` so the caller can distinguish
   "peer went idle without answering" from "still working".
+
+The ledger is one file per session, named with a hash of the session id and
+ending in `.json` — `~/.pi/agent/peer-inbound/<safe>-<sha256[:12]>.json`
+(`peer/inbound-ledger.ts`, `ledgerPathFor`). It is not a `.jsonl` file, and it is
+not the durable source of a delivered reply.
 
 Do not gate on `agent_end` alone — that is the classic false "peer is done" signal.
 
@@ -49,10 +62,14 @@ This string was designed as a *label annotation* (like `subagent=pueue:158`, see
 `index.ts:2466-2472`) but is reused as display text. Two consumers, one format.
 
 **Fix (small):**
-- `peerActivityAnnotations` should return the counts suffix only (`running:1,paused:1`)
-  or `""` when empty, and skip peers with no active tasks entirely.
-- `peer-rows.ts` should not `.trim()` a prefix it does not own; render `activity` only
-  when non-empty.
+- `peerActivityAnnotations` should keep the ` activity=` label but drop the
+  `none` value: return ` activity=running:1,paused:1` for a peer with active
+  tasks and **no entry at all** for a peer with none. The label is part of the
+  contract with both consumers (`index.ts` appends the map value to the peer
+  marks; `peer-rows.ts` stores it as `row.activity`), so removing the label
+  would change the rendered row, not just the idle case.
+- `peer-rows.ts` should not `.trim()` a prefix it does not own; render `activity`
+  only when non-empty.
 - Update `ui/peer-section.test.ts` to the new format.
 
 **Verdict: true positive — real bug, trivial fix.**
@@ -61,20 +78,36 @@ This string was designed as a *label annotation* (like `subagent=pueue:158`, see
 
 ## 3. `/tasks` — Down at the bottom cannot return to the top (CONFIRMED)
 
-`moveCursor` (`ui/overlay-document.ts:99-120`) clamps:
+`moveCursor` (`ui/overlay-document.ts:89-118`) walks the rows with a step loop and
+stops when there is no further data row in that direction:
 
 ```ts
-const at = ...; const next = Math.min(docRows.length - 1, at + delta);
-if (next === at) return docCursor;   // no wrap
+const at = ...;                                  // clamped to the last data row
+const dir = delta > 0 ? 1 : -1;
+let steps = Math.abs(delta);
+let index = at;
+while (steps > 0) {
+  let next = -1;
+  if (dir > 0) { for (let i = index + 1; i < rows.length; i++) { if (rows[i]!.kind !== "section") { next = i; break; } } }
+  else          { for (let i = index - 1; i >= 0; i--)      { if (rows[i]!.kind !== "section") { next = i; break; } } }
+  if (next < 0) break;                           // no row left in that direction
+  index = next;
+  steps--;
+}
+return index;
 ```
 
-So Down on the last row is a no-op; Up from the first row is a no-op. The only way back
-to the top section is Tab (section jump). `ui/overlay-cursor.ts` `stepCursor` *does*
+So the loop stops at the first data row with no further data row behind it: Down on the
+last row is a no-op, Up from the first row is a no-op. Section headers are skipped, so a
+step can cross a header. The only way back to the top section is Tab (section jump).
+`ui/overlay-cursor.ts` `stepCursor` *does*
 wrap but is dead code — nothing in `ui/` imports it (only its own test).
 
-**Fix:** make `moveCursor` wrap for `delta === ±1` when `next === at` (and keep clamp for
-PageUp/PageDown/Home/End), or route Down/Up through a wrapping helper. Keep `Escape`/
-`Enter` semantics unchanged.
+**Fix:** give `moveCursor` a `wrap` option that, for a single-row move, continues
+past the end (Down on the last data row → first data row; Up on the first → last),
+while page-sized moves and Home/End stay clamped. The caller
+(`ui/background-task-inspector.ts`, `moveSelection`) passes `wrap: true` for the
+single-row Up/Down keys only. Keep `Escape`/`Enter` semantics unchanged.
 
 **Verdict: true positive — UX bug, one-line-ish fix.**
 
@@ -89,22 +122,29 @@ Peer identity is dual and both halves are 8-hex-shaped:
   (`peer/target-resolver.ts:11-17`).
 
 A git object prefix (`d08bff32`) is **indistinguishable** from a peer ref/name by shape.
-The resolver's `unknown` branch (`target-resolver.ts:151-159`) returns `reason` +
-`candidates`, but the agent in the other session read the failure as a *git* lookup
-("not on the remote, not in local refs, not as a valid object") — i.e. it fell back to
-`git rev-parse` because the peer refusal did not say "this is not a peer".
+The miss reaches the resolver's final `unknown` return (`target-resolver.ts:162-173`),
+which builds its reason with `notFoundRefusal(wanted, livePeerNames)` — the `unknown`
+branch at `target-resolver.ts:151-159` handles only *ambiguous* instance prefixes, not
+this miss. Before this PR `notFoundRefusal` returned a bare
+`No live peer matches "<target>".` with no hint at all, and the agent in the other
+session read the failure as a *git* lookup ("not on the remote, not in local refs, not
+as a valid object") — i.e. it fell back to `git rev-parse` because the peer refusal did
+not say "this is not a peer".
 
-There are also **two** resolvers: the private `resolveTarget` in `peer/service.ts:623`
+There are also **two** resolvers: the private `resolveTarget` in `peer/service.ts:733`
 and the exported one in `peer/target-resolver.ts`. They have drifted; the tool path uses
 `target-resolver.ts`, the legacy private one is still reachable from `service.send`.
 
-**Fix:**
-- Make the `unknown` refusal text explicit: "`d08bff32` is not a live peer (peers are
-  session ids like `01a2324f` or instance refs like `a1b2c3d4`). Live peers: …" and
-  state that it was *not* interpreted as a git object.
-- Collapse the two resolvers into `target-resolver.ts`.
-- Optionally: reject targets that parse as a 7-40 hex git-ish string with a specific
-  hint, since peer names are always `01…`-prefixed session ids in practice.
+**Fix (shipped in this PR):**
+- `notFoundRefusal` now takes the live peer names when the caller knows them and, for
+  a git-shaped target, says plainly that it was **not** interpreted as a git object,
+  names what peer targets look like, and lists who the reader could have meant:
+  "`d08bff32` is not a live peer (peers are session ids like `01a2324f` or instance refs
+  like `a1b2c3d4`). Live peers: …".
+- Collapse the two resolvers into `target-resolver.ts` (still open).
+- The git-ish hint is applied **after** peer resolution fails, never as an
+  up-front shape rejection: session names and instance refs are also hex, so
+  rejecting 7-40 hex targets up front would refuse real peers.
 
 **Verdict: true positive — error text/UX, not a resolution-logic bug.**
 
@@ -136,16 +176,24 @@ consider moving `peer-inbound/` to the tmp root in the same pass.
 Pi 1.8.0 exposes `pi.appendUsage(usage)` (`docs/extensions.md:1701`), which adds to the
 footer cost/stats totals.
 
-**Status in the current stacked revision: FIXED.** Subagent spend now reaches the
-footer totals. `extensions/task-orchestrator/index.ts` binds the usage recorder to
-`pi.appendUsage` (`bindUsageRecorder((record) => appendUsage.call(pi, record))`), and
+**Status in the current stacked revision: FIXED, on a host that has `appendUsage`.**
+Subagent spend reaches the footer totals when the host exposes the API.
+`extensions/task-orchestrator/index.ts` binds the usage recorder to `pi.appendUsage`
+(`bindUsageRecorder((record) => appendUsage.call(pi, record))`), and
 `subagents/subagent-usage.ts` builds the record from the runner's reported usage.
 The record envelope and its field names are defined in
-`subagents/subagent-usage.ts` (`SubagentUsageRecord`) against the SDK type, not
-hand-written at the call site.
+`subagents/subagent-usage.ts` (`UsageRecord`), a type local to this extension. The host
+binding casts the API argument to `unknown` (`pi as unknown as { appendUsage?: (record:
+unknown) => void }`), so the record is not checked against an SDK type.
 
-This item is therefore **not** a true-positive gap any more; it stays in this
-document as the record of what the diagnosis found.
+**Version limit.** `pi.appendUsage` arrived with the 1.8.0 SDK; the repo's CI lockfile
+still resolves 1.6.0, where the property does not exist. `index.ts` guards at runtime:
+on 1.6.0 the recorder is never bound and child usage is simply not accounted for the
+footer totals — the pre-change behaviour, not a crash. The fix therefore requires a
+host with `appendUsage`; on 1.6.0 it is not applied.
+
+This item is therefore **not** a true-positive gap on a 1.8.0 host any more; it stays in
+this document as the record of what the diagnosis found.
 
 ---
 
@@ -181,12 +229,19 @@ What is worth building instead:
 
 1. **Fix the cause**: close/redirect stdin at dispatch (or pass `--no-approval` only when
    the prompt is known non-interactive). This is the real fix for the 2h47m hang.
-   **Status: FIXED.** The dispatch path now redirects the child's stdin from
-   `/dev/null` (`subagents/subagent.ts`: the pueue command is wrapped in
-   `script -q -c <inner> /dev/null < /dev/null`, so the child's stdin is
-   `/dev/null` and reads hit EOF immediately instead of blocking on an open
-   pipe). The hang reproduced under `script -q -c 'head /dev/stdin' /dev/null`
-   never returns; the same script with `< /dev/null` exits at once.
+   **Status: FIXED.** The dispatch path wraps the pueue command in
+   `script -q -c <inner> /dev/null < /dev/null` (`subagents/subagent.ts`,
+   `buildPueueShellCommand`). The `< /dev/null` redirect is on **`script`'s own
+   stdin**, not on the child: `script` runs the child on a pseudo-terminal, so the
+   child's fd 0 is the pty slave (`/dev/pts/N`, verified with
+   `readlink /proc/self/fd/0` inside the `script -c` body). What the redirect
+   changes is that `script` itself gets an immediate EOF, ends the pty session,
+   and the child's read returns EOF instead of blocking on the inherited pipe.
+   Re-verified here: `script -q -c 'readlink /proc/self/fd/0; head -c 5
+   /dev/stdin' /dev/null < /dev/null` prints the pty path and exits at once with
+   `head` at status 0. The original "never returns" reproduction under pueue was
+   the forensic evidence for the hang; it was not re-run in this revision, so it
+   is cited as the original observation rather than as a fresh measurement.
 2. **Surface, don't kill**: per-task RSS + CPU + state + "stdin is an open pipe" from
    `/proc/<pid>`. Pueue's `status --json` has **no `pid` field** (verified: keys are
    `command, created_at, dependencies, envs, group, id, label, original_command, path,
@@ -217,10 +272,16 @@ rows (they are durable by design, ADR-0009).
 ## 10. Coordination / shared task ownership — passive detection only
 
 Agreed with the agenttrail-repo direction: **no mandatory file locks**. A shared
-registry under `/tmp/pi-bg-tasks/` (already the tmp root) with passive detection
-(heartbeats + TTL, like `peer/registry.ts` `isPeerAlive`) is the right shape. Locks
-would reintroduce the deadlock/stale-lock failure mode that the peer registry already
-solved with `processAlive` + TTL pruning (`registry.ts:78-90`, `240-255`).
+registry under `/tmp/pi-bg-tasks/` (already the tmp root) with passive detection is
+the right shape. Locks would reintroduce the deadlock/stale-lock failure mode that
+the peer registry already solved. What the peer registry actually does
+(`peer/registry.ts`): a per-instance registration file whose `pid` is probed with
+`processAlive` (`registry.ts:293`, `process.kill(pid, 0)`, `EPERM` counts as alive),
+and `pruneDeadPeers` removes any registered peer whose pid is dead
+(`registry.ts:279-285`). There is **no heartbeat and no TTL**: liveness is the
+kernel's view of the process, which is exactly why a stale file cannot outlive its
+process. A coordination registry should copy that mechanism (pid + `processAlive` +
+prune), not invent a TTL — a TTL would expire a long-running but healthy task.
 
 ---
 
@@ -230,7 +291,7 @@ solved with `processAlive` + TTL pruning (`registry.ts:78-90`, `240-255`).
 |---|---|---|---|
 | 2 | peer rows `activity=none` on every row | TP bug | S |
 | 3 | Down does not wrap to top | TP bug | S |
-| 6 | `pi.appendUsage()` unused | FP (fixed in this revision) | — |
+| 6 | `pi.appendUsage()` unused | FP on a 1.8.0 host; needs 1.8.0 SDK (`index.ts` guards 1.6.0) | — |
 | 4 | peer-target error text + dual resolvers | TP UX | S |
 | 1 | `peer wait` | TP gap | M |
 | 8 | stall *monitoring* (not auto-kill) | TP feature | M |
