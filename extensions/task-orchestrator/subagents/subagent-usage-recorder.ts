@@ -24,6 +24,11 @@ import { aggregateLogUsage, aggregateMessages, toUsageRecord, UsageSink, type Us
 import type { PueueTask } from "../model/task-state.ts";
 import { taskMetadata } from "../model/task-label.ts";
 
+// Re-exported because it appears in this module's public surface: a caller
+// writing a `UsageRecorder` or `UsageErrorHandler` needs the type, and
+// reaching into subagent-usage.ts for it would leak the implementation split.
+export type { UsageRecord };
+
 /** The Pi surface `pi.appendUsage()` needs, as a seam. */
 export type UsageRecorder = (record: UsageRecord) => void;
 
