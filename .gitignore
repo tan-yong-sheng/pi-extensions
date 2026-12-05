@@ -29,13 +29,9 @@
 !/.circleci/
 
 # Ignore local state inside the tracked project trees.
-# magpie-env.ts is generated per machine and carries that machine's magpie
-# credentials, so it is local state like the build output below, not source.
-extensions/magpie-env.ts
-/extensions/node_modules/
+extensions/node_modules/
 **/node_modules/
 bun.lock
-tsconfig.generated.json
 .vscode/
 .lavish/
 lib/.probes/

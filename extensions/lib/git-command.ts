@@ -98,6 +98,25 @@ export function base(cmd: string): string {
   return b.endsWith(".exe") ? b.slice(0, -4) : b;
 }
 
+/** True when a token carries shell syntax the scanner cannot resolve: a
+ * substitution, glob, or expansion the shell fills in at run time. */
+export function isOpaque(token: string): boolean {
+  return /[`$<(~*?\[]/.test(token);
+}
+
+/** The cwd a wrapped command's payload runs under once carried `env -C`
+ * dirs are applied. Opaque dirs fail closed; an already-unresolved base
+ * stays unresolved. */
+export function cwdWithWorkDir(cwd: CwdState, workDir: string | undefined): CwdState {
+  if (workDir === undefined) return cwd;
+  if (isOpaque(workDir)) {
+    return { path: cwd.path, unresolved: cwd.unresolved ?? "unresolvable repository target" };
+  }
+  if (cwd.unresolved !== undefined) return cwd;
+  if (cwd.path === "") return { path: workDir };
+  return { path: resolve(cwd.path, workDir) };
+}
+
 /**
  * Resolve `cd`/`pushd`/`popd` to a new cwd, skipping options (`-L`/`-P`/`-e`,
  * `--`, `pushd +N`). Bare `cd` → `$HOME`; `cd -` / bare `pushd` (previous

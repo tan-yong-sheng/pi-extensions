@@ -34,8 +34,32 @@ describe("parsePrUrl", () => {
 
 describe("parseRestMergeEndpoint", () => {
   it("parses the REST merge path", () => {
-    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge")).toEqual({ owner: "o", repo: "r", number: 5 });
-    expect(parseRestMergeEndpoint("/repos/o/r/pulls/5/merge/")).toEqual({ owner: "o", repo: "r", number: 5 });
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: false,
+    });
+    expect(parseRestMergeEndpoint("/repos/o/r/pulls/5/merge/")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: false,
+    });
+  });
+  it("parses merge endpoints with query and fragment suffixes", () => {
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge?foo=bar")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: false,
+    });
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge-async?foo=bar#frag")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: true,
+    });
   });
   it("rejects non-merge paths", () => {
     expect(parseRestMergeEndpoint("repos/o/r/pulls/5")).toBeNull();
@@ -175,6 +199,7 @@ describe("findMergeSites", () => {
       "gh api repos/o/r/pulls/5",
       "gh api repos/o/r/pulls/5/merge", // GET, no -X PUT
       "gh api graphql -f query=query{repository{pullRequest(number:5){id}}}",
+      "gh api graphql -f 'query=mutation{resolveReviewThread(input:{threadId:\"x\"}){thread{isResolved}}}'",
     ]) {
       expect(findMergeSites(cmd, cwd), cmd).toHaveLength(0);
     }
@@ -188,24 +213,107 @@ describe("findMergeSites", () => {
     expect(sites[0].number).toBe(5);
   });
 
-  it("detects GraphQL mergePullRequest with complete vars", () => {
+  it("refuses ambiguous GraphQL query fields", () => {
     const sites = findMergeSites(
-      `gh api graphql -f 'query=mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}' -F owner=o -F repo=r -F number=5`,
+      "gh api graphql -f 'query=query{viewer{login}}' -f 'query=mutation{mergePullRequest}'",
       cwd,
     );
     expect(sites).toHaveLength(1);
-    expect(sites[0].owner).toBe("o");
-    expect(sites[0].number).toBe(5);
-    expect(sites[0].graphqlIncomplete).toBe(false);
+    expect(sites[0].unverifiable).toContain("more than one query field");
   });
 
-  it("detects GraphQL mergePullRequest with missing vars as incomplete", () => {
+  it("refuses a REST merge with two sha fields", () => {
     const sites = findMergeSites(
-      `gh api graphql -f 'query=mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'`,
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f sha=def5678",
       cwd,
     );
     expect(sites).toHaveLength(1);
-    expect(sites[0].graphqlIncomplete).toBe(true);
+    expect(sites[0].unverifiable).toContain("more than one `sha` field");
+  });
+
+  it("refuses a REST merge on another host", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT --hostname ghe.example.com",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("non-github.com host");
+  });
+
+  it("refuses a REST merge through an absolute URL on another host", () => {
+    const sites = findMergeSites(
+      "gh api -X PUT https://ghe.example.com/api/v3/repos/o/r/pulls/5/merge",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("non-github.com host");
+  });
+
+  it("allows a REST merge through the canonical api.github.com URL", () => {
+    const sites = findMergeSites(
+      "gh api -X PUT https://api.github.com/repos/o/r/pulls/5/merge -f sha=abc1234",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toBeUndefined();
+    expect(sites[0].apiPin).toBe("abc1234");
+  });
+
+  it("reads the head pin out of a REST merge", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].apiPin).toBe("abc1234");
+  });
+
+  it("notices a REST merge that asks to skip the repository rules", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=true",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].bypassRules).toBe(true);
+  });
+
+  it("refuses the asynchronous merge route until stack support lands", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+  });
+
+  it("refuses merge-async endpoints with query parameters", () => {
+    const sites = findMergeSites(
+      "gh api -X PUT 'repos/o/r/pulls/5/merge-async?foo=bar'",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+  });
+
+  it("refuses an absolute merge-async URL without exposing URL credentials", () => {
+    const username = "url-user";
+    const password = "not-a-secret-test-value";
+    const endpoint = `https://${username}:${password}@ghe.example.com/repos/o/r/pulls/5/merge-async`;
+    const sites = findMergeSites(`gh api -X PUT "${endpoint}"`, cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+    expect(sites[0].label).toBe("gh api REST merge-async");
+    expect(sites[0].label).not.toContain(username);
+    expect(sites[0].label).not.toContain(password);
+  });
+
+  it("ignores REST writes that are not merges", () => {
+    expect(
+      findMergeSites("gh api repos/o/r/pulls/5 -X PATCH --input body.json", cwd),
+    ).toHaveLength(0);
+    expect(
+      findMergeSites("gh api -X PATCH https://ghe.example.com/repos/o/r/issues/5", cwd),
+    ).toHaveLength(0);
   });
 });
 
@@ -236,5 +344,25 @@ describe("injectMatchHeadCommit", () => {
   it("refuses when the only mention is an echo argument", () => {
     expect(injectMatchHeadCommit("echo 'gh pr merge 12'", "abc1234")).toBeNull();
     expect(injectMatchHeadCommit("printf gh pr merge 12", "abc1234")).toBeNull();
+  });
+});
+
+describe("query scanning and REST bodies", () => {
+  it("refuses a REST merge with two bypass_rules fields", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=false -f bypass_rules=true",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("more than one `bypass_rules` field");
+  });
+
+  it("refuses a REST merge whose body comes from --input", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT --input body.json",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("read from a file or stdin");
   });
 });

@@ -4,7 +4,7 @@ import { evaluateMerge } from "./evaluate-merge.ts";
 import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "../lib/pr-snapshot.ts";
 import type { ResolvedPr } from "../lib/pr-snapshot.ts";
-import { fetchHeadOid, fetchPullRequestById } from "./pr-lookup.ts";
+import { fetchHeadOid } from "./pr-lookup.ts";
 
 export async function checkMergeTarget(
   target: MergeTarget,
@@ -15,6 +15,15 @@ export async function checkMergeTarget(
   if (target.admin) {
     return { allow: false, reasons: ["`gh pr merge --admin` bypasses branch protection and merge requirements"], error: "admin" };
   }
+  if (target.bypassRules) {
+    return {
+      allow: false,
+      reasons: [
+        "`bypass_rules=true` skips the repository rules for this merge, like `gh pr merge --admin`; the guard refuses it",
+      ],
+      error: "admin",
+    };
+  }
   if (target.unverifiable) {
     return {
       allow: false,
@@ -22,13 +31,6 @@ export async function checkMergeTarget(
         `this merge route cannot be verified: ${target.unverifiable}; use \`gh pr merge <n>\` or the GitHub UI so the guard can check it`,
       ],
       error: "unverifiable",
-    };
-  }
-  if (target.graphqlIncomplete) {
-    return {
-      allow: false,
-      reasons: ["GraphQL mergePullRequest detected but owner/repo/number could not be resolved statically; use `gh pr merge <n>` so the guard can verify it"],
-      error: "graphql-incomplete",
     };
   }
   if (target.unresolvedCwd && !target.owner && target.repoOverride === undefined) {
@@ -85,33 +87,38 @@ export async function checkMergeTarget(
     }
   }
 
-  // mergePullRequest merges the node named by pullRequestId, which need not be
-  // the PR the owner/repo/number variables describe. Resolve the id and refuse
-  // a merge whose mutation targets a different pull request.
-  if (target.pullRequestId) {
-    const idPr = await fetchPullRequestById(target.pullRequestId, runGh);
-    if (idPr.error) {
-      return {
-        allow: false,
-        reasons: [`could not verify that pullRequestId ${target.pullRequestId} is PR #${snapshot.number}: ${idPr.error}`],
-        error: "pull-request-id",
-        headRefOid: snapshot.headRefOid ?? undefined,
-      };
-    }
-    const idOwner = idPr.owner ?? "";
-    const idRepo = idPr.repo ?? "";
-    if (
-      idOwner.toLowerCase() !== resolved.owner.toLowerCase() ||
-      idRepo.toLowerCase() !== resolved.repo.toLowerCase() ||
-      idPr.number !== resolved.number
-    ) {
+  if (target.route === "api" && target.apiPin === undefined) {
+    return {
+      allow: false,
+      reasons: [
+        "this route cannot be pinned to the validated head, so the PR could move between the check and the merge; pass the validated head as `sha` or use `gh pr merge <n>`",
+      ],
+      error: "unpinned-route",
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
+    };
+  }
+
+  // The REST merge route carries its own pin as `sha`. GitHub refuses the
+  // merge when the head has moved past it, so a matching pin makes the route
+  // as safe as `gh pr merge --match-head-commit`.
+  if (target.apiPin !== undefined) {
+    if (!snapshot.headRefOid) {
       return {
         allow: false,
         reasons: [
-          `the mutation targets ${idOwner}/${idRepo}#${idPr.number} via pullRequestId, not ${resolved.owner}/${resolved.repo}#${resolved.number}`,
+          "could not read the pull request head, so the pin this merge carries cannot be verified",
         ],
-        error: "pull-request-id",
-        headRefOid: snapshot.headRefOid ?? undefined,
+        error: "pin-unverifiable",
+      };
+    }
+    if (!sameCommit(target.apiPin, snapshot.headRefOid)) {
+      return {
+        allow: false,
+        reasons: [
+          `the merge is pinned to ${target.apiPin}, but the current head is ${snapshot.headRefOid}; GitHub would refuse the merge because the head moved. Re-run against the current head and validate again`,
+        ],
+        error: "pin-mismatch",
+        headRefOid: snapshot.headRefOid,
       };
     }
   }
@@ -129,11 +136,7 @@ export async function checkMergeTarget(
   // refuse to allow a merge whose head is no longer the one we validated.
   const head = await fetchHeadOid(resolved.owner, resolved.repo, resolved.number, runGh);
   if (head.error) {
-    return {
-      allow: false,
-      reasons: [`could not re-check the PR head commit: ${head.error}`],
-      error: "head",
-    };
+    return { allow: false, reasons: [`could not re-check the PR head commit: ${head.error}`], error: "head" };
   }
   const headRefOid = snapshot.headRefOid ?? head.headRefOid ?? undefined;
   if (snapshot.headRefOid && head.headRefOid && head.headRefOid !== snapshot.headRefOid) {
@@ -145,6 +148,7 @@ export async function checkMergeTarget(
       error: "head-moved",
     };
   }
-  return { ...verdict, headRefOid };
+
+  return { ...verdict, headRefOid, pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number } };
 }
 

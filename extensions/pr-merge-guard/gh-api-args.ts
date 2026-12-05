@@ -3,6 +3,13 @@ import type { MergeTarget } from "./types.ts";
 import { parsePrMergeArgs } from "./merge-args.ts";
 import { DEFAULT_HOSTS, parseRestMergeEndpoint } from "./command-target.ts";
 
+const GITHUB_API_HOSTS = new Set(["api.github.com"]);
+
+function isAllowedApiHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return DEFAULT_HOSTS.has(h) || GITHUB_API_HOSTS.has(h);
+}
+
 const GH_API_VALUE_FLAGS = new Set([
   "-X", "--method",
   "-f", "--raw-field",
@@ -97,12 +104,12 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
   const endpoint = positionals[0];
   if (endpoint === undefined) return null;
 
-  // GraphQL merge mutation.
+  // GraphQL merge mutations are deliberately unsupported by this change.
+  // Refuse them rather than partially parsing mutation semantics.
   const isGraphql = endpoint === "graphql" || positionals.some((p) => p === "graphql");
   if (isGraphql) {
+    // Read-only GraphQL calls are unaffected; merge mutations remain blocked.
     const queryFields = fields.filter((f) => f.startsWith("query="));
-    const queryField = queryFields[0];
-    const query = queryField ? queryField.slice("query=".length) : "";
     // More than one query field is ambiguous: gh applies the last one, and
     // which one that is depends on gh's own parsing. Refuse the route instead
     // of guessing which query would run.
@@ -111,77 +118,92 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
         label: "gh api graphql mergePullRequest",
         route: "api",
         cwd: "",
-        unverifiable:
-          "the request carries more than one query field, so the query that would run cannot be identified",
+        unverifiable: "the request carries more than one query field, so the query that would run cannot be identified",
       };
     }
-    // A query read from a file, stdin, or --input cannot be inspected, so a
-    // mergePullRequest inside it would skip every check. Refuse that route.
-    if (queryField === undefined || query.startsWith("@")) {
-      if (sawInput || query.startsWith("@")) {
-        return {
-          label: "gh api graphql mergePullRequest",
-          route: "api",
-          cwd: "",
-          unverifiable:
-            "the GraphQL query is read from a file or stdin, so a mergePullRequest inside it cannot be inspected",
-        };
-      }
-      return null;
-    }
-    // A literal query that cannot merge is not a merge site, whatever host it
-    // reads from: only an actual mutation needs the host check below.
-    if (!query.includes("mergePullRequest")) return null;
-    if (hostnameFlag !== undefined && !DEFAULT_HOSTS.has(hostnameFlag.toLowerCase())) {
+    const queryField = queryFields[0];
+    const query = queryField?.slice("query=".length) ?? "";
+    // `-f query=@file` and `--input file` are not inspected. A merge mutation
+    // inside them would skip every check, so those request forms fail closed.
+    if (query.startsWith("@") || (queryField !== undefined && sawInput) || (queryField === undefined && sawInput)) {
       return {
         label: "gh api graphql mergePullRequest",
         route: "api",
         cwd: "",
-        unverifiable: `the request targets a non-github.com host (${hostnameFlag})`,
+        unverifiable: "GraphQL merge requests are not supported by this guard; use a REST merge with a verified `sha` pin",
       };
     }
-    const t: MergeTarget = { label: "gh api graphql mergePullRequest", route: "api", graphqlIncomplete: true, cwd: "" };
-    let owner: string | undefined;
-    let repo: string | undefined;
-    let number: number | undefined;
-    for (const f of fields) {
-      const eq = f.indexOf("=");
-      if (eq === -1) continue;
-      const key = f.slice(0, eq);
-      const val = f.slice(eq + 1);
-      if (key === "owner") owner = val;
-      else if (key === "repo") repo = val;
-      else if (key === "number") {
-        const n = Number(val);
-        if (Number.isInteger(n) && n > 0) number = n;
-      }
-    }
-    // mergePullRequest merges pullRequestId; owner/repo/number only describe
-    // the query variables. A literal id (or a variable holding one) can name a
-    // different PR than the one the variables point at, so it is checked
-    // against the resolved target before the merge is allowed.
-    const literal = /pullRequestId\s*:\s*"([^"]+)"/.exec(query);
-    const variable = /pullRequestId\s*:\s*\$(\w+)/.exec(query);
-    if (literal) t.pullRequestId = literal[1];
-    else if (variable) {
-      const f = fields.find((x) => x.startsWith(`${variable[1]}=`));
-      if (f) t.pullRequestId = f.slice(variable[1].length + 1);
-    }
-    if (owner && repo && number !== undefined) {
-      t.owner = owner;
-      t.repoName = repo;
-      t.number = number;
-      t.graphqlIncomplete = false;
-    }
-    return t;
+    if (!query.includes("mergePullRequest")) return null;
+    return {
+      label: "gh api graphql mergePullRequest",
+      route: "api",
+      cwd: "",
+      unverifiable: "GraphQL merge requests are not supported by this guard; use a REST merge with a verified `sha` pin",
+    };
   }
 
-  // REST merge: PUT/PATCH repos/{o}/{r}/pulls/{n}/merge
+  // REST merge: PUT/PATCH repos/{o}/{r}/pulls/{n}/merge or .../merge-async
   if (method === "PUT" || method === "PATCH") {
     for (const p of positionals) {
       const parsed = parseRestMergeEndpoint(p);
       if (parsed) {
-        return {
+        // The asynchronous stack route is recognized so it fails closed here
+        // instead of running unchecked; the stack-aware follow-up enables it.
+        if (parsed.async) {
+          return {
+            label: "gh api REST merge-async",
+            route: "api",
+            cwd: "",
+            unverifiable:
+              "the asynchronous stack merge route (`merge-async`) is not supported by this guard yet; use `gh pr merge <n>` or the GitHub UI",
+          };
+        }
+        // A body read from --input can carry the `sha` pin or `bypass_rules`
+        // without the guard seeing them, so it cannot be checked. Refuse it.
+        if (sawInput) {
+          return {
+            label: "gh api REST merge",
+            route: "api",
+            cwd: "",
+            unverifiable:
+              "the REST merge body is read from a file or stdin, so its head pin and rules cannot be inspected",
+          };
+        }
+        // A merge on another host is read from that host but pinned against
+        // github.com, so a REST merge on an enterprise host is refused rather
+        // than checked against the same-number pull request on github.com.
+        if (hostnameFlag !== undefined && !DEFAULT_HOSTS.has(hostnameFlag.toLowerCase())) {
+          return {
+            label: "gh api REST merge",
+            route: "api",
+            cwd: "",
+            unverifiable: `the request targets a non-github.com host (${hostnameFlag})`,
+          };
+        }
+        // An absolute endpoint URL names its own host, which the --hostname
+        // flag does not override.
+        if (/^https?:\/\//i.test(p)) {
+          let host: string;
+          try {
+            host = new URL(p).host;
+          } catch {
+            return {
+              label: "gh api REST merge",
+              route: "api",
+              cwd: "",
+              unverifiable: `the endpoint is not a URL this guard can read (${p})`,
+            };
+          }
+          if (!isAllowedApiHost(host)) {
+            return {
+              label: "gh api REST merge",
+              route: "api",
+              cwd: "",
+              unverifiable: `the request targets a non-github.com host (${host})`,
+            };
+          }
+        }
+        const t: MergeTarget = {
           label: `gh api ${p}`,
           route: "api",
           owner: parsed.owner,
@@ -189,6 +211,37 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
           number: parsed.number,
           cwd: "",
         };
+        // `sha` is the endpoint's own head pin: GitHub refuses the merge when
+        // the head has moved past it, so a merge that carries it is pinned.
+        // More than one `sha` field is ambiguous (gh applies the last one),
+        // so such a request is refused rather than pinned to the wrong one.
+        const shas = fields.filter((f) => f.startsWith("sha="));
+        if (shas.length > 1) {
+          return {
+            label: `gh api ${p}`,
+            route: "api",
+            cwd: "",
+            unverifiable: "the request carries more than one `sha` field, so the head pin it would use is ambiguous",
+          };
+        }
+        if (shas.length === 1) t.apiPin = shas[0].slice("sha=".length);
+        // `bypass_rules` tells GitHub to skip the repository rules for this
+        // merge, the same thing `gh pr merge --admin` does. The guard refuses
+        // that, so it has to see it.
+        const bypassFields = fields.filter((f) => f.startsWith("bypass_rules="));
+        if (bypassFields.length > 1) {
+          return {
+            label: "gh api REST merge",
+            route: "api",
+            cwd: "",
+            unverifiable:
+              "the request carries more than one `bypass_rules` field, so the one that takes effect cannot be identified",
+          };
+        }
+        if (bypassFields.length === 1 && /^(true|1)$/i.test(bypassFields[0].slice("bypass_rules=".length))) {
+          t.bypassRules = true;
+        }
+        return t;
       }
     }
   }

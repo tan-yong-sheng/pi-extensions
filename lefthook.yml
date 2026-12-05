@@ -100,9 +100,9 @@ pre-push:
     # fires before the push is irreversible — and they cover the failure
     # class nothing else sees.
     # jiti never typechecks, so an SDK type error reaches a live session as
-    # `undefined`; a child `exclude` in tsconfig.json silently drops every
-    # MANAGED_BY_THIRD_PARTY exclusion. `ocr` rules cannot catch either, being
-    # per-file LLM judgment rather than deterministic checks.
+    # `undefined`; a broken `exclude` in tsconfig.json silently typechecks
+    # scratch and vendored paths it should not. `ocr` rules cannot catch
+    # either, being per-file LLM judgment rather than deterministic checks.
     #
     # Costs, measured on a clean tree: typecheck 11s, gate 13s, test 9s, so
     # ~33s serial against the push itself. watch-sdk adds well under a second.

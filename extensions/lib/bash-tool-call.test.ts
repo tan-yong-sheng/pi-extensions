@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -8,6 +8,7 @@ import type {
   ToolCallEvent,
 } from "@earendil-works/pi-coding-agent";
 import { currentGitBranch, execGit, isBashToolCall } from "./bash-tool-call.ts";
+import { readBranchFromHead } from "./git-branch-fast.ts";
 import { fixtureEnv } from "./git-env.ts";
 
 const hasGit = (() => {
@@ -23,7 +24,15 @@ const dirs: string[] = [];
 const tempDir = (init: boolean): string => {
   const dir = mkdtempSync(join(tmpdir(), "btc-"));
   dirs.push(dir);
-  if (init) execFileSync("git", ["init", "-q"], { cwd: dir, env: fixtureEnv(), stdio: "pipe" });
+  // `git init` picks the ref storage format, so an operator with
+  // `init.defaultRefFormat=reftable` would produce a repo with no loose refs
+  // and every fast-path fixture below would silently stop reaching it.
+  if (init)
+    execFileSync("git", ["init", "-q"], {
+      cwd: dir,
+      env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+      stdio: "pipe",
+    });
   return dir;
 };
 
@@ -83,6 +92,45 @@ describe("currentGitBranch", () => {
       stdio: "pipe",
     });
     expect(await currentGitBranch({ cwd: repo })).toBe("feature/x");
+  });
+
+  it.skipIf(!hasGit)("uses the injected runner instead of reading .git/HEAD", async () => {
+    // The fast path reads the real filesystem, so it may only answer when the
+    // caller asked about the real filesystem. A caller that injected a runner
+    // expects every read to go through it - otherwise a test, or a caller
+    // working against a different repository, silently gets the branch on
+    // disk.
+    //
+    // The repo needs a real commit: the fast path only answers a LOOSE ref, so
+    // without one it declines on its own and this test would pass even with
+    // the injected-runner gate removed.
+    const repo = tempDir(true);
+    // `fixtureEnv` pins the global and system config for every fixture git
+    // call: an operator with `commit.gpgsign = true` would otherwise have this
+    // commit fail, and `init.defaultRefFormat = reftable` would produce a repo
+    // with no loose refs.
+    const gitIn = (...args: string[]): void => {
+      execFileSync("git", args, {
+        cwd: repo,
+        env: fixtureEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }),
+        stdio: "pipe",
+      });
+    };
+    writeFileSync(join(repo, "a.txt"), "a");
+    gitIn("add", "a.txt");
+    gitIn("-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-qm", "init");
+    gitIn("update-ref", "refs/heads/on-disk", "HEAD");
+    gitIn("symbolic-ref", "HEAD", "refs/heads/on-disk");
+    // Prove the fixture reaches the fast path before asserting it stands down.
+    expect(readBranchFromHead(repo)).toBe("on-disk");
+    const runner = async (): Promise<ExecResult> => ({
+      stdout: "injected\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+      truncated: false,
+    });
+    expect(await currentGitBranch({ cwd: repo }, runner)).toBe("injected");
   });
 
   it("returns null when git succeeds with whitespace-only output", async () => {

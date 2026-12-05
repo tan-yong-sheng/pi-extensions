@@ -25,7 +25,7 @@
  */
 import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { PROBE_DIR } from "./managed.ts";
+import { PROBE_DIR } from "./host.ts";
 
 /**
  * Directory names skipped at any depth. `node_modules`, `.git` and `.lavish`
@@ -52,8 +52,8 @@ const isScratchPath = (rel: string): boolean =>
 
 /**
  * `PROBE_DIR` and everything beneath it, as a path relative to the scan root.
- * Every caller scans the repository root, so these are the same paths
- * `lib/managed.ts` creates and gitignores. A caller that scanned a
+ * Every caller scans the repository root, so these are the same paths the
+ * sdk-watch probe scratch space uses. A caller that scanned a
  * subdirectory instead would not have this exclusion apply.
  */
 const isProbePath = (rel: string): boolean =>

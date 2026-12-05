@@ -140,6 +140,8 @@ export class JsonRpcClient {
    * and a notification must not occupy the pending slot a real request needs.
    */
   notify(method: string, params?: unknown): void {
+    // A stopped client must not start a process: nothing would stop it again.
+    if (this.closed) return;
     const proc = this.ensureProcess();
     const message = { jsonrpc: "2.0", method, params };
     try {
@@ -228,7 +230,12 @@ export class JsonRpcClient {
     }) as ChildProcessWithoutNullStreams;
 
     proc.stdout.setEncoding("utf8");
-    proc.stdout.on("data", (chunk: string) => this.onData(chunk));
+    // Gated like the exit handlers: a chunk from a stopped process must not
+    // reach the buffer of the process that replaced it.
+    proc.stdout.on("data", (chunk: string) => {
+      if (this.proc !== proc) return;
+      this.onData(chunk);
+    });
 
     // stderr is drained so a chatty peer cannot fill the pipe buffer and
     // deadlock the process. Its content is not part of the contract.
@@ -279,47 +286,41 @@ export class JsonRpcClient {
       let response: JsonRpcResponseLike;
       try {
         const parsed: unknown = JSON.parse(line);
-        // `JSON.parse("null")` and `JSON.parse("42")` succeed but are not
-        // responses: reading `response.id` off them throws inside the
-        // data handler instead of failing the pending request.
-        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new TypeError("not a json-rpc response");
+        // A number or a string parses cleanly and then reads as `undefined`
+        // fields, so the shape checks below catch it; `null` and an array
+        // throw on the first property read, and that read happens in a stream
+        // listener, where the throw would escape as an uncaught exception and
+        // leave the pending call unsettled.
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          throw new Error("not a json-rpc object");
         }
-        // A request or notification from the peer carries `method` and is
-        // not a response: drop it, the same as a response for a foreign id.
-        if (typeof (parsed as Record<string, unknown>).method === "string") {
-          continue;
+        const envelope = parsed as Record<string, unknown>;
+        // A notification (no id) is not the answer to anything. Skipping it
+        // keeps a chatty server from failing the call in flight. A server
+        // request with an id is not skipped and rejects the call as malformed.
+        if (!("id" in envelope) && "method" in envelope) continue;
+        // A response that is not JSON-RPC 2.0, or that does not carry exactly
+        // one of `result` and `error`, is not a response this client can
+        // deliver. Presence counts even for `error: null`: beside a result it
+        // is a malformed envelope, and alone it must reach the error-object
+        // check below rather than resolve an absent result.
+        if (envelope.jsonrpc !== "2.0") throw new Error("not json-rpc 2.0");
+        const hasError = "error" in envelope;
+        const hasResult = "result" in envelope;
+        if (hasError === hasResult) {
+          throw new Error("response needs exactly one of result and error");
         }
-        response = parsed as JsonRpcResponseLike;
-        // Envelope checks BEFORE `response.id` is read: a JSON object of any
-        // shape passes `typeof === "object"`, so without this a line with a
-        // matching id but a wrong `jsonrpc` version, or neither/both of
-        // `result`/`error`, would be settled as if it were a real response.
-        // A JSON-RPC 2.0 response must declare its version and carry exactly
-        // one of `result` or `error`.
-        const fields = parsed as Record<string, unknown>;
-        const hasResult = "result" in fields;
-        // Presence, not nullness: `error: null` beside a result is still a
-        // malformed envelope, and `error: null` alone would resolve an
-        // absent result. A response carries exactly one of the two.
-        const hasError = "error" in fields;
-        if (fields.jsonrpc !== "2.0" || hasResult === hasError) {
-          throw new TypeError("malformed json-rpc envelope");
-        }
-        // A present error must be a JSON-RPC error object. Without this a
-        // line like `{"error":"boom"}` settles as `undefined: undefined`.
         if (hasError) {
-          const error = fields.error as Record<string, unknown> | null;
-          if (
-            error === null ||
-            typeof error !== "object" ||
-            Array.isArray(error) ||
-            typeof error.code !== "number" ||
-            typeof error.message !== "string"
-          ) {
-            throw new TypeError("malformed json-rpc error");
+          const error = envelope.error;
+          if (typeof error !== "object" || error === null || Array.isArray(error)) {
+            throw new Error("error must be an object");
+          }
+          const fields = error as Record<string, unknown>;
+          if (typeof fields.code !== "number" || !Number.isFinite(fields.code) || typeof fields.message !== "string") {
+            throw new Error("error needs a numeric code and string message");
           }
         }
+        response = parsed as JsonRpcResponseLike;
       } catch {
         this.failPending(new Error(`malformed json-rpc response: ${line.slice(0, 200)}`));
         continue;

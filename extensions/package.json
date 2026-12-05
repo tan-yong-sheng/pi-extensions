@@ -23,8 +23,6 @@
     "typescript": "^5.9.3"
   },
   "scripts": {
-    "//pretypecheck": "tsconfig.json extends tsconfig.generated.json, which is written from lib/managed.ts. If it is missing or stale, tsc cannot resolve the extends target (TS5083) and the managed-file exclusions silently stop applying. Regenerate before every raw typecheck.",
-    "pretypecheck": "bun -e \"import { syncGeneratedTsconfig } from './lib/managed.ts'; syncGeneratedTsconfig();\"",
     "typecheck": "tsc -p tsconfig.json",
     "gate": "bun run lib/sdk-gate.ts",
     "gate:baseline": "bun run lib/sdk-gate.ts --update-baseline",
