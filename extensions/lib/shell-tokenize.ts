@@ -1,3 +1,5 @@
+import { consumerCommandWord } from "./heredoc-consumer.ts";
+
 /**
  * Shell tokenizer shared by the git guards.
  *
@@ -55,6 +57,15 @@ function isTokenDelimiter(ch: string): boolean {
     ch === "<" ||
     ch === ">"
   );
+}
+
+/** True when the character at `index` is escaped: an odd run of backslashes
+ * immediately before it. `a\ 2>out` has an escaped blank, so the `2` is part
+ * of the word `a 2` and the `>` is a plain stdout redirect, not `2>`. */
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let k = index - 1; k >= 0 && text[k] === "\\"; k--) backslashes++;
+  return backslashes % 2 === 1;
 }
 
 /**
@@ -374,6 +385,19 @@ function wordEnd(segment: string, start: number): number {
         continue;
       }
     }
+    // A process substitution is one word too, so `cmd > >(proc)` keeps
+    // the whole `>(proc)` as the redirect target.
+    if (
+      (ch === "<" || ch === ">") &&
+      segment[i + 1] === "(" &&
+      segment[i - 1] !== ch
+    ) {
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        i = cap.end - 1;
+        continue;
+      }
+    }
     if (isWordEnd(ch)) return i;
   }
   return segment.length;
@@ -434,6 +458,7 @@ type SegmentEnd = "none" | "push" | "push2" | "paren";
  */
 function segmentEndAt(command: string, i: number): SegmentEnd {
   const ch = command[i];
+  if (command.startsWith("|&", i) && command[i - 1] !== ">") return "push2";
   if (command.startsWith("&&", i) || command.startsWith("||", i)) return "push2";
   if (ch === "(" || ch === ")") return "paren";
   if (SEGMENT_SEPARATORS.has(ch)) return "push";
@@ -463,9 +488,12 @@ interface PendingHeredoc {
   feedsInterpreter: boolean;
 }
 
-/** Commands whose standard input is executed as shell input. A here-document
+/**
+ * Commands whose standard input is executed as shell input. A here-document
  * feeding one of them is a command, not data, so its body has to be scanned
- * even when the delimiter was quoted and no expansion happened. */
+ * even when the delimiter was quoted and no expansion happened. `rtk` is in
+ * the set: `rtk bypass bash <<EOF` still feeds the body to bash.
+ */
 const STDIN_INTERPRETERS = new Set([
   "bash", "sh", "dash", "zsh", "ksh", "csh", "tcsh", "ash",
 ]);
@@ -480,6 +508,7 @@ const STDIN_INTERPRETERS = new Set([
  * the here-document is never found.
  */
 function separatorLengthAt(s: string, i: number): number {
+  if (s.startsWith("|&", i) && s[i - 1] !== ">") return 2;
   if (s.startsWith("&&", i) || s.startsWith("||", i)) return 2;
   const ch = s[i];
   if (ch === ";" || ch === "\n") return 1;
@@ -500,11 +529,22 @@ function separatorLengthAt(s: string, i: number): number {
  * > f <<EOF` still reads `bash`.
  */
 function heredocCommandWord(prefix: string): string {
-  // Cut the prefix into commands, then read the first word of the last one.
+  // Cut the prefix into commands, then read the first word of the last
+  // one. Quoted spans and escapes are skipped whole: a `;` inside
+  // `rtk run -c 'bash; cat'` separates nothing.
   const commands: string[] = [];
   let start = 0;
   let i = 0;
   while (i < prefix.length) {
+    const ch = prefix[i];
+    if (ch === '"' || ch === "'") {
+      i = quotedSpan(prefix, i, ch).end;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < prefix.length) {
+      i += 2;
+      continue;
+    }
     const sep = separatorLengthAt(prefix, i);
     if (sep === 0) {
       i++;
@@ -515,27 +555,12 @@ function heredocCommandWord(prefix: string): string {
     start = i;
   }
   commands.push(prefix.slice(start));
-  const words = (commands[commands.length - 1] ?? "")
-    .split(/[ \t]+/)
-    .filter((w) => w.length > 0);
-  let skipNext = false;
-  for (const word of words) {
-    if (skipNext) {
-      skipNext = false;
-      continue;
-    }
-    if (isEnvAssignmentWord(word)) continue;
-    // A redirection operator, and the word it redirects to, are not the
-    // command. `>out.txt` and `2>&1` carry their target in the same word.
-    if (/^[0-9]*(?:>>|<|>|<>|&>|&>>)/.test(word)) {
-      const target = /^[0-9]*(?:>>|<|>|<>|&>|&>>)(.*)$/.exec(word);
-      if (target !== null && target[1].length === 0) skipNext = true;
-      continue;
-    }
-    const slash = word.lastIndexOf("/");
-    return slash === -1 ? word : word.slice(slash + 1);
-  }
-  return "";
+  const words = splitWords(commands[commands.length - 1] ?? "");
+  // The reader can sit behind a prefix (`sudo bash`, `rtk bypass bash`),
+  // so the prefix is unwrapped before the command is named. splitWords
+  // decodes quotes and drops redirections, so `env -S 'bash foo'` and
+  // `taskset -c 0 bash` reach the consumer parser as real words.
+  return consumerCommandWord(words);
 }
 
 
@@ -723,7 +748,43 @@ function substitutionAt(text: string, i: number): { text: string; end: number } 
     if (text[i + 2] === "(") return null; // arithmetic, not a command
     return captureParen(text, i + 2);
   }
+  // Process substitution `<(…)`/`>(…)` runs a command too. A doubled
+  // operator (`<<(`, `>>(`) is a here-document/append redirect, not this.
+  if (
+    (text[i] === "<" || text[i] === ">") &&
+    text[i + 1] === "(" &&
+    text[i - 1] !== text[i]
+  ) {
+    return captureParen(text, i + 2);
+  }
   return null;
+}
+
+/**
+ * The byte range of every `$(...)` and backtick substitution in a word's
+ * text. Callers that must re-quote a word use this to leave a substitution
+ * body byte-identical: inside `$(…)` the shell starts a fresh quoting
+ * context, so an escape added there changes the nested command's arguments
+ * (`"$(printf \"%s\" x)"` runs a different printf than
+ * `$(printf "%s" x)`).
+ */
+export function substitutionSpans(text: string): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  let i = 0;
+  while (i < text.length) {
+    // `text` is a decoded word: its backslashes are literal characters, not
+    // shell escapes (an escaped `$` never reaches here with `expands` set).
+    // Skipping the character after a backslash would hide a live `$(...)`
+    // that the shell really runs, e.g. `"\\"$(cmd)` decodes to `\$(cmd)`.
+    const sub = substitutionAt(text, i);
+    if (sub) {
+      spans.push({ start: i, end: sub.end });
+      i = sub.end;
+      continue;
+    }
+    i++;
+  }
+  return spans;
 }
 
 /**
@@ -827,9 +888,12 @@ function quotedSpan(command: string, i: number, quote: string): { text: string; 
  * separately by `extractInnerCommands`, since single-quoted `$()` must not
  * expand while double-quoted `$()` must.
  */
-export function splitSegments(command: string): string[] {
+/** A segment with the separator that preceded it in the source. */
+export function splitSegments(command: string, seps?: string[]): string[] {
   const out: string[] = [];
   let cur = "";
+  // The separator before the next emitted segment, reported in `seps`.
+  let pendingSep = "";
   // True when the next character starts a word. A `#` begins a comment only
   // at a word start, so `feat#x` keeps its hash and `feat # x` does not.
   let wordStart = true;
@@ -838,7 +902,10 @@ export function splitSegments(command: string): string[] {
   let heredocs: PendingHeredoc[] = [];
   const push = (): void => {
     const s = cur.trim();
-    if (s) out.push(s);
+    if (s) {
+      out.push(s);
+      seps?.push(pendingSep);
+    }
     cur = "";
     wordStart = true;
   };
@@ -911,7 +978,10 @@ export function splitSegments(command: string): string[] {
         // can be scanned: as a segment `'git switch feat'` is a single
         // argument whose base name is the whole string, not `git`.
         const value = splitTokens(command.slice(k, target))[0];
-        if (value !== undefined && value.length > 0) out.push(value);
+        if (value !== undefined && value.length > 0) {
+          out.push(value);
+          seps?.push(";");
+        }
         i = target - 1;
         wordStart = false;
         continue;
@@ -930,6 +1000,18 @@ export function splitSegments(command: string): string[] {
       if (end > i) {
         cur += command.slice(i, end);
         i = end - 1;
+        wordStart = false;
+        continue;
+      }
+    }
+    if ((ch === "<" || ch === ">") && command[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is one unit too: the `(` does not
+      // open a subshell, and splitting there turned `cat <(printf x) file`
+      // into pieces the rewrite rejoined with `;`.
+      const cap = captureParen(command, i + 2);
+      if (cap !== null) {
+        cur += command.slice(i, cap.end);
+        i = cap.end - 1;
         wordStart = false;
         continue;
       }
@@ -954,18 +1036,22 @@ export function splitSegments(command: string): string[] {
       const after = i + 1 >= command.length ? " " : command[i + 1];
       if (isTokenDelimiter(before) && isTokenDelimiter(after)) {
         push();
+        if (ch === "}") pendingSep = "";
         continue;
       }
     }
     const end = segmentEndAt(command, i);
     if (end === "push2") {
       push();
+      pendingSep = command.slice(i, i + 2);
       i++;
       continue;
     }
     if (end === "paren") {
       push();
       out.push(ch);
+      seps?.push(pendingSep);
+      pendingSep = "";
       continue;
     }
     if (end === "push") {
@@ -974,11 +1060,14 @@ export function splitSegments(command: string): string[] {
         const skipped = skipHeredocBodies(command, i + 1, heredocs);
         // An unquoted body is expanded, so the substitutions inside it run.
         out.push(...skipped.inners);
+        seps?.push(...skipped.inners.map(() => ";"));
         i = skipped.end - 1;
         heredocs = [];
+        pendingSep = "\n";
         continue;
       }
       push();
+      pendingSep = ch;
       continue;
     }
     cur += ch;
@@ -1109,6 +1198,18 @@ export function splitWords(segment: string): ShellWord[] {
         continue;
       }
     }
+    if ((ch === "<" || ch === ">") && segment[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is one word, like `$(…)`: the
+      // space inside it does not split it and the `(` is not a subshell.
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        inToken = true;
+        curExpands = true;
+        cur += segment.slice(i, cap.end);
+        i = cap.end - 1;
+        continue;
+      }
+    }
     if (ch === "$" && expandsAt(segment, i)) curExpands = true;
     if (ch === " " || ch === "\t") {
       flush();
@@ -1148,7 +1249,104 @@ function expandsAt(segment: string, i: number): boolean {
   const next = segment[i + 1] ?? "";
   if (segment[i] === "`") return true;
   if (segment[i] !== "$") return false;
-  return next === "(" || next === "{" || /[A-Za-z_]/.test(next);
+  // `$(`, `${` and `$NAME` are the obvious forms; the special parameters
+  // (`$?`, `$#`, `$$`, `$!`, `$*`, `$@`, `$-`, `$0`–`$9`) expand too and
+  // must not be treated as literal text.
+  return (
+    next === "(" ||
+    next === "{" ||
+    /[A-Za-z_]/.test(next) ||
+    /[?*#@$!\-0-9]/.test(next)
+  );
 }
 
 
+
+/**
+ * The raw tail of a segment starting at its first top-level redirection
+ * operator (`>`, `>>`, `2>&1`, `<<EOF`, `<(…)`, …). Quotes, escapes and
+ * command substitutions are skipped, so an operator inside `"…"`, `'…'`,
+ * `$(…)` or `` `…` `` does not count. A leading fd digit belongs to the
+ * operator (`2>err`) only when it is its own word — `abc2>f` redirects
+ * stdout and the `2` is text. Returns "" when the segment has no
+ * redirection. Tokenizers drop redirections, so a caller that rebuilds a
+ * segment from tokens uses this to put the redirect back.
+ */
+export function redirectTail(segment: string): string {
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i];
+    if (ch === '"' || ch === "'") {
+      i = quotedSpan(segment, i, ch).end - 1;
+      continue;
+    }
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "$" && segment[i + 1] === "(") {
+      const end = substitutionEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
+    }
+    if ((ch === "<" || ch === ">") && segment[i + 1] === "(") {
+      // Process substitution `<(…)`/`>(…)` is a word, not a redirection:
+      // its `<`/`>` must not open the tail.
+      const cap = captureParen(segment, i + 2);
+      if (cap !== null) {
+        i = cap.end - 1;
+        continue;
+      }
+    }
+    if (ch === "$" && segment[i + 1] === "{") {
+      // `${x:-a > b}` expands at run time; a `>` inside it is text, not a
+      // redirection. Skip the balanced span (quotes and nested braces
+      // inside it still count toward the depth).
+      let depth = 1;
+      let k = i + 2;
+      let innerQuote: string | null = null;
+      for (; k < segment.length && depth > 0; k++) {
+        const c = segment[k];
+        if (innerQuote !== null) {
+          if (c === "\\" && innerQuote === '"') {
+            k++;
+            continue;
+          }
+          if (c === innerQuote) innerQuote = null;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          innerQuote = c;
+          continue;
+        }
+        if (c === "\\") {
+          k++;
+          continue;
+        }
+        if (c === "{") depth++;
+        else if (c === "}") depth--;
+      }
+      if (depth === 0) {
+        i = k - 1;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      const end = backtickEnd(segment, i);
+      if (end > i) {
+        i = end - 1;
+        continue;
+      }
+    }
+    if (operatorAt(segment, i) === "") continue;
+    let j = i;
+    while (j > 0 && segment[j - 1] >= "0" && segment[j - 1] <= "9") j--;
+    // The fd digit is its own word only after an UNESCAPED delimiter: an
+    // escaped blank (`a\ 2>out`) leaves the `2` inside the word, so the `>`
+    // is a plain redirect and the tail must not claim stderr.
+    if (j < i && j > 0 && (!isTokenDelimiter(segment[j - 1]) || isEscaped(segment, j - 1))) j = i;
+    return segment.slice(j);
+  }
+  return "";
+}

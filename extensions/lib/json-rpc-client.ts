@@ -299,12 +299,13 @@ export class JsonRpcClient {
         // keeps a chatty server from failing the call in flight. A server
         // request with an id is not skipped and rejects the call as malformed.
         if (!("id" in envelope) && "method" in envelope) continue;
-        // A response that is not JSON-RPC 2.0, or that carries both a result
-        // and an error, is not a response this client can deliver. A null
-        // `error` is absent, not an error: `{error: null}` would otherwise
-        // pass the check and resolve `undefined` as the result.
+        // A response that is not JSON-RPC 2.0, or that does not carry exactly
+        // one of `result` and `error`, is not a response this client can
+        // deliver. Presence counts even for `error: null`: beside a result it
+        // is a malformed envelope, and alone it must reach the error-object
+        // check below rather than resolve an absent result.
         if (envelope.jsonrpc !== "2.0") throw new Error("not json-rpc 2.0");
-        const hasError = "error" in envelope && envelope.error !== null;
+        const hasError = "error" in envelope;
         const hasResult = "result" in envelope;
         if (hasError === hasResult) {
           throw new Error("response needs exactly one of result and error");

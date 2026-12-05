@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -351,6 +351,31 @@ describe("createArgs", () => {
     expect(createArgs(`bash -c "cd /abs && gh pr create -F body.md"`, "/repo")?.cwd).toBe("/abs");
   });
 
+  it("follows env --chdir so --body-file resolves there", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pr-body-"));
+    const sub = join(root, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "body.md"), FULL_BODY);
+    const parsed = createArgs(`env --chdir=${sub} gh pr create --body-file body.md`, root);
+    expect(parsed?.cwd).toBe(sub);
+    expect(await extractBody(parsed?.args ?? [], parsed?.cwd ?? root)).toEqual({
+      body: FULL_BODY,
+    });
+  });
+
+  it("only rejects relative body files when env chdir is unknown", async () => {
+    const relative = createArgs('env -C "$D" gh pr create --body-file f', "/repo")!;
+    expect((await extractBody(relative.args, relative.cwd, relative.cwdUnknown)).uninspectable).toContain(
+      "unknown cwd",
+    );
+    const inline = createArgs('env -C "$D" gh pr create --body inspectable', "/repo")!;
+    expect(await extractBody(inline.args, inline.cwd, inline.cwdUnknown)).toEqual({body: "inspectable"});
+    expect(createArgs("env -C=/tmp gh pr create --body-file f", "/repo")?.cwd).toBe(
+      "/repo/=/tmp",
+    );
+    expect(createArgs("env -iC /tmp gh pr create --body-file f", "/repo")?.cwd).toBe("/tmp");
+  });
+
   it("keeps the previous cwd for a cd target only the shell knows", () => {
     // Regression: the raw token text was treated as a path, so a body file
     // under a real repo root was reported unreadable
@@ -361,6 +386,131 @@ describe("createArgs", () => {
     ).toBe("/repo");
     expect(createArgs(`bash -c 'cd $REPO && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
     expect(createArgs(`bash -c 'cd ~/src && gh pr create -F body.md'`, "/repo")?.cwd).toBe("/repo");
+  });
+
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    // Regression: the rtk extension rewrites `gh pr create` to
+    // `rtk gh pr create` before this gate runs, and the argv walk used to
+    // stop at `rtk`, so the create returned undefined and skipped the gate.
+    expect(createTexts("rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("/usr/bin/rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk -v gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("sudo rtk gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk bypass gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("rtk err gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts(`rtk run -c "gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts(`rtk run --command="gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts(`rtk err --shell bash "gh pr create --fill"`)).toEqual(["--fill"]);
+    expect(createTexts("rtk err -- gh pr create --fill")).toEqual(["--fill"]);
+    // Executor argv whose command word expands cannot be inspected: the
+    // gate fails closed with an empty argv rather than letting the create
+    // through.
+    expect(createTexts('rtk bypass "$TOOL" pr create --fill')).toEqual([]);
+    // The expansion can hide behind a prefix too.
+    expect(createTexts('rtk bypass env "$TOOL" pr create --fill')).toEqual([]);
+    // env -S re-parses its payload as the command line.
+    expect(createTexts('env -S "$CMD" gh pr create --fill')).toEqual([]);
+    expect(createTexts('env --split-string="$CMD gh pr create"')).toEqual([]);
+    expect(createTexts('rtk bypass env -iS "$CMD" gh pr create --fill')).toEqual([]);
+    // A non-expanding -S payload is re-parsed as the command line, with
+    // operands after it appended.
+    expect(createTexts("env -S 'gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -S 'gh pr' create --fill")).toEqual(["--fill"]);
+    // A cluster -S consumes the next word as payload without
+    // skipPrefixes realising, so it must not be appended twice.
+    expect(createTexts("env -iS 'gh pr' create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env -S'FOO=1 gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -iS'FOO=1 gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createTexts("env -S'gh pr create --body before>after'")).toEqual([
+      "--body",
+      "before>after",
+    ]);
+    // sudo's -S is --stdin, not a split-string: the gate still sees gh.
+    expect(createTexts("sudo -S gh pr create --fill")).toEqual(["--fill"]);
+    // sudo does not split its command word: `'gh pr'` is one argv[0], so
+    // sudo runs `gh pr` (not found) and no create happens.
+    expect(createTexts("sudo -S 'gh pr' create --fill")).toBeUndefined();
+    // Other env options that take a value via `=` assign it to the option;
+    // they are not split-string payloads, so the create stays visible
+    // (regression: `env --chdir=/tmp gh pr create` hid the create and the
+    // blocking gate allowed it).
+    expect(createTexts("env --chdir=/tmp gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env --unset=FOO gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("env --chdir=/tmp gh pr create --body-file b.md")).toEqual([
+      "--body-file",
+      "b.md",
+    ]);
+    // env --chdir/-C sets the directory the create runs in, so a relative
+    // --body-file resolves there rather than against the session cwd.
+    expect(createArgs("env --chdir=/tmp gh pr create --body-file b.md", "/repo")?.cwd).toBe(
+      "/tmp",
+    );
+    expect(createArgs("env -C /tmp gh pr create --body-file b.md", "/repo")?.cwd).toBe("/tmp");
+    expect(createArgs("env --chdir sub gh pr create --body-file b.md", "/repo")?.cwd).toBe(
+      "/repo/sub",
+    );
+    // env -C chains compose; unknown stays unknown; -iC -S skips its value.
+    expect(createArgs("env -C a env -C b gh pr create --body-file f", "/s")?.cwd).toBe("/s/a/b");
+    // GNU env applies only the last -C of one invocation.
+    expect(createArgs("env -C a -C b gh pr create --body-file f", "/s")?.cwd).toBe("/s/b");
+    // An inner absolute -C clears the outer unknown directory.
+    const pinned = createArgs('env -C "$D" bash -c "env -C /abs gh pr create --body-file f"', "/s");
+    expect(pinned?.cwd).toBe("/abs");
+    expect(pinned?.cwdUnknown).toBeUndefined();
+    expect(createArgs('env -C "$D" env -C . gh pr create --body-file f', "/s")?.cwdUnknown).toBe(true);
+    expect(createArgs('env -C "$D" env -C /abs gh pr create --body-file f', "/s")?.cwd).toBe("/abs");
+    expect(createArgs("env -iC /tmp env -S 'gh pr create --body-file f'", "/s")?.cwd).toBe("/tmp");
+    // `time` is a prefix wrapper too: without it in PREFIX_COMMANDS the
+    // parser stopped before `gh` and the create skipped the gate.
+    expect(createTexts("time gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("time -p gh pr create --fill")).toEqual(["--fill"]);
+    // Slot wrappers take positional operands between options and command:
+    // taskset's mask (or -c cpu-list value) and chrt's priority.
+    expect(createTexts("taskset 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset -c 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset -c0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset --cpu-list 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset --cpu-list=0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt -f 10 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt --fifo 10 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt -T 1 -P 2 -D 3 -f 10 gh pr create --fill")).toEqual(["--fill"]);
+    // A slot wrapper can itself wrap env -C: the body file resolves in the
+    // directory env sets.
+    expect(
+      createArgs("taskset -c 0 env -C /tmp gh pr create --body-file f", "/s")?.cwd,
+    ).toBe("/tmp");
+    expect(
+      createArgs("chrt -f 5 env -C /tmp gh pr create --body-file f", "/s")?.cwd,
+    ).toBe("/tmp");
+    // env -S payloads are walked as env options letter-by-letter, so a
+    // cluster like -iC consumes its -C value before the command.
+    expect(createTexts("env -S '-iC /tmp gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env -S '-iC /tmp gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/tmp",
+    );
+    // GNU getopt_long accepts unambiguous long-option prefixes, so `--ch`
+    // is --chdir and `--sp` is --split-string at both levels.
+    expect(createTexts("env -S '--sp \"gh pr create\" --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env -S '--ch /tmp gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/tmp",
+    );
+    expect(createTexts("env --sp 'gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env --ch /tmp gh pr create --body-file f", "/s")?.cwd).toBe("/tmp");
+    // A nested -S inside a payload is re-split and re-parsed too.
+    expect(createTexts(`env -S '-S "gh pr create" --fill'`)).toEqual(["--fill"]);
+    // Only the last -C of one payload invocation applies.
+    expect(createArgs("env -S '-C /a -C /b gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/b",
+    );
+    // env -S escapes: unquoted \_ separates words, \c ends the payload,
+    // and \_ inside double quotes becomes a space (one word).
+    expect(createTexts("env -S 'gh\\_pr\\_create --fill'")).toEqual(["--fill"]);
+    expect(createTexts('env -S \'"gh\\_pr create" --fill\'')).toBeUndefined();
+    expect(createTexts("env -S 'gh pr\\c create --fill'")).toBeUndefined();
+    // rtk's internal subcommands run nothing.
+    expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
+    expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();
+    expect(createArgs("rtk err --help", "/repo")).toBeUndefined();
   });
 });
 

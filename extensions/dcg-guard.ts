@@ -12,6 +12,7 @@ import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
 import { boundedText, plainText } from "./lib/output-limits.ts";
 import { resolveExecutable } from "./lib/resolve-bin.ts";
+import { dcgInput } from "./lib/dcg-input.ts";
 
 /** How long a failed lookup is trusted before resolving again, in ms. */
 const MISS_RETRY_MS = 60_000;
@@ -279,7 +280,11 @@ export default function (pi: ExtensionAPI) {
     let decision: Decision;
     try {
       // The warm server first; the spawn path when it cannot answer.
-      decision = (await dcgDecisionFromServer(command)) ?? (await dcgDecision(command));
+      // Both see the same rewritten command: the rtk wrappers are
+      // unwrapped before dcg judges anything.
+      const rewritten = dcgInput(command);
+      decision =
+        (await dcgDecisionFromServer(rewritten)) ?? (await dcgDecision(rewritten));
     } catch {
       // Anything unexpected inside the guard is a guard failure, not a
       // reason to abort the tool call.

@@ -28,6 +28,20 @@
 
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
+import {
+  applyChdir,
+  baseName,
+  isAssignment,
+  prefixChdir,
+  PREFIX_COMMANDS,
+  PREFIX_VALUE_FLAGS,
+  envLongValueOpt,
+  prefixOperands,
+  prefixOptionAdvance,
+  splitEnvS,
+  stripEnvOptions,
+  type Chdir,
+} from "./lib/env-chdir.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
@@ -35,6 +49,7 @@ import { runGh } from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
+import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./lib/rtk-command.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;
@@ -172,36 +187,6 @@ const VALUE_FLAGS = new Set([
   "--milestone",
 ]);
 
-/** Commands that run the real command after their own flags. */
-const PREFIX_COMMANDS = new Set([
-  "sudo",
-  "env",
-  "command",
-  "nice",
-  "time",
-  "nohup",
-  "exec",
-]);
-
-/** The flags of those commands that consume the next word as a value, so
- * `sudo -u root gh pr create` still finds the create. */
-const PREFIX_VALUE_FLAGS: Record<string, string[]> = {
-  sudo: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "-h", "-r", "-t", "-U"],
-  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
-  nice: ["-n", "--adjustment"],
-  time: ["-f", "--format", "-o", "--output"],
-  exec: ["-a"],
-};
-
-/** The last path segment: `/usr/bin/gh` is still `gh`. */
-function baseName(word: string): string {
-  return word.slice(word.lastIndexOf("/") + 1);
-}
-
-function isAssignment(word: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
-}
-
 /** A shell that takes its command from a `-c` flag. */
 function isShell(word: string): boolean {
   return /^(?:ba|da|z|k|fi)?sh$/.test(baseName(word));
@@ -215,6 +200,7 @@ function skipPrefixes(words: ShellWord[]): number {
     const command = baseName(words[i]?.text ?? "");
     if (!PREFIX_COMMANDS.has(command)) return i;
     const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    const optionTexts: string[] = [];
     i++;
     while (i < words.length) {
       const word = words[i]?.text ?? "";
@@ -225,9 +211,124 @@ function skipPrefixes(words: ShellWord[]): number {
       if (!word.startsWith("-")) break;
       const eq = word.indexOf("=");
       const flag = eq > 0 ? word.slice(0, eq) : word;
-      i += eq > 0 ? 1 : values.includes(flag) ? 2 : 1;
+      optionTexts.push(word);
+      i += prefixOptionAdvance(command, word, flag, values);
     }
+    // Slot wrappers (taskset's mask, chrt's priority) take positional
+    // operands between their options and the command they run.
+    i += prefixOperands(command, optionTexts);
   }
+}
+
+/** env's `-S`/`--split-string` payload is re-parsed as the command line,
+ * so it decides what actually runs. Walk the same prefix chain
+ * skipPrefixes does, tracking the innermost prefix command — only env
+ * has a split-string option (sudo's -S is --stdin) — and collect each
+ * payload's text, whether the shell expands it, and the index of a
+ * separate payload word so the caller can keep it out of the appended
+ * tail when skipPrefixes did not consume it (short clusters like -iS). */
+/** The `env -S` payload carried inline in one `-S=…`/`-iS=…` word, or
+ * undefined when the `=` belongs to another option. A short `-S` keeps the
+ * `=` in its payload, exactly as env's getopt hands it over, so `-S=gh pr`
+ * splits to `=gh pr` and runs no `gh`. */
+function envInlineSplitPayload(
+  text: string,
+  flag: string,
+  eq: number,
+  expands: boolean,
+): { text: string; expands: boolean; wordIndex: number } | undefined {
+  if (flag.startsWith("--") && envLongValueOpt(flag.slice(2)) === "split-string") {
+    return { text: text.slice(eq + 1), expands, wordIndex: -1 };
+  }
+  if (!flag.startsWith("-") || flag.startsWith("--")) return undefined;
+  const chars = flag.slice(1);
+  for (let c = 0; c < chars.length; c++) {
+    const ch = chars[c];
+    if (ch === "i" || ch === "0" || ch === "v") continue;
+    if (ch === "u" || ch === "C") return undefined;
+    if (ch === "S") {
+      return { text: chars.slice(c + 1) + text.slice(eq), expands, wordIndex: -1 };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function splitStringPayloads(words: ShellWord[]): {
+  text: string;
+  expands: boolean;
+  wordIndex: number; // payload word index, or -1 when inline in the flag
+}[] {
+  const out: { text: string; expands: boolean; wordIndex: number }[] = [];
+  let i = 0;
+  let active = "";
+  for (;;) {
+    while (i < words.length && isAssignment(words[i]?.text ?? "")) i++;
+    const command = baseName(words[i]?.text ?? "");
+    if (!PREFIX_COMMANDS.has(command)) break;
+    active = command;
+    const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    const optionTexts: string[] = [];
+    i++;
+    while (i < words.length) {
+      const word = words[i];
+      const text = word?.text ?? "";
+      if (isAssignment(text)) {
+        i++;
+        continue;
+      }
+      if (!text.startsWith("-")) break;
+      const eq = text.indexOf("=");
+      const flag = eq > 0 ? text.slice(0, eq) : text;
+      optionTexts.push(text);
+      if (active === "env") {
+        // Only `--split-string=<payload>` carries a payload inline: every
+        // other env option that takes a value (`--chdir=/tmp`,
+        // `--unset=FOO`) assigns that value to the option, so treating it
+        // as a command line would splice the value in front of the real
+        // command and hide a `gh pr create` behind it.
+        const payload =
+          eq > 0
+            ? envInlineSplitPayload(text, flag, eq, word?.expands === true)
+            : flag === "-S" ||
+                (flag.startsWith("--") && envLongValueOpt(flag.slice(2)) === "split-string")
+              ? words[i + 1] === undefined
+                ? undefined
+                : { text: words[i + 1]?.text ?? "", expands: words[i + 1]?.expands === true, wordIndex: i + 1 }
+              : undefined;
+        if (payload !== undefined) {
+          out.push(payload);
+        } else if (eq < 0 && !flag.startsWith("--") && flag.length > 2) {
+          // Short-option cluster: scan letters until the first
+          // value-taker; only an S before any u/C is split-string.
+          const chars = flag.slice(1);
+          for (let c = 0; c < chars.length; c++) {
+            const ch = chars[c];
+            if (ch === "i" || ch === "0" || ch === "v") continue;
+            if (ch === "u" || ch === "C") break;
+            if (ch === "S") {
+              const attached = chars.slice(c + 1);
+              if (attached !== "") {
+                out.push({ text: attached, expands: word?.expands === true, wordIndex: -1 });
+              } else if (words[i + 1] !== undefined) {
+                out.push({
+                  text: words[i + 1]?.text ?? "",
+                  expands: words[i + 1]?.expands === true,
+                  wordIndex: i + 1,
+                });
+              }
+            }
+            break; // unknown letter or handled S: the cluster is done
+          }
+        }
+      }
+      i += prefixOptionAdvance(active, text, flag, values);
+    }
+    // Slot wrappers (taskset's mask, chrt's priority) take positional
+    // operands between their options and the command they run.
+    i += prefixOperands(active, optionTexts);
+  }
+  return out;
 }
 
 /** The command a shell's `-c` flag carries, if this segment is one. */
@@ -240,31 +341,196 @@ function shellScript(words: ShellWord[], start: number): string | undefined {
   return undefined;
 }
 
+/** Whether the cwd stays unresolved after a chdir: an absolute directory
+ * pins it down and clears an outer unknown, a relative or absent one keeps
+ * whatever the caller had. */
+function cwdUnknownAfter(chdir: Chdir, cwdUnknown: boolean): boolean {
+  return chdir.unknown === true || (cwdUnknown && !isAbsolute(chdir.dir ?? ""));
+}
+
+/**
+ * The `gh pr create` in a word list, and the directory it runs in.
+ * `cwdUnknown` marks a directory the parser could not resolve; an inner
+ * absolute `-C` clears it, because that one is known.
+ */
 function createInSegment(
   words: ShellWord[],
   cwd: string,
+  cwdUnknown = false,
 ): ParsedCreate | undefined {
   const i = skipPrefixes(words);
+  const splitPayloads = splitStringPayloads(words);
+  if (splitPayloads.some((p) => p.expands)) {
+    // `env -S "$CMD" gh pr create` — the payload names the real command;
+    // fail closed like an expanding command word.
+    return { args: [], cwd };
+  }
+  if (splitPayloads.length > 0) {
+    // env -S splits its payload into the command and its leading args;
+    // operands after it are appended. Recurse on the joined word list so
+    // `env -S 'gh pr' create --fill` is inspected like the real argv. A
+    // payload word skipPrefixes did not consume (a cluster like -iS
+    // leaves it at index i) must not be appended twice.
+    const inner = splitPayloads.flatMap((p) =>
+      // env -S does not run a shell over the payload, so `>` and friends
+      // stay literal; splitWords would drop them as redirections.
+      splitEnvS(p.text).map((text) => ({ text, expands: false })),
+    );
+    const unconsumed = new Set(
+      splitPayloads.map((p) => p.wordIndex).filter((x) => x >= i),
+    );
+    const tail = words.filter((_, idx) => idx >= i && !unconsumed.has(idx));
+    // env re-parses the head of its split-string payload as its own
+    // options: `env -S '-i gh pr create'` clears the environment and runs
+    // `gh pr create`, so `-i` is not an argument of `gh`.
+    const stripped = stripEnvOptions(inner);
+    const payloadCwd = applyChdir(cwd, stripped.chdir);
+    const payloadUnknown = cwdUnknownAfter(stripped.chdir, cwdUnknown);
+    return createInSegment(
+      [...stripped.rest, ...tail],
+      payloadCwd,
+      payloadUnknown,
+    );
+  }
+  if (baseName(words[i]?.text ?? "") === "rtk") {
+    return createInRtk(words, i, cwd, cwdUnknown);
+  }
   if (
     baseName(words[i]?.text ?? "") === "gh" &&
     words[i + 1]?.text === "pr" &&
     words[i + 2]?.text === "create"
   ) {
-    return { args: words.slice(i + 3), cwd };
+    return cwdUnknown ? { args: words.slice(i + 3), cwd, cwdUnknown: true } : { args: words.slice(i + 3), cwd };
   }
   if (isShell(words[i]?.text ?? "")) {
     const script = shellScript(words, i);
-    if (script !== undefined) return createInScript(script, cwd);
+    if (script !== undefined) return createInScript(script, cwd, cwdUnknown);
   }
   return undefined;
+}
+
+/**
+ * `rtk` rewrites `gh pr create` before this gate runs, so the create hides
+ * behind rtk's own subcommand syntax: proxy subcommands pass the named
+ * tool's words straight through (`rtk gh pr create`), executor argv forms
+ * run the words after their flags (`rtk bypass gh pr create`), and
+ * `-c`/`--command` or `--shell` forms carry the command as one string.
+ * The flag tables live in lib/rtk-command.ts so standalone consumers do
+ * not have to load git-trunk-commit-guard.ts.
+ */
+function createInRtk(
+  words: ShellWord[],
+  i: number,
+  cwd: string,
+  cwdUnknown = false,
+): ParsedCreate | undefined {
+  let j = i + 1;
+  // Global flags sit before the subcommand; help/version print and exit.
+  while (j < words.length) {
+    const t = words[j]?.text ?? "";
+    if (t === "-h" || t === "--help" || t === "-V" || t === "--version") return undefined;
+    if (!t.startsWith("-") || t === "-") break;
+    j++;
+  }
+  const commandWord = words[j];
+  const sub = baseName(commandWord?.text ?? "");
+  if (j >= words.length || sub === "") return undefined;
+  if (commandWord?.expands === true) {
+    // A shell-expanded command word (`rtk "$TOOL" pr create`) cannot be
+    // inspected; fail closed like an expanding `-c` payload.
+    return { args: [], cwd };
+  }
+  if (!RTK_EXECUTORS.has(sub)) {
+    // Proxy subcommand: the named tool is the command (`rtk gh pr create`).
+    // `rtk env -C <dir> gh pr create` still runs `gh` in `<dir>`.
+    const proxy = words.slice(j);
+    const chdir = prefixChdir(proxy);
+    return createInSegment(
+      proxy,
+      applyChdir(cwd, chdir),
+      cwdUnknownAfter(chdir, cwdUnknown),
+    );
+  }
+  j++;
+  const valueFlags = RTK_EXECUTOR_VALUE_FLAGS[sub] ?? new Set<string>();
+  let script: string | undefined;
+  let scriptExpands = false;
+  let shellJoined = false;
+  for (; j < words.length; j++) {
+    const word = words[j];
+    const t = word?.text ?? "";
+    if (t === "-h" || t === "--help") return undefined;
+    if (t === "--") {
+      j++;
+      break;
+    }
+    if (!t.startsWith("-") || t === "-") break;
+    const eq = t.indexOf("=");
+    const name = eq > 0 ? t.slice(0, eq) : t;
+    const inline = eq > 0 ? t.slice(eq + 1) : undefined;
+    if (valueFlags.has(name)) {
+      const value =
+        inline !== undefined
+          ? { text: inline, expands: word?.expands === true }
+          : (() => {
+              const next = words[j + 1];
+              j++;
+              return next === undefined ? undefined : { text: next.text, expands: next.expands === true };
+            })();
+      if (value === undefined) return undefined; // rtk rejects a missing value
+      if (name === "-c" || name === "--command") {
+        script = value.text;
+        scriptExpands = value.expands;
+      }
+      if (name === "--shell") shellJoined = true;
+      continue;
+    }
+    // --skip-env and unknown flags are boolean for rtk; skip them.
+  }
+  const rest = words.slice(j);
+  if (script !== undefined) {
+    // A payload the shell expands (`rtk run -c "$CMD"`) cannot be
+    // inspected: fail closed by reporting a create with no body source.
+    if (scriptExpands) return { args: [], cwd };
+    return createInScript(script, cwd, cwdUnknown);
+  }
+  if (rest.length === 0) return undefined; // executor with no command: rtk errors
+  if (shellJoined) {
+    // `--shell` runs the remaining words joined as one command string.
+    if (rest.some((w) => w?.expands === true)) return { args: [], cwd };
+    return createInScript(rest.map((w) => w?.text ?? "").join(" "), cwd, cwdUnknown);
+  }
+  if (rest[0]?.expands === true) {
+    // `rtk bypass "$TOOL" pr create` — the command word is expanded at run
+    // time, so `createInSegment` cannot tell what runs; fail closed like
+    // an expanding `-c` payload.
+    return { args: [], cwd };
+  }
+  // `rtk bypass env "$TOOL" pr create` — the expansion sits behind a
+  // prefix, so check the word createInSegment would land on.
+  if (rest[skipPrefixes(rest)]?.expands === true) return { args: [], cwd };
+  // `rtk bypass env -C <dir> gh pr create --body-file f` runs `gh` in
+  // `<dir>`; the body file resolves against that directory, not the
+  // session cwd.
+  const chdir = prefixChdir(rest);
+  return createInSegment(
+    rest,
+    applyChdir(cwd, chdir),
+    cwdUnknownAfter(chdir, cwdUnknown),
+  );
 }
 
 /**
  * Walk a command string, following `cd` so a `--body-file` inside a nested
  * shell resolves against the directory the create really runs in.
  */
-function createInScript(script: string, cwd: string): ParsedCreate | undefined {
+function createInScript(
+  script: string,
+  cwd: string,
+  cwdUnknown = false,
+): ParsedCreate | undefined {
   let dir = cwd;
+  let dirUnknown = cwdUnknown;
   for (const seg of splitSegments(script)) {
     const words = splitWords(seg);
     const i = skipPrefixes(words);
@@ -281,11 +547,22 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
         !(target ?? "").startsWith("~");
       if (known && target !== undefined && target !== "" && target !== "-") {
         dir = isAbsolute(target) ? target : resolve(dir, target);
+        // An absolute `cd` pins the directory down like an absolute `-C`.
+        if (isAbsolute(target)) dirUnknown = false;
       }
       continue;
     }
-    const found = createInSegment(words, dir);
-    if (found !== undefined) return found;
+    const chdir = prefixChdir(words);
+    const segDir = applyChdir(dir, chdir);
+    // An absolute directory inside the payload pins the directory down, so
+    // the unknown state of the outer scope no longer applies.
+    const segUnknown =
+      chdir.unknown || (dirUnknown && !isAbsolute(chdir.dir ?? ""));
+    const found = createInSegment(words, segDir, segUnknown);
+    if (found === undefined) continue;
+    // The marker travels on the result itself: an inner absolute `-C` (or
+    // `cd`) already cleared it, so the outer unknown must not re-apply.
+    return found;
   }
   return undefined;
 }
@@ -294,6 +571,7 @@ function createInScript(script: string, cwd: string): ParsedCreate | undefined {
 export interface ParsedCreate {
   args: ShellWord[];
   cwd: string;
+  cwdUnknown?: boolean;
 }
 
 /**
@@ -332,6 +610,7 @@ function expands(word: ShellWord | undefined): boolean {
 export async function extractBody(
   args: ShellWord[],
   cwd: string,
+  cwdUnknown = false,
 ): Promise<PrBodySource> {
   let body: string | undefined;
   let bodyFile: string | undefined;
@@ -392,6 +671,9 @@ export async function extractBody(
   if (bodyFile !== undefined) {
     if (bodyFile === "-" || bodyFile.startsWith("/dev/") || bodyFileExpands) {
       return { uninspectable: "\`--body-file\` reads stdin or a substitution" };
+    }
+    if (cwdUnknown && !isAbsolute(bodyFile)) {
+      return { uninspectable: "`--body-file` uses a relative path with an unknown cwd" };
     }
     const abs = isAbsolute(bodyFile) ? bodyFile : resolve(cwd, bodyFile);
     let text: string;
@@ -468,7 +750,7 @@ export async function evaluatePrBodyGate(
     // command and its `cd`.
     return { block: false };
   }
-  const source = await extractBody(parsed.args, parsed.cwd);
+  const source = await extractBody(parsed.args, parsed.cwd, parsed.cwdUnknown);
   if (source.uninspectable !== undefined) {
     return { block: true, reason: blockReason(source.uninspectable) };
   }

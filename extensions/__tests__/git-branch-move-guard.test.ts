@@ -451,6 +451,19 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(targetOf('env -S"git switch feat"')).toBe("feat");
     expect(targetOf('flock -c"git switch feat" true')).toBe("feat");
   });
+  it("appends trailing operands to env -S payloads", () => {
+    // GNU env -S: once -S is seen, all remaining operands are appended to
+    // the split command. `env -S "git" switch feat` runs `git switch feat`.
+    expect(targetOf('env -S "git" switch feat')).toBe("feat");
+    expect(targetOf('env -S "git switch" feat')).toBe("feat");
+    expect(targetOf('env --split-string "git" switch feat')).toBe("feat");
+    expect(targetOf('env --split-string="git" switch feat')).toBe("feat");
+    expect(targetOf('env -S"git" switch feat')).toBe("feat");
+    expect(targetOf('env -iS "git" switch feat')).toBe("feat");
+    expect(targetOf('env -i -S "git" switch feat')).toBe("feat");
+    // Nested: env -S "env -S" git" switch feat" splits to env -S git" switch feat
+    expect(targetOf('env -S "env -S" git" switch feat')).toBe("feat");
+  });
   it("skips shell keywords that open the segment", () => {
     expect(targetOf("if git switch feat; then echo ok; fi")).toBe("feat");
     expect(targetOf("! git switch feat")).toBe("feat");
@@ -483,6 +496,40 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(targetOf("env -uS git switch feat")).toBe("feat"); // attached wrapper value must not eat the command
     expect(targetOf("env --argv0=sh git switch feat")).toBe("feat");
   });
+  it("sees through the rtk proxy and its executor subcommands", () => {
+    // Regression: the rtk extension rewrites git commands before this
+    // guard runs, and this file has its own wrapper walk, so
+    // `rtk git switch feat` used to report no move at all.
+    expect(targetOf("rtk git switch feat")).toBe("feat");
+    expect(targetOf("/usr/bin/rtk git switch feat")).toBe("feat");
+    expect(targetOf("rtk -v git switch feat")).toBe("feat");
+    expect(targetOf("sudo rtk git switch feat")).toBe("feat");
+    expect(targetOf("rtk err git switch feat")).toBe("feat");
+    expect(targetOf("rtk summary git switch feat")).toBe("feat");
+    expect(targetOf("rtk test git switch feat")).toBe("feat");
+    expect(targetOf("rtk bypass git switch feat")).toBe("feat");
+    expect(targetOf("rtk proxy git switch feat")).toBe("feat");
+    expect(targetOf(`rtk run -c "git switch feat"`)).toBe("feat");
+    expect(targetOf(`rtk run --command="git switch feat"`)).toBe("feat");
+    expect(targetOf(`rtk err --shell bash "git switch feat"`)).toBe("feat");
+    expect(targetOf("rtk err -- git switch feat")).toBe("feat");
+    // rtk's internal subcommands and help run nothing.
+    expect(targetOf("rtk rewrite git switch feat")).toBe(null);
+    expect(targetOf("rtk --help git switch feat")).toBe(null);
+    expect(targetOf("rtk err --help")).toBe(null);
+    // Quoted argv without --shell is a program name with spaces.
+    expect(targetOf(`rtk err "git switch feat"`)).toBe(null);
+    // Executor payloads can nest another rtk invocation.
+    expect(targetOf(`rtk run -c 'rtk git switch feat'`)).toBe("feat");
+    expect(targetOf(`rtk run -c 'rtk run -c "git switch feat"'`)).toBe("feat");
+    // `env -C`/`GIT_DIR=` prefixes reach the wrapped git through rtk.
+    expect(
+      findBranchMoves("env -C /proj rtk git switch feat", "/sess").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    expect(
+      findBranchMoves("GIT_DIR=/proj/.git rtk git switch feat", "/sess").map((m) => m.repo.gitDir)
+    ).toEqual(["/proj/.git"]);
+  });
   it("carries GIT_DIR through env wrappers", () => {
     // `env` wrapping git (directly or under sudo) must not drop the
     // assignment: it selects the repo the move runs against.
@@ -492,6 +539,175 @@ describe("findBranchMoves — context and wrappers", () => {
     expect(findBranchMoves("sudo env GIT_DIR=/proj/.git git switch feat", "/featrepo")).toEqual([
       { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
     ]);
+  });
+  it("honours env -u/-i unsetting a carried GIT_DIR", () => {
+    // `env -u GIT_DIR` removes the variable for the wrapped command, so
+    // the move must not be checked against the repo the outer env named.
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env -u GIT_DIR git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env --unset=GIT_DIR git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env -i git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    // A segment prefix is shadowed the same way.
+    expect(
+      findBranchMoves("GIT_DIR=/proj/.git env -u GIT_DIR git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    // An inner assignment re-sets what an outer unset removed.
+    expect(
+      findBranchMoves("env -u GIT_DIR env GIT_DIR=/proj/.git git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual(["/proj/.git"]);
+    // The unset reaches through rtk the same as a carried assignment.
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env -u GIT_DIR rtk git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    // Short options cluster: `-iu` is `-i` plus `-u GIT_DIR`, so the move
+    // is still found and still sees no GIT_DIR.
+    expect(
+      findBranchMoves("env GIT_DIR=/proj/.git env -iu GIT_DIR git switch feat", "/featrepo").map((m) => m.repo.gitDir)
+    ).toEqual([undefined]);
+    expect(
+      findBranchMoves("env -iu GIT_DIR git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+  });
+  it("tracks GIT_DIR export state like the shell", () => {
+    const gitDir = (cmd: string): (string | undefined)[] =>
+      findBranchMoves(cmd, "/sess").map((m) => m.repo.gitDir);
+    // A bare assignment is a shell variable only: git does not inherit it.
+    expect(gitDir("GIT_DIR=/proj/.git; git switch feat")).toEqual([undefined]);
+    // `export` makes it visible, and a later assignment keeps the export.
+    expect(gitDir("export GIT_DIR=/proj/.git; git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("GIT_DIR=/proj/.git; export GIT_DIR; git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("export GIT_DIR=/a/.git; GIT_DIR=/b/.git; git switch feat")).toEqual(["/b/.git"]);
+    // `unset` and `export -n` remove it from the child environment again.
+    expect(gitDir("export GIT_DIR=/proj/.git; unset GIT_DIR; git switch feat")).toEqual([undefined]);
+    expect(gitDir("export GIT_DIR=/proj/.git; export -n GIT_DIR; git switch feat")).toEqual([undefined]);
+    // Subshells, pipeline stages and background jobs do not change the parent.
+    for (const cmd of [
+      "( export GIT_DIR=/proj/.git ); git switch feat",
+      "export GIT_DIR=/proj/.git | cat; git switch feat",
+      "export GIT_DIR=/proj/.git & git switch feat",
+    ]) {
+      expect(gitDir(cmd)).toEqual([undefined]);
+    }
+    // Conditional segments only persist when the condition is known.
+    expect(gitDir("true && export GIT_DIR=/proj/.git; git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("false && export GIT_DIR=/proj/.git; git switch feat")).toEqual([undefined]);
+    expect(gitDir("false || export GIT_DIR=/proj/.git; git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("true || export GIT_DIR=/proj/.git; git switch feat")).toEqual([undefined]);
+  });
+  it("does not let an rtk child argv move the parent cwd", () => {
+    // `rtk bypass cd /featrepo` execs `cd` as a program — it fails, so the
+    // parent shell's cwd is unchanged and the next segment's move runs
+    // under the session cwd, not /featrepo.
+    expect(
+      findBranchMoves("rtk bypass cd /featrepo; git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    // `env -C` inside the child argv really does chdir for the wrapped
+    // command, so that move is checked under /featrepo.
+    expect(
+      findBranchMoves("rtk bypass env -C /featrepo git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/featrepo"]);
+  });
+  it("parses exec options like bash", () => {
+    const target = (cmd: string): (string | null)[] =>
+      findBranchMoves(cmd, "/proj").map((m) => m.target);
+    // An unknown option makes bash reject `exec` before the command slot;
+    // the shell continues, so the next segment's move is still found.
+    expect(findBranchMoves("exec -z true; git switch feat", "/proj")).toHaveLength(1);
+    expect(findBranchMoves("exec -z git switch feat", "/proj")).toEqual([]);
+    // Valid `-c`/`-l` clusters, `-a name` and `--` still replace the shell.
+    expect(findBranchMoves("exec -cl true; git switch feat", "/proj")).toEqual([]);
+    expect(target("exec -a name git switch feat")).toEqual(["feat"]);
+    expect(target("exec -ca name git switch feat")).toEqual(["feat"]);
+    expect(findBranchMoves("exec -ac name git switch feat", "/proj")).toEqual([]);
+    expect(findBranchMoves("exec -- -c git switch feat", "/proj")).toEqual([]);
+  });
+  it("does not read exec's command word as an env assignment", () => {
+    const gitDir = (cmd: string): (string | undefined)[] =>
+      findBranchMoves(cmd, "/sess").map((m) => m.repo.gitDir);
+    // `exec GIT_DIR=/x git ...` makes bash exec a file literally named
+    // `GIT_DIR=/x` — it fails, so no move runs and no GIT_DIR is seen.
+    // Only `env` interprets NAME=value operands; exec's command slot is
+    // argv0, not shell syntax.
+    expect(findBranchMoves("exec GIT_DIR=/proj/.git git switch feat", "/sess")).toEqual([]);
+    expect(findBranchMoves("exec GIT_DIR=/proj/.git env git switch feat", "/sess")).toEqual([]);
+    expect(findBranchMoves("exec -a name GIT_DIR=/proj/.git git switch feat", "/sess")).toEqual([]);
+    expect(findBranchMoves("exec -- GIT_DIR=/proj/.git git switch feat", "/sess")).toEqual([]);
+    expect(gitDir("exec FOO=bar git switch feat")).toEqual([]);
+    // Preserved: a prefix assignment before `exec` does reach the exec'd
+    // command's environment, and `env`'s own NAME=value operands still apply.
+    expect(gitDir("GIT_DIR=/proj/.git exec env git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("exec env GIT_DIR=/proj/.git git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("export GIT_DIR=/proj/.git; exec env git switch feat")).toEqual(["/proj/.git"]);
+    expect(gitDir("export GIT_DIR=/proj/.git; exec env -i git switch feat")).toEqual([undefined]);
+  });
+  it("does not let a pipe before exec end the parent shell", () => {
+    for (const cmd of [
+      "echo x | exec true; git switch feat",
+      "echo x |& exec true; git switch feat",
+      "echo x | exec true && cat; git switch feat",
+    ]) {
+      expect(findBranchMoves(cmd, "/proj")).toHaveLength(1);
+    }
+    // A pipe after exec is still a pipeline stage, not a shell exit.
+    expect(findBranchMoves("exec true | cat; git switch feat", "/proj")).toHaveLength(1);
+  });
+  it("does not let a wrapper child command move the parent cwd", () => {
+    // `env`/`sudo`/`exec`/`nohup`/`nice`/`flock`/`taskset` run `cd` as an
+    // external command; there is no `cd` binary, so it fails and the parent
+    // shell's cwd is unchanged. The next segment is checked under /proj.
+    for (const wrapper of ["env", "sudo -u root", "nohup", "nice", "flock /tmp/l", "taskset 0x1"]) {
+      expect(
+        findBranchMoves(`${wrapper} cd /featrepo; git switch feat`, "/proj").map((m) => m.repo.cwd)
+      ).toEqual(["/proj"]);
+    }
+    expect(
+      findBranchMoves("env -C /featrepo cd sub; git switch feat", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    expect(
+      findBranchMoves("bash -c 'env -C /featrepo cd sub; git switch feat'", "/proj").map((m) => m.repo.cwd)
+    ).toEqual(["/proj"]);
+    // exec replaces this shell; a failed `exec cd` exits before the next segment.
+    expect(findBranchMoves("exec cd /featrepo; git switch feat", "/proj")).toEqual([]);
+    // exec in ( ), a pipeline or & cannot end the parent; execfail keeps it alive.
+    for (const prefix of ["(exec true); ", "exec true | cat; ", "exec true & "]) {
+      expect(findBranchMoves(`${prefix}git switch feat`, "/proj")).toHaveLength(1);
+    }
+    // `execfail` is a shopt, not a `set -o` option: `shopt -s execfail`
+    // keeps the shell alive after a failed exec.
+    expect(findBranchMoves("shopt -s execfail; exec cd /x; git switch feat", "/proj")).toHaveLength(1);
+    expect(findBranchMoves('bash -O execfail -c "exec cd /x; git switch feat"', "/proj")).toHaveLength(1);
+    // A failing redirect, a backgrounded list, and a subshell shopt keep the shell alive.
+    for (const c of [
+      "exec true < /missing; git switch feat",
+      "exec true && : & git switch feat",
+      "shopt -s execfail; ( shopt -u execfail ); exec /missing; git switch feat",
+    ]) {
+      expect(findBranchMoves(c, "/proj")).toHaveLength(1);
+    }
+    // `command`, `builtin` and `time` run in the current shell, so their
+    // `cd` does move the cwd the next segment is checked under.
+    for (const wrapper of ["command", "builtin", "time"]) {
+      expect(
+        findBranchMoves(`${wrapper} cd /featrepo; git switch feat`, "/proj").map((m) => m.repo.cwd)
+      ).toEqual(["/featrepo"]);
+    }
+    // `env -C` still applies to the wrapped git command itself.
+    expect(findBranchMoves("env -C /featrepo git switch feat", "/proj").map((m) => m.repo.cwd)).toEqual([
+      "/featrepo",
+    ]);
+  });
+  it("fails closed when an rtk argv path carries an opaque env -C dir", () => {
+    // The rtk script path already marks this unresolved; the argv path must
+    // too, or the move is judged against the session repo instead of failing
+    // closed when the real target repository is unknown.
+    const moves = findBranchMoves('env -C "$D" rtk bypass git switch main', "/proj");
+    expect(moves).toHaveLength(1);
+    expect(moves[0].unresolvedCwd).toBeDefined();
   });
   it("does not fire on quoted or echoed commands", () => {
     expect(targetOf('echo "git switch feat"')).toBe(null);
@@ -726,18 +942,15 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     expect(decision.blocked).toBe(true);
   });
   it("fails closed when the -C directory is an indirection", async () => {
-    const onProtected = await decideBranchGuard(
-      findBranchMoves('git -C "$REPO" switch feat', "/proj"),
-      branchAt,
-      "/proj",
-    );
-    expect(onProtected.blocked).toBe(true);
-    const onFeature = await decideBranchGuard(
-      findBranchMoves('git -C "$REPO" switch feat', "/featrepo"),
-      branchAt,
-      "/featrepo",
-    );
-    expect(onFeature).toEqual({ blocked: false });
+    // An opaque -C dir means the target repository is unknown: the move is
+    // blocked outright, not judged against whichever repo the session sits
+    // in — the same posture `cd "$D"` and `--git-dir "$D"` already take.
+    for (const cwd of ["/proj", "/featrepo"]) {
+      for (const cmd of ['git -C "$REPO" switch feat', 'env -C "$REPO" git switch feat']) {
+        const decision = await decideBranchGuard(findBranchMoves(cmd, cwd), branchAt, cwd);
+        expect(decision.blocked).toBe(true);
+      }
+    }
   });
   it("looks --git-dir targets up with the global, from the segment cwd", async () => {
     // The lookup runs in the segment cwd with --git-dir passed through —
@@ -1574,6 +1787,14 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
       expect(moves[0].unknownLanding).toBe(true);
       expect(moves[0].landsOnProtected).toBe(null);
     }
+  });
+  it("keeps an unresolved location unresolved through an opaque payload", () => {
+    // `cd "$D"` cannot be resolved, and the opaque eval payload could move
+    // the branch anywhere — the move must carry the unresolved marker so
+    // the decision step fails closed instead of judging /proj's branch.
+    const moves = findBranchMoves('cd "$D"; eval "$E"', "/proj");
+    const opaque = moves.find((m) => m.unknownLanding === true);
+    expect(opaque?.unresolvedCwd).toBeDefined();
   });
   it("blocks an opaque eval payload off a protected branch", async () => {
     // The move above is a switch to an unknown landing, so a checkout on a
