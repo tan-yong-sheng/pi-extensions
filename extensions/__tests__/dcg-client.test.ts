@@ -464,6 +464,14 @@ describe("DcgClient", () => {
     // would land mid-request. The first of two overlapping checks settles
     // first; it must not re-arm the timer while the second is still
     // running, or the reap kills the server under the pending request.
+    //
+    // `JsonRpcClient` is strictly serial (one request in flight, the rest
+    // queued), so the second `tools/call` cannot start until the first
+    // settles. The gap between the two settles is therefore a full request
+    // delay (300 ms), well past `idleTimeoutMs` (100 ms): the timer the
+    // first check arms really does fire while the second request is still
+    // outstanding. Without the in-flight counter that reap kills the server
+    // and the second check rejects with "json-rpc client stopped".
     const client = new DcgClient({
       bin: fakeDcgWithDelay({ allowed: true, reason: null, rule_id: null }, 300),
       idleTimeoutMs: 100,
@@ -475,6 +483,28 @@ describe("DcgClient", () => {
     await expect(first).resolves.toMatchObject({ allowed: true });
     await expect(second).resolves.toMatchObject({ allowed: true });
     expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("keeps the server alive past the idle timeout while one check is outstanding", async () => {
+    // The second check starts while the first is still queued, so the first
+    // settles with one request outstanding. The idle timeout expires during
+    // that gap: the server must still be running when it does, or the reap
+    // kills the server under the pending request.
+    const client = new DcgClient({
+      bin: fakeDcgWithDelay({ allowed: true, reason: null, rule_id: null }, 300),
+      idleTimeoutMs: 20,
+    });
+    const first = client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const second = client.check("git log", "posix");
+
+    await expect(first).resolves.toMatchObject({ allowed: true });
+    // Wait past `idleTimeoutMs` while only the second check is in flight.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(client.running).toBe(true);
+
+    await expect(second).resolves.toMatchObject({ allowed: true });
     client.stop();
   }, 15_000);
 });
