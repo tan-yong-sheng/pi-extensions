@@ -295,4 +295,62 @@ describe("DcgClient", () => {
     });
     client.stop();
   }, 15_000);
+
+  it("reaps the server after the idle timeout and restarts on the next check", async () => {
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 40,
+    });
+    await expect(client.check("git status", "posix")).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(false);
+
+    // The next check pays one cold start, then answers normally.
+    await expect(client.check("git status", "posix")).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("re-arms the idle timer on every check", async () => {
+    // Each gap stays under the timeout while total elapsed exceeds it: only
+    // a reset timer keeps the server alive this long.
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 150,
+    });
+    for (let i = 0; i < 4; i++) {
+      await client.check("git status", "posix");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("keeps the server alive when reaping is disabled", async () => {
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 0,
+    });
+    await client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("still reaps after a check that reported no decision", async () => {
+    // The finally path arms the timer even when the payload was unusable:
+    // the server itself is healthy and idle, so it is still reaped.
+    const client = new DcgClient({
+      bin: fakeDcg({ reason: "no allowed field" }),
+      idleTimeoutMs: 40,
+    });
+    await expect(client.check("git status", "posix")).rejects.toThrow(/boolean/);
+    expect(client.running).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(false);
+    client.stop();
+  }, 15_000);
 });
