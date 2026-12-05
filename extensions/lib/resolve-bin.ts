@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, extname, join } from "node:path";
 import type { BinaryDependency } from "./binary-deps.ts";
 
 export interface ResolveExecutableOptions {
@@ -16,6 +16,16 @@ export interface ResolveExecutableOptions {
 	 * keeps the resolution honest for such a consumer.
 	 */
 	pathOnly?: boolean;
+	/**
+	 * Reject a candidate the consumer cannot actually use, and keep searching.
+	 *
+	 * PATH lookup returns the first file it finds, which on Windows may be a
+	 * batch file (`.cmd`) that a spawn without a shell cannot launch. Without
+	 * this the caller would take that first hit, reject it, and give up -
+	 * reporting "not found" even though a runnable copy sits later on PATH.
+	 * Returning true keeps the candidate; returning false continues the search.
+	 */
+	accept?: (path: string) => boolean;
 }
 
 function commandNames(names: string | readonly string[]): string[] {
@@ -32,7 +42,112 @@ function commandNames(names: string | readonly string[]): string[] {
 	return expanded;
 }
 
-function isRunnable(path: string): boolean {
+/**
+ * Whether a file name carries an extension Windows runs.
+ *
+ * `PATHEXT` lists the script and command types the shell executes, so a
+ * `.exe` file runs and a `.txt` file does not.
+ *
+ * Batch files (`.bat`, `.cmd`) are excluded on purpose: a consumer that
+ * spawns without a shell cannot launch a batch file - it needs `cmd.exe`.
+ * Selecting one would fail to spawn and the caller would fail open, so a
+ * batch file is not something that can be run this way.
+ */
+export function hasRunnableExtension(extension: string, pathext?: string): boolean {
+	const suffix = extension.toLowerCase();
+	if (suffix === "") return false;
+	if (suffix === ".bat" || suffix === ".cmd") return false;
+	const list = (pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+		.split(";")
+		.map((entry) => entry.trim().toLowerCase())
+		.filter(Boolean);
+	return list.includes(suffix);
+}
+
+/**
+ * Whether a DOS header and the signature behind it make a PE image.
+ *
+ * The DOS header starts with `MZ`, but that alone proves nothing: every DOS
+ * executable carries it too. The PE signature `PE\0\0` sits at the offset the
+ * header's `e_lfanew` field names, so both have to be checked.
+ */
+export function isPeImage(dosHeader: Buffer, signature: Buffer): boolean {
+	if (dosHeader.length < 0x40) return false;
+	if (dosHeader[0] !== 0x4d || dosHeader[1] !== 0x5a) return false;
+	return signature.length >= 4 && signature.readUInt32LE(0) === 0x00004550;
+}
+
+/**
+ * Whether Windows would run this file.
+ *
+ * `isRunnable` proves only that a file exists there (Node's `X_OK` is a no-op
+ * on Windows), while a spawn needs something it can execute: a PE binary, or
+ * a script type the shell runs. A plain data file would pass the existence
+ * check and then fail to launch, so the file has to be checked further.
+ */
+export function isWindowsRunnable(path: string): boolean {
+	if (hasRunnableExtension(extname(basename(path)))) return true;
+	// A PE binary runs whatever its extension is, so check the header.
+	try {
+		return isPeImageFile(path);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Read the DOS header, then the signature at the offset it declares.
+ *
+ * A large DOS stub pushes `e_lfanew` far past any fixed prefix, and PE sets no
+ * limit on it, so the signature is read at its own offset rather than from a
+ * prefix buffer. Reading four bytes positionally means an offset chosen by the
+ * file never becomes an allocation.
+ */
+function isPeImageFile(path: string): boolean {
+	const handle = openSync(path, "r");
+	try {
+		const dos = Buffer.alloc(0x40);
+		if (readSync(handle, dos, 0, dos.length, 0) < dos.length) return false;
+		if (dos[0] !== 0x4d || dos[1] !== 0x5a) return false;
+		const signature = Buffer.alloc(4);
+		const read = readSync(handle, signature, 0, 4, dos.readUInt32LE(0x3c));
+		return isPeImage(dos, signature.subarray(0, read));
+	} finally {
+		closeSync(handle);
+	}
+}
+
+/**
+ * Resolve a Windows file path to the file `spawn` would actually run.
+ *
+ * `CreateProcess` appends `.exe` to a file name that carries no extension, so
+ * `C:\\Tools\\dcg` runs `C:\\Tools\\dcg.exe`. Checking only the path as written
+ * would reject an override that works, which silently uninstalls the guard.
+ *
+ * Returns null when nothing at that path can be run, so the caller falls
+ * through to the ordinary lookup.
+ */
+export function windowsExecutablePath(path: string): string | null {
+	if (isRunnable(path) && isWindowsRunnable(path)) return path;
+	// Only `.exe` is appended: the extension is what CreateProcess adds, and
+	// an extension that is already there is never replaced.
+	if (extname(path) !== "") return null;
+	const completed = `${path}.exe`;
+	return isRunnable(completed) && isWindowsRunnable(completed) ? completed : null;
+}
+
+/**
+ * Whether a path names a file that can actually be executed.
+ *
+ * On POSIX this checks the executable bit. On Windows Node's `X_OK` is a
+ * no-op, so the check degrades to "the path exists and is a regular file" -
+ * it does NOT prove the file is something Windows would run. A caller that
+ * needs that guarantee has to check the file type itself.
+ *
+ * Exported so callers that accept an explicit path override can check it
+ * before using it, instead of handing a spawn call a path that cannot run.
+ */
+export function isRunnable(path: string): boolean {
 	try {
 		accessSync(
 			path,
@@ -66,7 +181,7 @@ function platformBinDirs(): string[] {
 	return dirs;
 }
 
-function pathLookup(name: string): string | null {
+function pathLookup(name: string, accept: (path: string) => boolean): string | null {
 	const resolver = process.platform === "win32" ? "where.exe" : "which";
 	try {
 		const output = execFileSync(resolver, [name], {
@@ -76,7 +191,7 @@ function pathLookup(name: string): string | null {
 		});
 		for (const line of output.split(/\r?\n/)) {
 			const candidate = line.trim();
-			if (candidate && isRunnable(candidate)) return candidate;
+			if (candidate && isRunnable(candidate) && accept(candidate)) return candidate;
 		}
 	} catch {
 		// PATH lookup is best effort. Explicit candidates remain deterministic.
@@ -93,10 +208,11 @@ export function resolveExecutable(
 	options: ResolveExecutableOptions,
 ): string | null {
 	const names = commandNames(options.names);
+	const accept = options.accept ?? (() => true);
 	const override = options.envVar
 		? process.env[options.envVar]?.trim()
 		: undefined;
-	if (override && isRunnable(override)) return override;
+	if (override && isRunnable(override) && accept(override)) return override;
 
 	const candidates = options.pathOnly
 		? []
@@ -105,16 +221,16 @@ export function resolveExecutable(
 				...platformBinDirs().flatMap((dir) => names.map((name) => join(dir, name))),
 			];
 	for (const candidate of candidates) {
-		if (isRunnable(candidate)) return candidate;
+		if (isRunnable(candidate) && accept(candidate)) return candidate;
 	}
 
 	const pathEntries = (process.env.PATH || "").split(delimiter).filter(Boolean);
 	for (const name of names) {
 		for (const dir of pathEntries) {
 			const candidate = join(dir, name);
-			if (isRunnable(candidate)) return candidate;
+			if (isRunnable(candidate) && accept(candidate)) return candidate;
 		}
-		const resolved = pathLookup(name);
+		const resolved = pathLookup(name, accept);
 		if (resolved) return resolved;
 	}
 	return null;
