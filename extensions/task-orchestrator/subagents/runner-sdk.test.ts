@@ -234,6 +234,43 @@ describe("ensureRunnerSdkLinks", () => {
 		});
 	});
 
+	test("refuses to write through a symlinked node_modules", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			// A pnpm store link or workspace hoist: writing through it would
+			// create and later remove aliases inside the link's target.
+			const store = path.join(dir, "store-node_modules");
+			fs.mkdirSync(store, { recursive: true });
+			fs.symlinkSync(store, path.join(pkg, "node_modules"));
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("symlink");
+			// Nothing was created in the link's target.
+			expect(fs.readdirSync(store)).toEqual([]);
+		});
+	});
+
+	test("refuses to write through a symlinked scope directory", () => {
+		withTmp((dir) => {
+			const managed = fakeManaged(dir, "1.8.0");
+			const pkg = fakePackage(dir);
+			const nodeModules = path.join(pkg, "node_modules");
+			fs.mkdirSync(nodeModules, { recursive: true });
+			const scopeTarget = path.join(dir, "scope-target");
+			fs.mkdirSync(scopeTarget, { recursive: true });
+			fs.symlinkSync(scopeTarget, path.join(nodeModules, "@earendil-works"));
+
+			const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, pkg);
+
+			expect(result.ok).toBe(false);
+			expect(result.reason).toContain("symlink");
+			expect(fs.readdirSync(scopeTarget)).toEqual([]);
+		});
+	});
+
 	test("removes a managed alias for a package the current release dropped", () => {
 		withTmp((dir) => {
 			const managed = fakeManaged(dir, "1.8.0");

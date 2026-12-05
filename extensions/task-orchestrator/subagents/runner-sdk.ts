@@ -174,6 +174,15 @@ export function ensureRunnerSdkLinks(
 		if (names.length === 0) return { ok: false, reason: `no SDK packages at ${source}`, version };
 
 		const destination = path.join(root, "node_modules", SDK_SCOPE);
+		// A symlinked `node_modules` (or scope dir) is someone's deliberate
+		// layout — a pnpm store link, a workspace hoist. Writing through it
+		// would create and remove aliases inside the link's target, so refuse
+		// rather than follow it.
+		for (const parent of [path.join(root, "node_modules"), destination]) {
+			if (isSymlink(parent)) {
+				return { ok: false, reason: `destination parent is a symlink: ${parent}` };
+			}
+		}
 		mkdirSync(destination, { recursive: true });
 
 		const linked: string[] = [];
