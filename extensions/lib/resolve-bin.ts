@@ -88,15 +88,41 @@ export function isWindowsRunnable(path: string): boolean {
 	try {
 		const handle = openSync(path, "r");
 		try {
-			const header = Buffer.alloc(0x200);
-			const read = readSync(handle, header, 0, header.length, 0);
-			return isPeImage(header.subarray(0, read));
+			return isPeImage(readHeader(handle));
 		} finally {
 			closeSync(handle);
 		}
 	} catch {
 		return false;
 	}
+}
+
+/**
+ * The largest DOS stub the header read accepts, as an offset to `e_lfanew`.
+ *
+ * A real stub is a few dozen bytes of code that prints "this program cannot be
+ * run in DOS mode", so this is very generous. It is here to bound the read: the
+ * offset comes from the file, and a corrupt or forged value must not turn into
+ * an allocation.
+ */
+const MAX_DOS_STUB_BYTES = 0x10000;
+
+/**
+ * Read enough of the file to check the PE signature.
+ *
+ * The signature sits at the offset `e_lfanew` names, which a large DOS stub can
+ * push well past any fixed prefix - so a fixed-size read would reject a valid
+ * binary and the guard would ignore a working override.
+ */
+function readHeader(handle: number): Buffer {
+	const dos = Buffer.alloc(0x40);
+	if (readSync(handle, dos, 0, dos.length, 0) < dos.length) return dos.subarray(0, 0);
+	if (dos[0] !== 0x4d || dos[1] !== 0x5a) return dos;
+	const peOffset = dos.readUInt32LE(0x3c);
+	if (peOffset > MAX_DOS_STUB_BYTES) return dos.subarray(0, 0);
+	const header = Buffer.alloc(peOffset + 4);
+	const read = readSync(handle, header, 0, header.length, 0);
+	return header.subarray(0, read);
 }
 
 /**

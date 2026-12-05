@@ -25,11 +25,13 @@ function peImage(): Buffer {
  * A DOS header with no PE signature behind it.
  *
  * Every DOS executable starts with `MZ`, so the DOS header on its own does
- * not make a file a Windows executable. The buffer is long enough to hold a
- * DOS header, so the check has to reach the PE signature and reject it.
+ * not make a file a Windows executable. The buffer holds the offset the
+ * header points at, so the signature comparison is what rejects the file
+ * rather than the bounds check - otherwise this would pass with the
+ * signature check removed entirely.
  */
 function mzOnlyImage(): Buffer {
-	const header = Buffer.alloc(0x80);
+	const header = Buffer.alloc(0x84);
 	header[0] = 0x4d;
 	header[1] = 0x5a;
 	header.writeUInt32LE(0x80, 0x3c);
@@ -292,6 +294,24 @@ describe("dcg binary override - the Windows rule", () => {
 		}
 	});
 
+	it("reads the signature past a large DOS stub", () => {
+		// A big DOS stub pushes `e_lfanew` past any fixed-size prefix, and a
+		// fixed read would reject a valid binary.
+		const stub = Buffer.alloc(0x504);
+		peImage().copy(stub);
+		stub.writeUInt32LE(0x500, 0x3c);
+		stub.write("PE\0\0", 0x500, "latin1");
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			const binary = join(dir, "dcg.bin");
+			writeFileSync(binary, stub);
+			chmodSync(binary, 0o755);
+			expect(resolveOverride(binary, "win32")).toBe(binary);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("rejects an MZ-only file that carries no PE signature", () => {
 		// The DOS header starts with MZ, but every DOS executable carries
 		// that too. The PE signature is what makes the file a Windows
@@ -341,7 +361,10 @@ describe("dcg binary override - the Windows rule", () => {
 		}
 	});
 
-	it("reads a drive-relative path as a path on Windows", () => {
+	// The fixture name is a Windows path fragment no Windows host can create as
+	// one file, and the `linux` half needs POSIX PATH semantics. The win32 rule
+	// is what this test injects, so POSIX CI covers it fully.
+	it.skipIf(process.platform === "win32")("reads a drive-relative path as a path on Windows", () => {
 		// `C:dcg.exe` has no separator but is a drive-relative path on
 		// Windows. Treating it as a command name would look it up on PATH
 		// and find something else entirely.
@@ -371,7 +394,9 @@ describe("dcg binary override - the Windows rule", () => {
 		}
 	});
 
-	it("keeps a backslash in a command name on POSIX", () => {
+	// A backslash is a separator on a Windows host, so the fixture cannot exist
+	// there. The POSIX rule is what this test injects.
+	it.skipIf(process.platform === "win32")("keeps a backslash in a command name on POSIX", () => {
 		// On POSIX a backslash is an ordinary character, so a command name
 		// may contain one. Treating it as a path separator would reject a
 		// name that PATH can actually resolve.
