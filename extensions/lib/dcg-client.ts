@@ -40,7 +40,7 @@ export type DcgClientOptions = {
   timeoutMs?: number;
   /**
    * How long the server may sit unused before it is stopped, in ms.
-   * Non-positive disables reaping. Default 5 minutes.
+   * Non-positive or NaN disables reaping. Default 5 minutes.
    */
   idleTimeoutMs?: number;
 };
@@ -178,7 +178,9 @@ export class DcgClient {
   private armIdleTimer(): void {
     this.clearIdleTimer();
     const idleMs = this.options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
-    if (idleMs <= 0) return;
+    // NaN fails every comparison, so it would slip past the `<= 0` opt-out
+    // and reach `setTimeout` as a delay of 0. Treat it as disabled.
+    if (!(idleMs > 0)) return;
     // `setTimeout` stores the delay in a 32-bit signed integer. A larger
     // value overflows to a negative number and fires after 1 ms, which would
     // reap the server the instant it started. Clamp instead.

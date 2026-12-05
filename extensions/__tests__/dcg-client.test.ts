@@ -346,15 +346,25 @@ describe("DcgClient", () => {
   }, 15_000);
 
   it("keeps the server alive when reaping is disabled", async () => {
-    // The same wait that reaps an enabled client must NOT reap this one.
-    const client = new DcgClient({
+    // Side by side with a client whose timeout DOES expire during the same
+    // wait: the enabled one is reaped, the disabled one is not. Neither
+    // assertion can be satisfied by a client that never reaps.
+    const enabled = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 40,
+    });
+    const disabled = new DcgClient({
       bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
       idleTimeoutMs: 0,
     });
-    await client.check("git status", "posix");
+    await enabled.check("git status", "posix");
+    await disabled.check("git status", "posix");
+
     await new Promise((resolve) => setTimeout(resolve, 250));
-    expect(client.running).toBe(true);
-    client.stop();
+    expect(enabled.running).toBe(false);
+    expect(disabled.running).toBe(true);
+    enabled.stop();
+    disabled.stop();
   }, 15_000);
 
   it("does not fire the idle timer early when the timeout overflows", async () => {
@@ -364,6 +374,19 @@ describe("DcgClient", () => {
     const client = new DcgClient({
       bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
       idleTimeoutMs: Number.POSITIVE_INFINITY,
+    });
+    await client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("treats a NaN idle timeout as disabled", async () => {
+    // NaN fails every comparison, so a `<= 0` opt-out would let it through
+    // and `setTimeout(NaN)` would fire after 1 ms.
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: Number.NaN,
     });
     await client.check("git status", "posix");
     await new Promise((resolve) => setTimeout(resolve, 150));
