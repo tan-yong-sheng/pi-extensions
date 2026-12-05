@@ -36,6 +36,7 @@ import {
 	type PueueTask,
 } from "../model/task-state.ts";
 import { taskMetadata, type CompletionMode } from "../model/task-label.ts";
+import { reportCapturedLog } from "./captured-log.ts";
 
 // Pending blob: dispatched-but-undelivered tasks, persisted across /reload
 // so a reload between dispatch and completion can't orphan the notify (the
@@ -139,11 +140,12 @@ function pendingFilePath(): string {
  * This protects callers that use it; the constructor's memory default is
  * still reachable by any code that passes `store` alone, which is why the
  * wiring is pinned by a test as well. */
-export function processDelivery(): Delivery {
+export function processDelivery(options: Omit<DeliveryOptions, "store" | "outbox" | "tombstones"> = {}): Delivery {
 	return new Delivery({
 		store: filePendingStore(),
 		outbox: fileSettledOutbox(),
 		tombstones: fileVanishTombstones(),
+		...options,
 	});
 }
 
@@ -333,7 +335,10 @@ export function memorySettledOutbox(seed: SettledOutboxEntry[] = []): {
 }
 export type WaitRunner = (numericId: number) => Promise<boolean>;
 // Bounded output tail reader (prod: `pueue log --json --lines <LOG_LINES>`).
-export type LogReader = (numericId: number) => Promise<string | undefined>;
+// The task rides along so the reader can size the window for the log's
+// kind: a subagent's `pi --mode json` stream needs the wide window or its
+// usage records fall outside the tail.
+export type LogReader = (numericId: number, task?: PueueTask) => Promise<string | undefined>;
 export type DeliverySource = "waiter" | "poll" | "catchup" | "reconcile";
 
 export type FollowUpTarget = { task: PueueTask; sessionId: string; live?: PueueTask[] };
@@ -390,6 +395,8 @@ export interface DeliveryOptions {
 	waitFor?: WaitRunner;
 	readLog?: LogReader;
 	onFollowUpReady?: () => void;
+	/** Called with a captured child log and its text, once per capture. */
+	onLogCaptured?: (task: PueueTask, output: string) => void;
 	debug?: (...args: unknown[]) => void;
 }
 
@@ -404,6 +411,7 @@ export class Delivery {
 	private waitFor: WaitRunner | undefined;
 	private readLog: LogReader | undefined;
 	private onFollowUpReady: (() => void) | undefined;
+	private onLogCaptured: ((task: PueueTask, output: string) => void) | undefined;
 	private readonly debug: (...args: unknown[]) => void;
 	// Registries. All keyed `${sessionId}:${numericId}`; all internal.
 	private readonly observed = new Map<string, string>();
@@ -505,6 +513,7 @@ export class Delivery {
 		this.waitFor = options.waitFor;
 		this.readLog = options.readLog;
 		this.onFollowUpReady = options.onFollowUpReady;
+		this.onLogCaptured = options.onLogCaptured;
 		this.debug = options.debug ?? (() => {});
 	}
 
@@ -747,9 +756,12 @@ export class Delivery {
 				if (this.readLog) {
 					const numericId = task.id;
 					const resultName = status.result;
-					void this.readLog(numericId).then((output) => {
+					void this.readLog(numericId, task).then((output) => {
 						if (this.closed) return;
 						this.stampBlob(numericId, output, resultName);
+						// Report the capture like the follow-up path does: a silent
+						// child's usage counts too (the recorder dedupes repeats).
+						reportCapturedLog(this.onLogCaptured, task, output);
 					});
 				}
 			}
@@ -1017,7 +1029,7 @@ export class Delivery {
 			return !this.closed && this.settled.has(key);
 		};
 		void Promise.resolve()
-			.then(() => readLog(task.id))
+			.then(() => readLog(task.id, task))
 			.then(
 				(output) => {
 					if (!settle()) return;
@@ -1035,6 +1047,7 @@ export class Delivery {
 					});
 					this.stampBlob(task.id, output, result);
 					this.persistOutbox();
+					reportCapturedLog(this.onLogCaptured, task, output);
 					this.onFollowUpReady?.();
 				},
 				() => {

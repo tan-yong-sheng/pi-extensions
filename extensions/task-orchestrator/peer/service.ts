@@ -733,6 +733,10 @@ export function createPeerService(opts: {
 	function resolveTarget(target: string): { peer: Peer; ambiguous?: string } | { error: string } {
 		const wanted = target.trim().replace(/^@/, "");
 		if (!wanted) return { error: "Target is required" };
+		// Prune dead peers first, exactly as `list()` does: a crashed
+		// session must not be offered as a live peer in the refusal, or the
+		// reader chases a peer that is gone.
+		registry.pruneDeadPeers(processAlive);
 		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
 		const named = /^(.*\S)\s+\[([0-9a-f]{6,32})\]$/.exec(wanted);
 		// Exact identifiers win over prefixes: session names and short refs are both hex,
@@ -745,7 +749,9 @@ export function createPeerService(opts: {
 			exact.length > 0
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
-		if (matches.length === 0) return { error: notFoundRefusal(wanted) };
+		if (matches.length === 0) {
+			return { error: notFoundRefusal(wanted, peers.map((peer) => peer.name)) };
+		}
 		if (matches.length > 1) {
 			return { error: ambiguityError(matches, host.gitContext) };
 		}

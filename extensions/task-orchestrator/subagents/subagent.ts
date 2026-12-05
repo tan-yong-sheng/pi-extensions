@@ -41,6 +41,8 @@ import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
 import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
+import { ensureRunnerSdkLinks } from "./runner-sdk.ts";
+import { recordForegroundUsage } from "./subagent-usage-recorder.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
 import { controlTargetId, parseInboxOp, renderControlCard, runInboxAction } from "./inbox-action.ts";
 import { recordRunName, runNamesForSession } from "./run-names.ts";
@@ -501,7 +503,7 @@ export function buildPueueShellCommand(command: string, args: string[]): string 
 	// `< /dev/null` is not cosmetic. Pueue gives the task an open stdin pipe
 	// that never reaches EOF, so a child that reads stdin blocks forever:
 	// confirmed by forensics (sessions 01a232c2, pueue:158/159 hung 2h47m at
-	// 0% CPU) and reproduced here -- `script -q -c 'head /dev/stdin' /dev/null`
+	// 0% CPU) and reproduced here — `script -q -c 'head /dev/stdin' /dev/null`
 	// under pueue never returns, the same script with `< /dev/null` exits at
 	// once. A subagent that reaches an approval gate waits for a reply that
 	// can never arrive, so it must see EOF on stdin instead. The redirection
@@ -939,6 +941,32 @@ export async function runSingleAgentBackground(
 	const invocation = getRunnerInvocation(args, { runtime: resolution.runtime });
 	if (!invocation.ok) {
 		return { background: false, refused: invocation.reason };
+	}
+	// Pi loads this extension through jiti with the host SDK aliased in
+	// memory, so the host resolves `@earendil-works/*` with no node_modules
+	// entry. The runner child is a separate process and inherits none of
+	// that, so it needs an on-disk entry. Alias the running Pi's SDK into
+	// this package's node_modules (a symlink, never a copy — see
+	// runner-sdk.ts). Best-effort: when it cannot act (a dev checkout or
+	// npm/Nix install already has the modules) it is a no-op, and a failure
+	// only surfaces as a clear ERR_MODULE_NOT_FOUND in the child.
+	//
+	// Inside a managed install the failure means the child WILL die with
+	// ERR_MODULE_NOT_FOUND and nothing else says why, so surface the reason
+	// here. Outside one there is nothing to warn about: the modules come
+	// from the dev checkout or the npm peer copy and no alias was needed.
+	const sdkLinks = ensureRunnerSdkLinks();
+	if (!sdkLinks.ok && process.env.PI_MANAGED_INSTALL_ROOT) {
+		// Best-effort, like the pueue-missing warning above: a notify that
+		// throws (a harness without a UI, or a broken one) must not abort the
+		// dispatch the warning is only describing. `reason` is already
+		// stripped and folded to one line where runner-sdk.ts builds it.
+		try {
+			ctx.ui.notify(
+				`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
+				"warning",
+			);
+		} catch {}
 	}
 	const shellCmd = buildPueueShellCommand(invocation.command, invocation.args);
 	const sessionId = ctx.sessionManager.getSessionId();
@@ -1538,6 +1566,15 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				}
 			}
 			const result = await runSingleAgent(ctx.cwd, effectiveDispatchDefaults, agents, params.agent, params.task, undefined, signal, onUpdate, makeDetails, overrideModel, overrideThinkingLevel);
+			// The child's tokens and cost live in the CHILD's session, so the
+			// parent session never sees them. `pi.appendUsage()` is the
+			// documented way to record usage the session's own messages do
+			// not carry: the footer totals, the session stats and the
+			// per-model breakdown count it.
+			recordForegroundUsage(result.messages, {
+				kind: "subagent",
+				note: params.agent,
+			});
 			const isError = isFailedResult(result);
 			if (isError) {
 				const errorMsg = getResultOutput(result);

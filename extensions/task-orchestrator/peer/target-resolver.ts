@@ -14,6 +14,8 @@
 // failed in the other. The grammar now lives here, once
 // (docs/specs/peer-subagent-addressing.md).
 
+import { notFoundRefusal } from "./refusal-text.ts";
+
 /** A live session, as the resolver needs to see it. */
 export type SessionParticipant = {
 	/** Display name of the session (usually a short session id). */
@@ -159,7 +161,13 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 
 	return {
 		kind: "unknown",
-		reason: `No live peer matches "${wanted}"`,
+		// A run reference (`42`, `pueue:42`) gets the SHORT reason: the
+		// caller in `routePeerSendTarget` appends the accepted-forms
+		// sentence to it, so a full refusal here would repeat that
+		// sentence twice.
+		reason: isRunReference(wanted)
+			? `No live peer matches "${wanted}"`
+			: notFoundRefusal(wanted, sessions.map((session) => session.name)),
 		candidates: [],
 	};
 }

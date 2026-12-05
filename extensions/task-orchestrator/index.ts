@@ -52,13 +52,14 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createDependencyReporter, type MissingDependency } from "../lib/dependency-notify.ts";
 import { discoverAgents, registerSubagent, registerSubtaskCommand, DISPATCH_GUIDANCE, CHAIN_GUIDELINE } from "./subagents/subagent.ts";
+import { bindUsageRecorder, clearUsageRecorder, recordSubagentLogUsage } from "./subagents/subagent-usage-recorder.ts";
 import type { PeerControlBridge } from "./subagents/subagent-peer-target.ts";
 import { parseInboxOp, runInboxAction } from "./subagents/inbox-action.ts";
 import { routePeerSendTarget } from "./subagents/peer-send-route.ts";
 import { bindHostShims } from "./host-shims.ts";
 import { isDangerousCommand } from "./dispatch/danger-patterns.ts";
 import { TaskInspector } from "./ui/background-task-inspector.ts";
-import { PiTaskBackend } from "./backend/task-backend.ts";
+import { PiTaskBackend, logLinesFor } from "./backend/task-backend.ts";
 import { ExecutionPolicy, duplicateBackgroundReason, normalizeExecutionCommand } from "./dispatch/execution-policy.ts";
 import {
 	allStatusSnapshot,
@@ -240,14 +241,19 @@ import { ReceiptLedger, Sender, wakeFor, type HostGateway } from "./delivery/del
 // returns. One Delivery per process; sessions multiplex by sessionId keys.
 // All three stores are file-backed: the settled outbox carries the durable
 // capture gate, so a reload must find it on disk, not a memory object.
-const delivery = processDelivery();
+const delivery = processDelivery({
+	onLogCaptured: (task, output) => recordSubagentLogUsage(task, output),
+});
 function deliveryWaitRunner(numericId: number): Promise<boolean> {
 	return runPueue(["wait", "-q", String(numericId)], undefined, 0)
 		.then((waited) => waited.code === 0)
 		.catch(() => false);
 }
-function deliveryLogReader(numericId: number): Promise<string | undefined> {
-	return captureTaskOutput(numericId);
+function deliveryLogReader(numericId: number, task?: PueueTask): Promise<string | undefined> {
+	// The captured log is the subagent's `pi --mode json` stream, whose usage
+	// records sit far outside a plain-text tail. Size the window for the
+	// log's kind so the usage capture sees every `message_end`.
+	return captureTaskOutput(numericId, task ? logLinesFor(task, false) : LOG_LINES);
 }
 function deliveryHost(): Delivery {
 	// Tests construct their own Delivery with a memory store + scripted
@@ -1929,6 +1935,19 @@ export default function (pi: ExtensionAPI) {
 		executionPolicy.clear();
 		executionInputs.clear();
 		configureCompletionNotifier();
+		// A subagent's own session never reports its tokens here, so its
+		// cost reaches the footer totals only through `pi.appendUsage()`.
+		// That API arrived with the 1.8.0 SDK; the repo's CI lockfile still
+		// resolves 1.6.0, where the property does not exist. Guard at runtime
+		// so the extension loads and runs on both: on 1.6.0 the recorder is
+		// never bound and child usage is simply not accounted, which is the
+		// pre-change behaviour rather than a crash.
+		const appendUsage = (pi as unknown as { appendUsage?: (record: unknown) => void }).appendUsage;
+		if (typeof appendUsage === "function") {
+			bindUsageRecorder((record) => appendUsage.call(pi, record), (error, record) => {
+				footerDebug("appendUsage failed", error, record.kind, record.note);
+			});
+		}
 		// Host gateway holds no state (plan row 7 reload rule): rebind
 		// the Pi adapter every session_start, null it on shutdown.
 		bindHostGateway(pi);
@@ -2114,6 +2133,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		waiterSettlements.stop();
 		completionNotifier = null;
+		clearUsageRecorder();
 		clearHostGateway();
 		deliveryHost().shutdown();
 		// seenFinishedTasks removed — Delivery owns authoritative delivery truth.
