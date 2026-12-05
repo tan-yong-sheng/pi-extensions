@@ -268,9 +268,19 @@ describe("findMergeSites", () => {
     expect(sites[0].apiPin).toBe("abc1234");
   });
 
-  it("notices a REST merge that asks to skip the repository rules", () => {
+  it("marks the asynchronous merge endpoint", () => {
     const sites = findMergeSites(
-      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=true",
+      "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].asyncMerge).toBe(true);
+    expect(sites[0].apiPin).toBe("abc1234");
+  });
+
+  it("notices an async merge that asks to skip the repository rules", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234 -f bypass_rules=true",
       cwd,
     );
     expect(sites).toHaveLength(1);
@@ -350,7 +360,7 @@ describe("injectMatchHeadCommit", () => {
 describe("query scanning and REST bodies", () => {
   it("refuses a REST merge with two bypass_rules fields", () => {
     const sites = findMergeSites(
-      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=false -f bypass_rules=true",
+      "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234 -f bypass_rules=false -f bypass_rules=true",
       cwd,
     );
     expect(sites).toHaveLength(1);

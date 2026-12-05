@@ -225,6 +225,7 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
           };
         }
         if (shas.length === 1) t.apiPin = shas[0].slice("sha=".length);
+        if (parsed.async) t.asyncMerge = true;
         // `bypass_rules` tells GitHub to skip the repository rules for this
         // merge, the same thing `gh pr merge --admin` does. The guard refuses
         // that, so it has to see it.

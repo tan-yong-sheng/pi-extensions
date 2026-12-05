@@ -22,11 +22,19 @@ export interface MergeTarget {
   /**
    * The head pin the REST merge route carries in its request as `sha`. GitHub
    * refuses the merge when the head has moved past it, so it is pinned like
-   * `gh pr merge --match-head-commit`.
+   * `gh pr merge --match-head-commit`. An asynchronous stack merge also lands
+   * the open PRs below the named one, which is why that route is separately
+   * limited to the bottom of the stack.
    */
   apiPin?: string;
   /** `--match-head-commit` the caller already passed, when present. */
   matchHeadCommit?: string;
+  /**
+   * The merge goes through the asynchronous endpoint, which merges the named
+   * PR together with every open PR below it in the stack. Its pin only covers
+   * the requested PR, so the guard also validates the rest of the stack.
+   */
+  asyncMerge?: boolean;
   /** The request asks GitHub to skip repository rules (`bypass_rules`). */
   bypassRules?: boolean;
   cwd: string;
