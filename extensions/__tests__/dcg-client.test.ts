@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
@@ -230,6 +230,57 @@ afterAll(() => {
  * `notifications/initialized` handshake, then `tools/call`.
  */
 function fakeDcg(payload: unknown): string {
+  return fakeDcgWithDelay(payload, 0);
+}
+
+/**
+ * A fake dcg that appends a line to `spawnLog` every time it starts. The
+ * line count is the number of server processes that were spawned, which a
+ * restart cannot repair: it survives the client losing and regaining a
+ * server, so a test can tell "the server was kept alive" apart from "the
+ * server was replaced and happened to be running again".
+ */
+function fakeDcgWithSpawnLog(payload: unknown, spawnLog: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
+  tempDirs.push(dir);
+  const js = join(dir, "server.js");
+  const answer = JSON.stringify(JSON.stringify(payload));
+  writeFileSync(
+    js,
+    [
+      'const fs = require("fs");',
+      `fs.appendFileSync(${JSON.stringify(spawnLog)}, "spawn\\n");`,
+      'process.stdin.setEncoding("utf8");',
+      'let buf = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      "  let i;",
+      '  while ((i = buf.indexOf("\\n")) >= 0) {',
+      "    const line = buf.slice(0, i);",
+      "    buf = buf.slice(i + 1);",
+      "    if (!line.trim()) continue;",
+      "    const req = JSON.parse(line);",
+      "    if (req.id === undefined) continue;",
+      '    const result = req.method === "initialize"',
+      '      ? { protocolVersion: "2024-11-05", capabilities: {} }',
+      `      : { content: [{ type: "text", text: ${answer} }] };`,
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      "  }",
+      "});",
+      "",
+    ].join("\n")
+  );
+  const bin = join(dir, "dcg");
+  writeFileSync(bin, ["#!/bin/sh", `exec "${process.execPath}" "${js}"`, ""].join("\n"));
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+/**
+ * A fake dcg whose `tools/call` answers after `delayMs`. `initialize`
+ * always answers immediately, so the handshake is never the slow part.
+ */
+function fakeDcgWithDelay(payload: unknown, delayMs: number): string {
   const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
   tempDirs.push(dir);
   const js = join(dir, "server.js");
@@ -251,7 +302,8 @@ function fakeDcg(payload: unknown): string {
       '    const result = req.method === "initialize"',
       '      ? { protocolVersion: "2024-11-05", capabilities: {} }',
       `      : { content: [{ type: "text", text: ${answer} }] };`,
-      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      '    const send = () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      `    if (req.method === "initialize" || ${delayMs} === 0) send(); else setTimeout(send, ${delayMs});`,
       "  }",
       "});",
       "",
@@ -293,6 +345,166 @@ describe("DcgClient", () => {
       reason: "nope",
       ruleId: "r.1",
     });
+    client.stop();
+  }, 15_000);
+
+  it("reaps the server after the idle timeout and restarts on the next check", async () => {
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 40,
+    });
+    await expect(client.check("git status", "posix")).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(false);
+
+    // The next check pays one cold start, then answers normally.
+    await expect(client.check("git status", "posix")).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("re-arms the idle timer on every check", async () => {
+    // Each gap stays under the timeout while total elapsed exceeds it: only
+    // a reset timer keeps the server alive this long. The spawn log is the
+    // signal that a restart cannot repair: if the server had been reaped
+    // and respawned, the log would hold more than one line even though the
+    // server was running again at the end.
+    const dir = mkdtempSync(join(tmpdir(), "fake-dcg-log-"));
+    tempDirs.push(dir);
+    const spawnLog = join(dir, "spawns.log");
+    writeFileSync(spawnLog, "");
+    const client = new DcgClient({
+      bin: fakeDcgWithSpawnLog({ allowed: true, reason: null, rule_id: null }, spawnLog),
+      idleTimeoutMs: 150,
+    });
+    for (let i = 0; i < 4; i++) {
+      await client.check("git status", "posix");
+      expect(client.running).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      // Still alive: the next check comes before the timer would fire.
+      expect(client.running).toBe(true);
+    }
+    // One server for the whole loop: the timer was re-armed after every
+    // check instead of letting the server be reaped and respawned.
+    expect(readFileSync(spawnLog, "utf8").trim().split("\n")).toHaveLength(1);
+    // No further check, so the last timer is left to expire.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.running).toBe(false);
+    client.stop();
+  }, 15_000);
+
+  it("keeps the server alive when reaping is disabled", async () => {
+    // Side by side with a client whose timeout DOES expire during the same
+    // wait: the enabled one is reaped, the disabled one is not. Neither
+    // assertion can be satisfied by a client that never reaps.
+    const enabled = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 40,
+    });
+    const disabled = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: 0,
+    });
+    await enabled.check("git status", "posix");
+    await disabled.check("git status", "posix");
+
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(enabled.running).toBe(false);
+    expect(disabled.running).toBe(true);
+    enabled.stop();
+    disabled.stop();
+  }, 15_000);
+
+  it("does not fire the idle timer early when the timeout overflows", async () => {
+    // `setTimeout` holds the delay in a 32-bit signed integer. A timeout
+    // past 2^31-1 overflows and fires after 1 ms, which would reap the
+    // server the instant it started.
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: Number.POSITIVE_INFINITY,
+    });
+    await client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("treats a NaN idle timeout as disabled", async () => {
+    // NaN fails every comparison, so a `<= 0` opt-out would let it through
+    // and `setTimeout(NaN)` would fire after 1 ms.
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: Number.NaN,
+    });
+    await client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("still reaps after a check that reported no decision", async () => {
+    // The finally path arms the timer even when the payload was unusable:
+    // the server itself is healthy and idle, so it is still reaped.
+    const client = new DcgClient({
+      bin: fakeDcg({ reason: "no allowed field" }),
+      idleTimeoutMs: 40,
+    });
+    await expect(client.check("git status", "posix")).rejects.toThrow(/boolean/);
+    expect(client.running).toBe(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(client.running).toBe(false);
+    client.stop();
+  }, 15_000);
+
+  it("does not reap the server while a check is still in flight", async () => {
+    // The idle timeout is shorter than the server's answer time, so a reap
+    // would land mid-request. The first of two overlapping checks settles
+    // first; it must not re-arm the timer while the second is still
+    // running, or the reap kills the server under the pending request.
+    //
+    // `JsonRpcClient` is strictly serial (one request in flight, the rest
+    // queued), so the second `tools/call` cannot start until the first
+    // settles. The gap between the two settles is therefore a full request
+    // delay (300 ms), well past `idleTimeoutMs` (100 ms): the timer the
+    // first check arms really does fire while the second request is still
+    // outstanding. Without the in-flight counter that reap kills the server
+    // and the second check rejects with "json-rpc client stopped".
+    const client = new DcgClient({
+      bin: fakeDcgWithDelay({ allowed: true, reason: null, rule_id: null }, 300),
+      idleTimeoutMs: 100,
+    });
+    const first = client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = client.check("git log", "posix");
+
+    await expect(first).resolves.toMatchObject({ allowed: true });
+    await expect(second).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("keeps the server alive past the idle timeout while one check is outstanding", async () => {
+    // The second check starts while the first is still queued, so the first
+    // settles with one request outstanding. The idle timeout expires during
+    // that gap: the server must still be running when it does, or the reap
+    // kills the server under the pending request.
+    const client = new DcgClient({
+      bin: fakeDcgWithDelay({ allowed: true, reason: null, rule_id: null }, 300),
+      idleTimeoutMs: 20,
+    });
+    const first = client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const second = client.check("git log", "posix");
+
+    await expect(first).resolves.toMatchObject({ allowed: true });
+    // Wait past `idleTimeoutMs` while only the second check is in flight.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(client.running).toBe(true);
+
+    await expect(second).resolves.toMatchObject({ allowed: true });
     client.stop();
   }, 15_000);
 });

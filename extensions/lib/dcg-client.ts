@@ -8,8 +8,9 @@
  * ~0.9 ms.
  *
  * `dcg mcp-server` is that warm process: a JSON-RPC 2.0 server over stdio
- * exposing `check_command`. This module keeps one server alive for the
- * session and asks it the question.
+ * exposing `check_command`. This module keeps one server alive while it is
+ * in use and asks it the question; after `idleTimeoutMs` without a check the
+ * server is stopped, and the next check starts a fresh one.
  *
  * Two properties matter more than the speed:
  *
@@ -37,9 +38,23 @@ export type DcgClientOptions = {
   bin: string;
   /** How long one evaluation may take, in ms. */
   timeoutMs?: number;
+  /**
+   * How long the server may sit unused before it is stopped, in ms.
+   * Non-positive or NaN disables reaping. Default 5 minutes.
+   */
+  idleTimeoutMs?: number;
 };
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+
+/** How long an unused warm server is kept before it is reaped, in ms. */
+const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * The largest delay `setTimeout` can hold. Node and Bun both store the
+ * delay in a 32-bit signed integer; a larger delay is reset to 1 ms.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** The shape dcg returns inside `tools/call` -> `content[0].text`. */
 type DcgCheckPayload = {
@@ -70,7 +85,8 @@ function toVerdict(payload: DcgCheckPayload): DcgVerdict {
 /**
  * A session-scoped dcg evaluator.
  *
- * The server is started lazily and torn down by `stop()`. If the server
+ * The server is started lazily, reaped after `idleTimeoutMs` without a
+ * check, and torn down by `stop()`. If the server
  * cannot be started, or dies mid-session, `check()` reports the failure so
  * the caller can fall back rather than silently allowing a destructive
  * command.
@@ -80,6 +96,10 @@ export class DcgClient {
   private initialized = false;
   /** The handshake in flight, so concurrent checks share one server. */
   private starting: Promise<void> | null = null;
+  /** The idle reap timer, armed only while no check is in flight. */
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How many checks are in flight right now. */
+  private inFlight = 0;
 
   constructor(private readonly options: DcgClientOptions) {}
 
@@ -95,6 +115,26 @@ export class DcgClient {
    * A rejection is never a verdict: the caller must treat it as "unknown".
    */
   async check(command: string, dialect = "posix"): Promise<DcgVerdict> {
+    // A check in flight is not idle: the reap timer is cleared for the
+    // duration and re-armed once the LAST check settles. A counter, not a
+    // boolean, because two overlapping checks would otherwise let the first
+    // one to settle re-arm the timer while the second is still running.
+    this.inFlight += 1;
+    this.clearIdleTimer();
+    try {
+      return await this.evaluate(command, dialect);
+    } finally {
+      this.inFlight -= 1;
+      // Arm only when the client is truly idle. `inFlight === 0` already
+      // implies no `start()` handshake is pending: `ensureInitialized` is
+      // reached only from `evaluate`, which is reached only from `check`,
+      // and `inFlight` is incremented before either. A check that is still
+      // starting the server is therefore still counted as in flight.
+      if (this.inFlight === 0) this.armIdleTimer();
+    }
+  }
+
+  private async evaluate(command: string, dialect: string): Promise<DcgVerdict> {
     await this.ensureInitialized();
     const client = this.client;
     if (!client) throw new Error("dcg server is not running");
@@ -126,10 +166,39 @@ export class DcgClient {
 
   /** Stop the server process, if one is running. */
   stop(): void {
+    this.clearIdleTimer();
     this.client?.stop();
     this.client = null;
     this.initialized = false;
     this.starting = null;
+  }
+
+  /**
+   * Reap the server after `idleTimeoutMs` without a check. The timer is
+   * unref'd so it can never hold the Pi process open, and `stop()` is
+   * idempotent, so firing with nothing running is a no-op. A non-positive
+   * `idleTimeoutMs` disables reaping.
+   */
+  private armIdleTimer(): void {
+    this.clearIdleTimer();
+    const idleMs = this.options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    // NaN fails every comparison, so it would slip past the `<= 0` opt-out
+    // and reach `setTimeout` as a delay of 0. Treat it as disabled.
+    if (!(idleMs > 0)) return;
+    // `setTimeout` holds the delay in a 32-bit signed integer. A larger
+    // delay is reset to 1 ms (with a TimeoutOverflowWarning), which would
+    // reap the server the instant it started. Clamp instead.
+    const delay = Math.min(idleMs, MAX_TIMER_DELAY_MS);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.stop();
+    }, delay);
+    this.idleTimer.unref?.();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== null) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
   }
 
   private async ensureInitialized(): Promise<void> {
