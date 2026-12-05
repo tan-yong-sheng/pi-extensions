@@ -145,56 +145,67 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
     };
   }
 
-  // REST merge: PUT/PATCH repos/{o}/{r}/pulls/{n}/merge
+  // REST merge: PUT/PATCH repos/{o}/{r}/pulls/{n}/merge or .../merge-async
   if (method === "PUT" || method === "PATCH") {
-    // A body read from --input can carry the `sha` pin or `bypass_rules`
-    // without the guard seeing them, so it cannot be checked. Refuse it.
-    if (sawInput) {
-      return {
-        label: "gh api REST merge",
-        route: "api",
-        cwd: "",
-        unverifiable:
-          "the REST merge body is read from a file or stdin, so its head pin and rules cannot be inspected",
-      };
-    }
-    // A merge on another host is read from that host but pinned against
-    // github.com, so a REST merge on an enterprise host is refused rather
-    // than checked against the same-number pull request on github.com.
-    if (hostnameFlag !== undefined && !DEFAULT_HOSTS.has(hostnameFlag.toLowerCase())) {
-      return {
-        label: "gh api REST merge",
-        route: "api",
-        cwd: "",
-        unverifiable: `the request targets a non-github.com host (${hostnameFlag})`,
-      };
-    }
     for (const p of positionals) {
-      // An absolute endpoint URL names its own host, which the --hostname
-      // flag does not override.
-      if (/^https?:\/\//i.test(p)) {
-        let host: string;
-        try {
-          host = new URL(p).host;
-        } catch {
-          return {
-            label: "gh api REST merge",
-            route: "api",
-            cwd: "",
-            unverifiable: `the endpoint is not a URL this guard can read (${p})`,
-          };
-        }
-        if (!isAllowedApiHost(host)) {
-          return {
-            label: "gh api REST merge",
-            route: "api",
-            cwd: "",
-            unverifiable: `the request targets a non-github.com host (${host})`,
-          };
-        }
-      }
       const parsed = parseRestMergeEndpoint(p);
       if (parsed) {
+        // The asynchronous stack route is recognized so it fails closed here
+        // instead of running unchecked; the stack-aware follow-up enables it.
+        if (parsed.async) {
+          return {
+            label: `gh api ${p}`,
+            route: "api",
+            cwd: "",
+            unverifiable:
+              "the asynchronous stack merge route (`merge-async`) is not supported by this guard yet; use `gh pr merge <n>` or the GitHub UI",
+          };
+        }
+        // A body read from --input can carry the `sha` pin or `bypass_rules`
+        // without the guard seeing them, so it cannot be checked. Refuse it.
+        if (sawInput) {
+          return {
+            label: "gh api REST merge",
+            route: "api",
+            cwd: "",
+            unverifiable:
+              "the REST merge body is read from a file or stdin, so its head pin and rules cannot be inspected",
+          };
+        }
+        // A merge on another host is read from that host but pinned against
+        // github.com, so a REST merge on an enterprise host is refused rather
+        // than checked against the same-number pull request on github.com.
+        if (hostnameFlag !== undefined && !DEFAULT_HOSTS.has(hostnameFlag.toLowerCase())) {
+          return {
+            label: "gh api REST merge",
+            route: "api",
+            cwd: "",
+            unverifiable: `the request targets a non-github.com host (${hostnameFlag})`,
+          };
+        }
+        // An absolute endpoint URL names its own host, which the --hostname
+        // flag does not override.
+        if (/^https?:\/\//i.test(p)) {
+          let host: string;
+          try {
+            host = new URL(p).host;
+          } catch {
+            return {
+              label: "gh api REST merge",
+              route: "api",
+              cwd: "",
+              unverifiable: `the endpoint is not a URL this guard can read (${p})`,
+            };
+          }
+          if (!isAllowedApiHost(host)) {
+            return {
+              label: "gh api REST merge",
+              route: "api",
+              cwd: "",
+              unverifiable: `the request targets a non-github.com host (${host})`,
+            };
+          }
+        }
         const t: MergeTarget = {
           label: `gh api ${p}`,
           route: "api",

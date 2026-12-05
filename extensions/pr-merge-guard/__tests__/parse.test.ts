@@ -38,17 +38,26 @@ describe("parseRestMergeEndpoint", () => {
       owner: "o",
       repo: "r",
       number: 5,
+      async: false,
     });
     expect(parseRestMergeEndpoint("/repos/o/r/pulls/5/merge/")).toEqual({
       owner: "o",
       repo: "r",
       number: 5,
+      async: false,
+    });
+  });
+  it("parses the asynchronous merge path", () => {
+    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge-async")).toEqual({
+      owner: "o",
+      repo: "r",
+      number: 5,
+      async: true,
     });
   });
   it("rejects non-merge paths", () => {
     expect(parseRestMergeEndpoint("repos/o/r/pulls/5")).toBeNull();
     expect(parseRestMergeEndpoint("repos/o/r/issues/5")).toBeNull();
-    expect(parseRestMergeEndpoint("repos/o/r/pulls/5/merge-async")).toBeNull();
   });
 });
 
@@ -260,6 +269,24 @@ describe("findMergeSites", () => {
     );
     expect(sites).toHaveLength(1);
     expect(sites[0].bypassRules).toBe(true);
+  });
+
+  it("refuses the asynchronous merge route until stack support lands", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("merge-async");
+  });
+
+  it("ignores REST writes that are not merges", () => {
+    expect(
+      findMergeSites("gh api repos/o/r/pulls/5 -X PATCH --input body.json", cwd),
+    ).toHaveLength(0);
+    expect(
+      findMergeSites("gh api -X PATCH https://ghe.example.com/repos/o/r/issues/5", cwd),
+    ).toHaveLength(0);
   });
 });
 

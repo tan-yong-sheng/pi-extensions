@@ -140,14 +140,20 @@ describe("merge routes that hide the merge", () => {
   });
 
   it("refuses a GraphQL request with no inspectable query", () => {
-    expect(findMergeSites("gh api graphql --input payload.json", cwd)).toHaveLength(1);
+    const sites = findMergeSites("gh api graphql --input payload.json", cwd);
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("GraphQL merge requests are not supported");
   });
 
   it("refuses another host", () => {
     for (const cmd of [
       "gh pr merge 5 -R enterprise.example.com/o/r",
       "gh pr merge https://ghe.example.com/o/r/pull/5",
-    ]);
+    ]) {
+      const sites = findMergeSites(cmd, cwd);
+      expect(sites).toHaveLength(1);
+      expect(sites[0].unverifiable).toContain("non-github.com host");
+    }
   });
 
   it("refuses a GraphQL merge on another host", () => {
