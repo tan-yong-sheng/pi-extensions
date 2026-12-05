@@ -50,6 +50,13 @@ const DEFAULT_TIMEOUT_MS = 5_000;
 /** How long an unused warm server is kept before it is reaped, in ms. */
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
+/**
+ * The largest delay `setTimeout` can hold. Node and Bun both store the
+ * delay in a 32-bit signed integer, so anything larger overflows and fires
+ * immediately.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** The shape dcg returns inside `tools/call` -> `content[0].text`. */
 type DcgCheckPayload = {
   allowed?: unknown;
@@ -172,10 +179,14 @@ export class DcgClient {
     this.clearIdleTimer();
     const idleMs = this.options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     if (idleMs <= 0) return;
+    // `setTimeout` stores the delay in a 32-bit signed integer. A larger
+    // value overflows to a negative number and fires after 1 ms, which would
+    // reap the server the instant it started. Clamp instead.
+    const delay = Math.min(idleMs, MAX_TIMER_DELAY_MS);
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
       this.stop();
-    }, idleMs);
+    }, delay);
     this.idleTimer.unref?.();
   }
 

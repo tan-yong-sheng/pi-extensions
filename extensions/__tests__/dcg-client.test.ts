@@ -324,26 +324,49 @@ describe("DcgClient", () => {
 
   it("re-arms the idle timer on every check", async () => {
     // Each gap stays under the timeout while total elapsed exceeds it: only
-    // a reset timer keeps the server alive this long.
+    // a reset timer keeps the server alive this long. The final assertion
+    // is that the server IS reaped after the last check: an implementation
+    // that armed the timer once and never re-armed it would leave the
+    // server running here and fail.
     const client = new DcgClient({
       bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
       idleTimeoutMs: 150,
     });
     for (let i = 0; i < 4; i++) {
       await client.check("git status", "posix");
+      expect(client.running).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 80));
+      // Still alive: the next check comes before the timer would fire.
+      expect(client.running).toBe(true);
     }
-    expect(client.running).toBe(true);
+    // No further check, so the last timer is left to expire.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.running).toBe(false);
     client.stop();
   }, 15_000);
 
   it("keeps the server alive when reaping is disabled", async () => {
+    // The same wait that reaps an enabled client must NOT reap this one.
     const client = new DcgClient({
       bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
       idleTimeoutMs: 0,
     });
     await client.check("git status", "posix");
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(client.running).toBe(true);
+    client.stop();
+  }, 15_000);
+
+  it("does not fire the idle timer early when the timeout overflows", async () => {
+    // `setTimeout` holds the delay in a 32-bit signed integer. A timeout
+    // past 2^31-1 overflows and fires after 1 ms, which would reap the
+    // server the instant it started.
+    const client = new DcgClient({
+      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      idleTimeoutMs: Number.POSITIVE_INFINITY,
+    });
+    await client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 150));
     expect(client.running).toBe(true);
     client.stop();
   }, 15_000);
