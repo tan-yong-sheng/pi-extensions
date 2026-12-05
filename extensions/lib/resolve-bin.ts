@@ -55,23 +55,16 @@ export function hasRunnableExtension(extension: string, pathext?: string): boole
 }
 
 /**
- * Whether a file is a PE image, the format Windows executables use.
+ * Whether a DOS header and the signature behind it make a PE image.
  *
  * The DOS header starts with `MZ`, but that alone proves nothing: every DOS
  * executable carries it too. The PE signature `PE\0\0` sits at the offset the
  * header's `e_lfanew` field names, so both have to be checked.
  */
-export function isPeImage(header: Buffer): boolean {
-	if (header.length < 0x40) return false;
-	if (header[0] !== 0x4d || header[1] !== 0x5a) return false;
-	const peOffset = header.readUInt32LE(0x3c);
-	if (peOffset + 4 > header.length) return false;
-	return (
-		header[peOffset] === 0x50 &&
-		header[peOffset + 1] === 0x45 &&
-		header[peOffset + 2] === 0x00 &&
-		header[peOffset + 3] === 0x00
-	);
+export function isPeImage(dosHeader: Buffer, signature: Buffer): boolean {
+	if (dosHeader.length < 0x40) return false;
+	if (dosHeader[0] !== 0x4d || dosHeader[1] !== 0x5a) return false;
+	return signature.length >= 4 && signature.readUInt32LE(0) === 0x00004550;
 }
 
 /**
@@ -86,43 +79,32 @@ export function isWindowsRunnable(path: string): boolean {
 	if (hasRunnableExtension(extname(basename(path)))) return true;
 	// A PE binary runs whatever its extension is, so check the header.
 	try {
-		const handle = openSync(path, "r");
-		try {
-			return isPeImage(readHeader(handle));
-		} finally {
-			closeSync(handle);
-		}
+		return isPeImageFile(path);
 	} catch {
 		return false;
 	}
 }
 
 /**
- * The largest DOS stub the header read accepts, as an offset to `e_lfanew`.
+ * Read the DOS header, then the signature at the offset it declares.
  *
- * A real stub is a few dozen bytes of code that prints "this program cannot be
- * run in DOS mode", so this is very generous. It is here to bound the read: the
- * offset comes from the file, and a corrupt or forged value must not turn into
- * an allocation.
+ * A large DOS stub pushes `e_lfanew` far past any fixed prefix, and PE sets no
+ * limit on it, so the signature is read at its own offset rather than from a
+ * prefix buffer. Reading four bytes positionally means an offset chosen by the
+ * file never becomes an allocation.
  */
-const MAX_DOS_STUB_BYTES = 0x10000;
-
-/**
- * Read enough of the file to check the PE signature.
- *
- * The signature sits at the offset `e_lfanew` names, which a large DOS stub can
- * push well past any fixed prefix - so a fixed-size read would reject a valid
- * binary and the guard would ignore a working override.
- */
-function readHeader(handle: number): Buffer {
-	const dos = Buffer.alloc(0x40);
-	if (readSync(handle, dos, 0, dos.length, 0) < dos.length) return dos.subarray(0, 0);
-	if (dos[0] !== 0x4d || dos[1] !== 0x5a) return dos;
-	const peOffset = dos.readUInt32LE(0x3c);
-	if (peOffset > MAX_DOS_STUB_BYTES) return dos.subarray(0, 0);
-	const header = Buffer.alloc(peOffset + 4);
-	const read = readSync(handle, header, 0, header.length, 0);
-	return header.subarray(0, read);
+function isPeImageFile(path: string): boolean {
+	const handle = openSync(path, "r");
+	try {
+		const dos = Buffer.alloc(0x40);
+		if (readSync(handle, dos, 0, dos.length, 0) < dos.length) return false;
+		if (dos[0] !== 0x4d || dos[1] !== 0x5a) return false;
+		const signature = Buffer.alloc(4);
+		const read = readSync(handle, signature, 0, 4, dos.readUInt32LE(0x3c));
+		return isPeImage(dos, signature.subarray(0, read));
+	} finally {
+		closeSync(handle);
+	}
 }
 
 /**
@@ -154,7 +136,8 @@ export function windowsExecutablePath(path: string): string | null {
  *
  * Exported so callers that accept an explicit path override can check it
  * before using it, instead of handing a spawn call a path that cannot run.
- */export function isRunnable(path: string): boolean {
+ */
+export function isRunnable(path: string): boolean {
 	try {
 		accessSync(
 			path,

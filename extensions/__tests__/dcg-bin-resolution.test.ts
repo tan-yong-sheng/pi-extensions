@@ -6,8 +6,8 @@ import { createDcgBinResolver, resolveOverride } from "../dcg-guard.ts";
 import { hasRunnableExtension, isPeImage } from "../lib/resolve-bin.ts";
 
 /**
- * A minimal PE image: the DOS header with `MZ`, the `e_lfanew` offset that
- * points at the PE signature, and the signature itself.
+ * A minimal PE image: the `MZ` DOS header, the `e_lfanew` offset, and the
+ * signature it points at.
  */
 function peImage(): Buffer {
 	const header = Buffer.alloc(0x84);
@@ -22,13 +22,11 @@ function peImage(): Buffer {
 }
 
 /**
- * A DOS header with no PE signature behind it.
+ * A DOS header with no signature behind it.
  *
- * Every DOS executable starts with `MZ`, so the DOS header on its own does
- * not make a file a Windows executable. The buffer holds the offset the
- * header points at, so the signature comparison is what rejects the file
- * rather than the bounds check - otherwise this would pass with the
- * signature check removed entirely.
+ * Every DOS executable starts with `MZ`, so the header alone does not make a
+ * file runnable. The buffer is long enough for the offset to be in range, so
+ * the signature comparison rejects it, not a short read.
  */
 function mzOnlyImage(): Buffer {
 	const header = Buffer.alloc(0x84);
@@ -309,7 +307,8 @@ describe("dcg binary override - the Windows rule", () => {
 		// A big DOS stub pushes `e_lfanew` past any fixed-size prefix, and a
 		// fixed read would reject a valid binary.
 		const stub = Buffer.alloc(0x504);
-		peImage().copy(stub);
+		stub[0] = 0x4d;
+		stub[1] = 0x5a;
 		stub.writeUInt32LE(0x500, 0x3c);
 		stub.write("PE\0\0", 0x500, "latin1");
 		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
@@ -446,10 +445,14 @@ describe("Windows runnable-extension helpers", () => {
 	});
 
 	it("reads the PE signature", () => {
-		expect(isPeImage(peImage())).toBe(true);
+		const dos = peImage().subarray(0, 0x40);
+		const signature = Buffer.from("PE\0\0", "latin1");
+		expect(isPeImage(dos, signature)).toBe(true);
 		// MZ alone is not a PE image.
-		expect(isPeImage(mzOnlyImage())).toBe(false);
-		expect(isPeImage(Buffer.from([0x23, 0x21]))).toBe(false);
-		expect(isPeImage(Buffer.alloc(0))).toBe(false);
+		expect(isPeImage(mzOnlyImage().subarray(0, 0x40), Buffer.alloc(4))).toBe(false);
+		expect(isPeImage(dos, Buffer.from([0x50, 0x45]))).toBe(false);
+		expect(isPeImage(dos, Buffer.alloc(4))).toBe(false);
+		expect(isPeImage(Buffer.from([0x23, 0x21]), signature)).toBe(false);
+		expect(isPeImage(Buffer.alloc(0), signature)).toBe(false);
 	});
 });
