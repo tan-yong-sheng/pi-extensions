@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "bun:test";
@@ -234,6 +234,49 @@ function fakeDcg(payload: unknown): string {
 }
 
 /**
+ * A fake dcg that appends a line to `spawnLog` every time it starts. The
+ * line count is the number of server processes that were spawned, which a
+ * restart cannot repair: it survives the client losing and regaining a
+ * server, so a test can tell "the server was kept alive" apart from "the
+ * server was replaced and happened to be running again".
+ */
+function fakeDcgWithSpawnLog(payload: unknown, spawnLog: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
+  tempDirs.push(dir);
+  const js = join(dir, "server.js");
+  const answer = JSON.stringify(JSON.stringify(payload));
+  writeFileSync(
+    js,
+    [
+      'const fs = require("fs");',
+      `fs.appendFileSync(${JSON.stringify(spawnLog)}, "spawn\\n");`,
+      'process.stdin.setEncoding("utf8");',
+      'let buf = "";',
+      'process.stdin.on("data", (chunk) => {',
+      "  buf += chunk;",
+      "  let i;",
+      '  while ((i = buf.indexOf("\\n")) >= 0) {',
+      "    const line = buf.slice(0, i);",
+      "    buf = buf.slice(i + 1);",
+      "    if (!line.trim()) continue;",
+      "    const req = JSON.parse(line);",
+      "    if (req.id === undefined) continue;",
+      '    const result = req.method === "initialize"',
+      '      ? { protocolVersion: "2024-11-05", capabilities: {} }',
+      `      : { content: [{ type: "text", text: ${answer} }] };`,
+      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      "  }",
+      "});",
+      "",
+    ].join("\n")
+  );
+  const bin = join(dir, "dcg");
+  writeFileSync(bin, ["#!/bin/sh", `exec "${process.execPath}" "${js}"`, ""].join("\n"));
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+/**
  * A fake dcg whose `tools/call` answers after `delayMs`. `initialize`
  * always answers immediately, so the handshake is never the slow part.
  */
@@ -324,12 +367,16 @@ describe("DcgClient", () => {
 
   it("re-arms the idle timer on every check", async () => {
     // Each gap stays under the timeout while total elapsed exceeds it: only
-    // a reset timer keeps the server alive this long. The final assertion
-    // is that the server IS reaped after the last check: an implementation
-    // that armed the timer once and never re-armed it would leave the
-    // server running here and fail.
+    // a reset timer keeps the server alive this long. The spawn log is the
+    // signal that a restart cannot repair: if the server had been reaped
+    // and respawned, the log would hold more than one line even though the
+    // server was running again at the end.
+    const dir = mkdtempSync(join(tmpdir(), "fake-dcg-log-"));
+    tempDirs.push(dir);
+    const spawnLog = join(dir, "spawns.log");
+    writeFileSync(spawnLog, "");
     const client = new DcgClient({
-      bin: fakeDcg({ allowed: true, reason: null, rule_id: null }),
+      bin: fakeDcgWithSpawnLog({ allowed: true, reason: null, rule_id: null }, spawnLog),
       idleTimeoutMs: 150,
     });
     for (let i = 0; i < 4; i++) {
@@ -339,6 +386,9 @@ describe("DcgClient", () => {
       // Still alive: the next check comes before the timer would fire.
       expect(client.running).toBe(true);
     }
+    // One server for the whole loop: the timer was re-armed after every
+    // check instead of letting the server be reaped and respawned.
+    expect(readFileSync(spawnLog, "utf8").trim().split("\n")).toHaveLength(1);
     // No further check, so the last timer is left to expire.
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(client.running).toBe(false);

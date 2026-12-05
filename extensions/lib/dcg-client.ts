@@ -52,8 +52,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * The largest delay `setTimeout` can hold. Node and Bun both store the
- * delay in a 32-bit signed integer, so anything larger overflows and fires
- * immediately.
+ * delay in a 32-bit signed integer; a larger delay is reset to 1 ms.
  */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
@@ -181,8 +180,8 @@ export class DcgClient {
     // NaN fails every comparison, so it would slip past the `<= 0` opt-out
     // and reach `setTimeout` as a delay of 0. Treat it as disabled.
     if (!(idleMs > 0)) return;
-    // `setTimeout` stores the delay in a 32-bit signed integer. A larger
-    // value overflows to a negative number and fires after 1 ms, which would
+    // `setTimeout` holds the delay in a 32-bit signed integer. A larger
+    // delay is reset to 1 ms (with a TimeoutOverflowWarning), which would
     // reap the server the instant it started. Clamp instead.
     const delay = Math.min(idleMs, MAX_TIMER_DELAY_MS);
     this.idleTimer = setTimeout(() => {
