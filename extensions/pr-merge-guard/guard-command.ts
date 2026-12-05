@@ -120,18 +120,11 @@ export async function guardCommand(
     };
   }
 
-  // Pin the merge to the exact head we validated. GitHub then refuses the
-  // merge itself if the PR moved between this check and the merge. An API
-  // route cannot carry the pin, so it is refused rather than merged on a
-  // stale check; so is a command that merges more than one PR.
-  if (sites.some((site) => site.route !== "pr-merge")) {
-    return {
-      blocked: true,
-      reason:
-        `PR merge blocked by pr-merge-guard (validated head ${heads[0] ?? "unknown"}): this route cannot be pinned to the ` +
-        "validated head, so the PR could move between the check and the merge. Use `gh pr merge <n>` or the GitHub UI.",
-    };
-  }
+  // Pin the merge to the exact head we validated, so GitHub itself refuses the
+  // merge if the PR moved between this check and the merge. `gh pr merge`
+  // carries the pin in a flag the guard can add; the API routes carry it in
+  // the request, and checkMergeTarget has already refused any that do not
+  // (or whose pin disagrees with the validated head).
   if (heads.length !== 1 || sites.length !== 1) {
     return {
       blocked: true,
@@ -139,6 +132,14 @@ export async function guardCommand(
         "PR merge blocked by pr-merge-guard. This command merges more than one pull request, so a single " +
         "validated head cannot be pinned; merge them one at a time with `gh pr merge <n>`.",
     };
+  }
+  // An API route already carries its pin in the request; there is no flag to
+  // add and nothing to rewrite. Any other route falls through to the rewrite
+  // below, which refuses what it cannot pin.
+  if (sites[0].route === "api") {
+    // GraphQL merges are detected but deliberately unsupported; the API
+    // route has already been refused unless it carries a validated REST pin.
+    return { blocked: false };
   }
   // checkMergeTarget already refused a pin that disagrees with the head, so
   // a pin that survives is the one we would have written ourselves.

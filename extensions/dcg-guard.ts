@@ -8,8 +8,82 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
+import { findBinaryDependency } from "./lib/binary-deps.ts";
+import { DcgClient } from "./lib/dcg-client.ts";
+import { boundedText, plainText } from "./lib/output-limits.ts";
+import { resolveExecutable } from "./lib/resolve-bin.ts";
 
-const DCG_BIN = process.env.DCG_BIN ?? "dcg";
+/** How long a failed lookup is trusted before resolving again, in ms. */
+const MISS_RETRY_MS = 60_000;
+
+/** The dcg check normally takes under 100 ms; never wait forever on spawn. */
+const DCG_SPAWN_TIMEOUT_MS = 5_000;
+
+/** A robot verdict is small; reject output that grows past the JSON-RPC cap. */
+const MAX_DCG_STDOUT_BYTES = 1 << 20;
+
+/** How long a killed child gets to exit before it is killed outright, in ms. */
+const DCG_KILL_GRACE_MS = 500;
+
+/** The declared dependency, so the override name has one definition. */
+const DCG = findBinaryDependency("dcg");
+const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
+const DCG_NAME = DCG?.name ?? "dcg";
+
+/**
+ * Resolve dcg with a short negative cache so a missing binary does not cause a
+ * synchronous PATH lookup on every bash call. Explicit `DCG_BIN` wins unchanged;
+ * the injected clock and resolver keep the retry window directly testable.
+ */
+export function createDcgBinResolver(
+  resolve: typeof resolveExecutable = resolveExecutable,
+  now: () => number = Date.now,
+  readOverride: () => string | undefined = () => process.env[DCG_ENV_VAR],
+): () => string {
+  let resolvedBin: string | null = null;
+  let missedAt = 0;
+
+  return () => {
+    const override = readOverride()?.trim();
+    if (override) return override;
+    if (resolvedBin !== null) return resolvedBin;
+    // A miss is cached briefly rather than forever: `resolveExecutable` ends in
+    // a synchronous PATH lookup, and the guard asks for the binary twice per
+    // bash call, so re-resolving every time would block the event loop on a
+    // machine without dcg. The window is short enough that installing dcg
+    // mid-session is picked up.
+    const currentTime = now();
+    if (missedAt !== 0 && currentTime - missedAt < MISS_RETRY_MS) return DCG_NAME;
+    const found = resolve({ names: DCG_NAME });
+    if (found === null) {
+      missedAt = currentTime;
+      return DCG_NAME;
+    }
+    resolvedBin = found;
+    return found;
+  };
+}
+
+const dcgBin = createDcgBinResolver();
+
+/** dcg's reason reaches the model, so it is bounded like any other notice. */
+const MAX_REASON_CHARS = 1200;
+
+/** Longest rule id kept: it is an identifier, not prose. */
+const MAX_RULE_ID_CHARS = 120;
+
+/** The denial text shown to the model: the reason, its rule id, and a bound. */
+function denialReason(reason: string, ruleId?: string | null): string {
+  const cleanId = ruleId ? plainText(ruleId) : "";
+  const id = cleanId ? boundedText(cleanId, MAX_RULE_ID_CHARS, "dcg rule id") : "";
+  const suffix = id ? ` [${id}]` : "";
+  // Reserve room for the id so the complete model-visible denial stays within
+  // the reason limit, even when both inputs are long or hostile.
+  // The reason is dcg's own text and can carry escape bytes; the id already
+  // goes through plainText, and the reason must too before it is bounded.
+  const bounded = boundedText(plainText(reason), MAX_REASON_CHARS - suffix.length, "dcg reason");
+  return `${bounded}${suffix}`;
+}
 
 type Decision = { deny: boolean; reason: string };
 
@@ -30,14 +104,73 @@ export function isDcgSegmentFailure(reason: string): boolean {
   return /cannot safely segment/i.test(reason);
 }
 
+/**
+ * The warm dcg server.
+ *
+ * dcg compiles 101 enabled regex packs on every process start (~95 ms of the
+ * ~96 ms a `dcg --robot test` call costs). Keeping one `dcg mcp-server`
+ * alive for the session moves that cost to a one-time ~29 ms startup and
+ * answers each question in ~0.9 ms.
+ *
+ * The server is the PRIMARY path. `dcgDecision` (the spawn path) is the
+ * FALLBACK, used when the server cannot be started or has died. Both paths
+ * run the same rule engine with the same dialect, so they reach the same
+ * verdict; `dcg-guard.test.ts` holds that equivalence in place.
+ */
+let server: DcgClient | null = null;
+let serverBin: string | null = null;
+
+/** The server for the current `DCG_BIN`, replaced when that value changes. */
+function dcgServer(): DcgClient {
+  const bin = dcgBin();
+  if (server && serverBin !== bin) {
+    server.stop();
+    server = null;
+  }
+  if (!server) {
+    server = new DcgClient({ bin });
+    serverBin = bin;
+  }
+  return server;
+}
+
+/**
+ * Ask the warm server. Returns null when the server could not answer, which
+ * is the caller's signal to fall back to the spawn path.
+ */
+async function dcgDecisionFromServer(command: string): Promise<Decision | null> {
+  // Hold the instance: a concurrent call can replace `server` while this one
+  // is waiting, and the failure path must not stop the replacement.
+  const instance = dcgServer();
+  try {
+    const verdict = await instance.check(command, "posix");
+    if (verdict.allowed) return { deny: false, reason: "" };
+    const reason = verdict.reason ?? "Blocked by dcg (destructive command).";
+    // A parse failure is not evidence of a destructive command; fail open.
+    if (isDcgSegmentFailure(reason)) return UNAVAILABLE;
+    return { deny: true, reason: denialReason(reason, verdict.ruleId) };
+  } catch {
+    // The server is unreachable or misbehaving. Drop it so the next call
+    // rebuilds it, and let the caller fall back.
+    instance.stop();
+    if (server === instance) server = null;
+    return null;
+  }
+}
+
 function dcgDecision(command: string): Promise<Decision> {
   return new Promise((resolve) => {
     // Resolve exactly once: "error" and "close" can both fire, and a
     // synchronous spawn failure must not race a later event.
     let settled = false;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
     const settle = (decision: Decision) => {
       if (settled) return;
       settled = true;
+      if (timeout !== null) {
+        clearTimeout(timeout);
+        timeout = null;
+      }
       resolve(decision);
     };
 
@@ -49,7 +182,7 @@ function dcgDecision(command: string): Promise<Decision> {
     // host aborts the tool call instead of failing open.
     let child: ChildProcess;
     try {
-      child = spawn(DCG_BIN, ["--robot", "test", "--dialect", "posix", command], {
+      child = spawn(dcgBin(), ["--robot", "test", "--dialect", "posix", command], {
         stdio: ["ignore", "pipe", "ignore"],
       });
     } catch {
@@ -58,16 +191,64 @@ function dcgDecision(command: string): Promise<Decision> {
     }
 
     let stdout = "";
+    let stdoutBytes = 0;
+    // Kill the child, then make sure it is gone. A SIGTERM the child ignores
+    // would leave it running with its stdout pipe open, so the escalation
+    // matters: without it a wedged checker survives every call and leaks.
+    const killChild = () => {
+      try {
+        child.kill();
+      } catch {
+        // A process that exited at the boundary is already stopped.
+      }
+      const forceKill = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // The child is gone; nothing to escalate.
+        }
+      }, DCG_KILL_GRACE_MS);
+      forceKill.unref?.();
+      child.once("close", () => clearTimeout(forceKill));
+    };
+
+    timeout = setTimeout(() => {
+      settle(UNAVAILABLE);
+      killChild();
+    }, DCG_SPAWN_TIMEOUT_MS);
+
+    // Decode across chunk boundaries: Buffer#toString() on each chunk turns a
+    // multi-byte character split by the pipe into replacement characters, and
+    // the denial reason is parsed out of this text.
+    child.stdout?.setEncoding("utf8");
+
     child.stdout?.on("data", (chunk) => {
+      if (settled) return;
+      // Count UTF-8 bytes, not characters: one character can be several bytes,
+      // and counting characters would let the cap trip late.
+      const bytes = Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk, "utf8");
+      if (stdoutBytes + bytes > MAX_DCG_STDOUT_BYTES) {
+        settle(UNAVAILABLE);
+        killChild();
+        return;
+      }
+      stdoutBytes += bytes;
       stdout += chunk.toString();
     });
 
     child.on("error", () => settle(UNAVAILABLE));
 
     child.on("close", (code) => {
+      if (settled) return;
       if (code === 1) {
-        // Denied. The reason lives in the robot-mode JSON.
+        // Denied. dcg reports a verdict through its exit code: 1 is "denied",
+        // 0 is "allowed", and anything else is an error it wants us to ignore.
+        // The robot-mode JSON on stdout only carries the *explanation*, so a
+        // payload we cannot parse must not turn a deny into an allow: that
+        // would run a command dcg rejected. Fail open applies to a missing or
+        // broken *measurement*, and here the exit code is the measurement.
         let reason = "Blocked by dcg (destructive command).";
+        let ruleId: string | null = null;
         try {
           const parsed = JSON.parse(stdout) as { reason?: unknown; rule_id?: unknown } | null;
           if (typeof parsed?.reason === "string") reason = parsed.reason;
@@ -76,11 +257,11 @@ function dcgDecision(command: string): Promise<Decision> {
             settle(UNAVAILABLE);
             return;
           }
-          if (typeof parsed?.rule_id === "string") reason += ` [${parsed.rule_id}]`;
+          if (typeof parsed?.rule_id === "string") ruleId = parsed.rule_id;
         } catch {
-          /* keep the default reason */
+          // Keep the default reason and still deny: see the note above.
         }
-        settle({ deny: true, reason });
+        settle({ deny: true, reason: denialReason(reason, ruleId) });
       } else {
         // 0 = allowed; >=3 = dcg error -> fail open.
         settle(UNAVAILABLE);
@@ -97,7 +278,8 @@ export default function (pi: ExtensionAPI) {
 
     let decision: Decision;
     try {
-      decision = await dcgDecision(command);
+      // The warm server first; the spawn path when it cannot answer.
+      decision = (await dcgDecisionFromServer(command)) ?? (await dcgDecision(command));
     } catch {
       // Anything unexpected inside the guard is a guard failure, not a
       // reason to abort the tool call.
@@ -106,5 +288,12 @@ export default function (pi: ExtensionAPI) {
     if (decision.deny) {
       return { block: true, reason: decision.reason };
     }
+  });
+
+  // The server is a child process. Tear it down when the session ends so it
+  // does not outlive Pi.
+  pi.on("session_shutdown", () => {
+    server?.stop();
+    server = null;
   });
 }

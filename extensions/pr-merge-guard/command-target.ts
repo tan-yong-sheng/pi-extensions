@@ -1,7 +1,7 @@
 import { extractInnerCommands, splitSegments, splitTokens } from "../lib/shell-tokenize.ts";
 import { SHELLS, shellPayload, unwrapPrefixes } from "../git-trunk-commit-guard.ts";
 
-const REST_MERGE_RE = /(?:^|\/)repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/merge\/?$/;
+const REST_MERGE_RE = /(?:^|\/)repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/(merge|merge-async)\/?(?:[?#].*)?$/;
 // parsePrUrl moved to ../lib/pr-snapshot.ts (issue #206); re-exported here so
 // existing `./command-target.ts` importers keep working.
 export { parsePrUrl } from "../lib/pr-snapshot.ts";
@@ -102,12 +102,14 @@ export function isDefaultHost(repoSpec: string): boolean {
   return DEFAULT_HOSTS.has(parts[0].toLowerCase());
 }
 
-/** Parse a REST merge endpoint path into owner/repo/number. */
-export function parseRestMergeEndpoint(endpoint: string): { owner: string; repo: string; number: number } | null {
+/** Parse a REST merge endpoint path into owner/repo/number and route kind. */
+export function parseRestMergeEndpoint(
+  endpoint: string,
+): { owner: string; repo: string; number: number; async: boolean } | null {
   const m = REST_MERGE_RE.exec(endpoint);
   if (!m) return null;
   const number = Number(m[3]);
   if (!Number.isInteger(number) || number <= 0) return null;
-  return { owner: m[1], repo: m[2], number };
+  return { owner: m[1], repo: m[2], number, async: m[4] === "merge-async" };
 }
 

@@ -117,6 +117,31 @@ history. Keep it lean. Promote first, trim second.
   branch; otherwise say the fix is in progress and what it will contain.
 - Seen 1× (2026-11-29).
 
+**A merged parser is not the union of the two it replaces.**
+- On PR #322 the branch-move guard carried two near-identical ~155-line
+  segment walks (top level and payload). Merging them into one parameterized
+  function cut 3.6 KB, but the copy that survived lacked the value-flag skip
+  the other had, so `bash -O extglob -c 'git switch feat'` silently stopped
+  reporting the move. The 172-case guard test file caught it on the first
+  run; without those cases the guard failed open.
+- Rule: before deleting one of a duplicated pair, diff the two bodies line by
+  line and list what each does that the other does not; the merged body must
+  say why every difference is dropped, and the tests that cover the copy
+  being deleted must run, not only the ones covering the copy kept.
+- Seen 1x (2026-12-04).
+
+**A shell-semantics claim is settled by running the shell, not by reading the code.**
+- The review threads on PR #322 disagreed with the guards about `execfail`
+  (a bash `shopt`, not a `set -o` option, so `set -o execfail` is invalid),
+  GNU env `-C` (only the last one in one invocation applies; nested
+  invocations compose) and heredoc bodies under prefix wrappers. Each was
+  settled with a small probe against real bash and env, and two of the three
+  contradicted what the code assumed.
+- Rule: before changing a guard to match a review claim, run the smallest
+  real-shell probe that tells the two behaviours apart, and quote that probe
+  in the reply.
+- Seen 1x (2026-12-04).
+
 ## Moved to the rules
 
 - A merge records what was run, at the head that was reviewed -> section 9 row 1
