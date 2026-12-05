@@ -230,6 +230,14 @@ afterAll(() => {
  * `notifications/initialized` handshake, then `tools/call`.
  */
 function fakeDcg(payload: unknown): string {
+  return fakeDcgWithDelay(payload, 0);
+}
+
+/**
+ * A fake dcg whose `tools/call` answers after `delayMs`. `initialize`
+ * always answers immediately, so the handshake is never the slow part.
+ */
+function fakeDcgWithDelay(payload: unknown, delayMs: number): string {
   const dir = mkdtempSync(join(tmpdir(), "fake-dcg-"));
   tempDirs.push(dir);
   const js = join(dir, "server.js");
@@ -251,7 +259,8 @@ function fakeDcg(payload: unknown): string {
       '    const result = req.method === "initialize"',
       '      ? { protocolVersion: "2024-11-05", capabilities: {} }',
       `      : { content: [{ type: "text", text: ${answer} }] };`,
-      '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      '    const send = () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }) + "\\n");',
+      `    if (req.method === "initialize" || ${delayMs} === 0) send(); else setTimeout(send, ${delayMs});`,
       "  }",
       "});",
       "",
@@ -351,6 +360,25 @@ describe("DcgClient", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(client.running).toBe(false);
+    client.stop();
+  }, 15_000);
+
+  it("does not reap the server while a check is still in flight", async () => {
+    // The idle timeout is shorter than the server's answer time, so a reap
+    // would land mid-request. The first of two overlapping checks settles
+    // first; it must not re-arm the timer while the second is still
+    // running, or the reap kills the server under the pending request.
+    const client = new DcgClient({
+      bin: fakeDcgWithDelay({ allowed: true, reason: null, rule_id: null }, 300),
+      idleTimeoutMs: 100,
+    });
+    const first = client.check("git status", "posix");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const second = client.check("git log", "posix");
+
+    await expect(first).resolves.toMatchObject({ allowed: true });
+    await expect(second).resolves.toMatchObject({ allowed: true });
+    expect(client.running).toBe(true);
     client.stop();
   }, 15_000);
 });

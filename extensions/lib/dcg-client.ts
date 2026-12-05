@@ -92,6 +92,8 @@ export class DcgClient {
   private starting: Promise<void> | null = null;
   /** The idle reap timer, armed only while no check is in flight. */
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How many checks are in flight right now. */
+  private inFlight = 0;
 
   constructor(private readonly options: DcgClientOptions) {}
 
@@ -108,12 +110,16 @@ export class DcgClient {
    */
   async check(command: string, dialect = "posix"): Promise<DcgVerdict> {
     // A check in flight is not idle: the reap timer is cleared for the
-    // duration and re-armed once the verdict (or failure) settles.
+    // duration and re-armed once the LAST check settles. A counter, not a
+    // boolean, because two overlapping checks would otherwise let the first
+    // one to settle re-arm the timer while the second is still running.
+    this.inFlight += 1;
     this.clearIdleTimer();
     try {
       return await this.evaluate(command, dialect);
     } finally {
-      this.armIdleTimer();
+      this.inFlight -= 1;
+      if (this.inFlight === 0) this.armIdleTimer();
     }
   }
 
