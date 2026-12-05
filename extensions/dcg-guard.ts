@@ -37,11 +37,17 @@ const DCG_NAME = DCG?.name ?? "dcg";
  * Whether a file name carries an extension Windows runs.
  *
  * `PATHEXT` lists the script and command types the shell executes, so a
- * `.exe` or `.cmd` file runs and a `.txt` file does not.
+ * `.exe` file runs and a `.txt` file does not.
+ *
+ * Batch files (`.bat`, `.cmd`) are excluded on purpose: the guard spawns
+ * without a shell, and Windows cannot launch a batch file that way - it
+ * needs `cmd.exe`. Selecting one would fail to spawn and the guard would
+ * fail open, so a batch file is not something this guard can run.
  */
 export function hasRunnableExtension(extension: string, pathext?: string): boolean {
   const suffix = extension.toLowerCase();
   if (suffix === "") return false;
+  if (suffix === ".bat" || suffix === ".cmd") return false;
   const list = (pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
     .split(";")
     .map((entry) => entry.trim().toLowerCase())
@@ -50,13 +56,23 @@ export function hasRunnableExtension(extension: string, pathext?: string): boole
 }
 
 /**
- * Whether a file starts with the PE header Windows executables carry.
+ * Whether a file is a PE image, the format Windows executables use.
  *
- * A PE binary runs whatever its extension is, so the header is the check that
- * does not depend on the name.
+ * The DOS header starts with `MZ`, but that alone proves nothing: every DOS
+ * executable carries it too. The PE signature `PE\0\0` sits at the offset the
+ * header's `e_lfanew` field names, so both have to be checked.
  */
 export function isPeImage(header: Buffer): boolean {
-  return header.length >= 2 && header[0] === 0x4d && header[1] === 0x5a;
+  if (header.length < 0x40) return false;
+  if (header[0] !== 0x4d || header[1] !== 0x5a) return false;
+  const peOffset = header.readUInt32LE(0x3c);
+  if (peOffset + 4 > header.length) return false;
+  return (
+    header[peOffset] === 0x50 &&
+    header[peOffset + 1] === 0x45 &&
+    header[peOffset + 2] === 0x00 &&
+    header[peOffset + 3] === 0x00
+  );
 }
 
 /**
@@ -73,8 +89,8 @@ function isWindowsRunnable(path: string): boolean {
   try {
     const handle = openSync(path, "r");
     try {
-      const header = Buffer.alloc(2);
-      const read = readSync(handle, header, 0, 2, 0);
+      const header = Buffer.alloc(0x200);
+      const read = readSync(handle, header, 0, header.length, 0);
       return isPeImage(header.subarray(0, read));
     } finally {
       closeSync(handle);
@@ -101,16 +117,22 @@ function isWindowsRunnable(path: string): boolean {
  * `platform` is injected so the Windows rule is testable on any host.
  */
 export function resolveOverride(override: string, platform: string = process.platform): string | null {
-  // A path separator makes it a path; without one it is a command name, which
-  // `spawn` resolves through PATH (and PATHEXT on Windows).
-  if (override.includes("/") || override.includes("\\")) {
+  // Whether the override names a path or a command name is a platform
+  // question: on Windows a backslash separates path parts and `C:dcg.exe` is
+  // a drive-relative path, while on POSIX a backslash is an ordinary
+  // character that can appear in a command name.
+  const windows = platform === "win32";
+  const isPath = windows
+    ? override.includes("/") || override.includes("\\") || /^[A-Za-z]:/.test(override)
+    : override.includes("/");
+  if (isPath) {
     if (!isRunnable(override)) return null;
-    if (platform === "win32" && !isWindowsRunnable(override)) return null;
+    if (windows && !isWindowsRunnable(override)) return null;
     return override;
   }
   const found = resolveOnPath({ names: override });
   if (found === null) return null;
-  if (platform === "win32" && !isWindowsRunnable(found)) return null;
+  if (windows && !isWindowsRunnable(found)) return null;
   return found;
 }
 

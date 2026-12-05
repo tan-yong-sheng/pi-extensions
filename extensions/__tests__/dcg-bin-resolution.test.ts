@@ -4,6 +4,37 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDcgBinResolver, hasRunnableExtension, isPeImage, resolveOverride } from "../dcg-guard.ts";
 
+/**
+ * A minimal PE image: the DOS header with `MZ`, the `e_lfanew` offset that
+ * points at the PE signature, and the signature itself.
+ */
+function peImage(): Buffer {
+	const header = Buffer.alloc(0x84);
+	header[0] = 0x4d;
+	header[1] = 0x5a;
+	header.writeUInt32LE(0x80, 0x3c);
+	header[0x80] = 0x50;
+	header[0x81] = 0x45;
+	header[0x82] = 0x00;
+	header[0x83] = 0x00;
+	return header;
+}
+
+/**
+ * A DOS header with no PE signature behind it.
+ *
+ * Every DOS executable starts with `MZ`, so the DOS header on its own does
+ * not make a file a Windows executable. The buffer is long enough to hold a
+ * DOS header, so the check has to reach the PE signature and reject it.
+ */
+function mzOnlyImage(): Buffer {
+	const header = Buffer.alloc(0x80);
+	header[0] = 0x4d;
+	header[1] = 0x5a;
+	header.writeUInt32LE(0x80, 0x3c);
+	return header;
+}
+
 // How the guard finds the dcg binary: an explicit override, the PATH, and the
 // short negative cache that keeps a missing binary from costing a synchronous
 // lookup on every bash call.
@@ -224,13 +255,45 @@ describe("dcg binary override - the Windows rule", () => {
 		}
 	});
 
+	it("rejects a batch file the guard cannot spawn", () => {
+		// The guard spawns without a shell, and Windows cannot launch a
+		// batch file that way - it needs cmd.exe. Selecting one would fail
+		// to spawn and the guard would fail open.
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			for (const name of ["dcg.bat", "dcg.cmd"]) {
+				const script = join(dir, name);
+				writeFileSync(script, "@echo off\n");
+				chmodSync(script, 0o755);
+				expect(resolveOverride(script, "win32")).toBeNull();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("accepts a PE binary whatever its extension is", () => {
 		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
 		try {
 			const binary = join(dir, "dcg.bin");
-			writeFileSync(binary, Buffer.from([0x4d, 0x5a, 0x90, 0x00]));
+			writeFileSync(binary, peImage());
 			chmodSync(binary, 0o755);
 			expect(resolveOverride(binary, "win32")).toBe(binary);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects an MZ-only file that carries no PE signature", () => {
+		// The DOS header starts with MZ, but every DOS executable carries
+		// that too. The PE signature is what makes the file a Windows
+		// executable, so an MZ-only file must not be selected.
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			const fake = join(dir, "dcg.bin");
+			writeFileSync(fake, mzOnlyImage());
+			chmodSync(fake, 0o755);
+			expect(resolveOverride(fake, "win32")).toBeNull();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
@@ -269,13 +332,63 @@ describe("dcg binary override - the Windows rule", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it("reads a drive-relative path as a path on Windows", () => {
+		// `C:dcg.exe` has no separator but is a drive-relative path on
+		// Windows. Treating it as a command name would look it up on PATH
+		// and find something else entirely.
+		//
+		// The proof is a file that EXISTS on PATH under the drive-relative
+		// name. If the override were treated as a command name, PATH would
+		// return it; treated as a path, it does not exist and is rejected.
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			const exe = join(dir, "C:dcg.exe");
+			writeFileSync(exe, "MZ stub\n");
+			chmodSync(exe, 0o755);
+			const savedPath = process.env.PATH;
+			process.env.PATH = dir;
+			try {
+				// Windows: a drive-relative path, so it is a path - and
+				// `C:dcg.exe` relative to the cwd does not exist.
+				expect(resolveOverride("C:dcg.exe", "win32")).toBeNull();
+				// POSIX: the same string is an ordinary command name, so
+				// PATH finds the file.
+				expect(resolveOverride("C:dcg.exe", "linux")).toBe(exe);
+			} finally {
+				process.env.PATH = savedPath;
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a backslash in a command name on POSIX", () => {
+		// On POSIX a backslash is an ordinary character, so a command name
+		// may contain one. Treating it as a path separator would reject a
+		// name that PATH can actually resolve.
+		const dir = mkdtempSync(join(tmpdir(), "dcg-win-"));
+		try {
+			const bin = join(dir, "dcg\\nightly");
+			writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+			chmodSync(bin, 0o755);
+			const savedPath = process.env.PATH;
+			process.env.PATH = dir;
+			try {
+				expect(resolveOverride("dcg\\nightly", "linux")).toBe(bin);
+			} finally {
+				process.env.PATH = savedPath;
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 describe("Windows runnable-extension helpers", () => {
 	it("accepts the extensions PATHEXT lists", () => {
 		expect(hasRunnableExtension(".exe", ".COM;.EXE;.BAT;.CMD")).toBe(true);
-		expect(hasRunnableExtension(".CMD", ".COM;.EXE;.BAT;.CMD")).toBe(true);
-		expect(hasRunnableExtension(".bat", ".COM;.EXE;.BAT;.CMD")).toBe(true);
+		expect(hasRunnableExtension(".COM", ".COM;.EXE;.BAT;.CMD")).toBe(true);
 	});
 
 	it("rejects an extension PATHEXT does not list", () => {
@@ -283,8 +396,15 @@ describe("Windows runnable-extension helpers", () => {
 		expect(hasRunnableExtension("", ".COM;.EXE;.BAT;.CMD")).toBe(false);
 	});
 
-	it("reads the PE header", () => {
-		expect(isPeImage(Buffer.from([0x4d, 0x5a]))).toBe(true);
+	it("rejects batch files the guard cannot spawn", () => {
+		expect(hasRunnableExtension(".bat", ".COM;.EXE;.BAT;.CMD")).toBe(false);
+		expect(hasRunnableExtension(".cmd", ".COM;.EXE;.BAT;.CMD")).toBe(false);
+	});
+
+	it("reads the PE signature", () => {
+		expect(isPeImage(peImage())).toBe(true);
+		// MZ alone is not a PE image.
+		expect(isPeImage(mzOnlyImage())).toBe(false);
 		expect(isPeImage(Buffer.from([0x23, 0x21]))).toBe(false);
 		expect(isPeImage(Buffer.alloc(0))).toBe(false);
 	});
