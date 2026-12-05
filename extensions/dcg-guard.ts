@@ -6,14 +6,17 @@
 // file is copied by hand and maintained here. Fixes to the *rules* go to dcg;
 // fixes to this adapter go to this repo.
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, openSync, readSync } from "node:fs";
-import { basename, extname } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolCall } from "./lib/bash-tool-call.ts";
 import { findBinaryDependency } from "./lib/binary-deps.ts";
 import { DcgClient } from "./lib/dcg-client.ts";
 import { boundedText, plainText } from "./lib/output-limits.ts";
-import { resolveExecutable, resolveOnPath, isRunnable } from "./lib/resolve-bin.ts";
+import {
+	resolveExecutable,
+	resolveOnPath,
+	isRunnable,
+	isWindowsRunnable,
+} from "./lib/resolve-bin.ts";
 import { dcgInput } from "./lib/dcg-input.ts";
 
 /** How long a failed lookup is trusted before resolving again, in ms. */
@@ -32,73 +35,6 @@ const DCG_KILL_GRACE_MS = 500;
 const DCG = findBinaryDependency("dcg");
 const DCG_ENV_VAR = DCG?.envVar ?? "DCG_BIN";
 const DCG_NAME = DCG?.name ?? "dcg";
-
-/**
- * Whether a file name carries an extension Windows runs.
- *
- * `PATHEXT` lists the script and command types the shell executes, so a
- * `.exe` file runs and a `.txt` file does not.
- *
- * Batch files (`.bat`, `.cmd`) are excluded on purpose: the guard spawns
- * without a shell, and Windows cannot launch a batch file that way - it
- * needs `cmd.exe`. Selecting one would fail to spawn and the guard would
- * fail open, so a batch file is not something this guard can run.
- */
-export function hasRunnableExtension(extension: string, pathext?: string): boolean {
-  const suffix = extension.toLowerCase();
-  if (suffix === "") return false;
-  if (suffix === ".bat" || suffix === ".cmd") return false;
-  const list = (pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
-    .split(";")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  return list.includes(suffix);
-}
-
-/**
- * Whether a file is a PE image, the format Windows executables use.
- *
- * The DOS header starts with `MZ`, but that alone proves nothing: every DOS
- * executable carries it too. The PE signature `PE\0\0` sits at the offset the
- * header's `e_lfanew` field names, so both have to be checked.
- */
-export function isPeImage(header: Buffer): boolean {
-  if (header.length < 0x40) return false;
-  if (header[0] !== 0x4d || header[1] !== 0x5a) return false;
-  const peOffset = header.readUInt32LE(0x3c);
-  if (peOffset + 4 > header.length) return false;
-  return (
-    header[peOffset] === 0x50 &&
-    header[peOffset + 1] === 0x45 &&
-    header[peOffset + 2] === 0x00 &&
-    header[peOffset + 3] === 0x00
-  );
-}
-
-/**
- * Whether Windows would run this file.
- *
- * `isRunnable` proves only that a file exists there (Node's `X_OK` is a no-op
- * on Windows), while `spawn` needs something it can execute: a PE binary, or
- * a script type the shell runs. A plain data file would pass the existence
- * check and then fail to launch, so the file has to be checked further.
- */
-function isWindowsRunnable(path: string): boolean {
-  if (hasRunnableExtension(extname(basename(path)))) return true;
-  // A PE binary runs whatever its extension is, so check the header.
-  try {
-    const handle = openSync(path, "r");
-    try {
-      const header = Buffer.alloc(0x200);
-      const read = readSync(handle, header, 0, header.length, 0);
-      return isPeImage(header.subarray(0, read));
-    } finally {
-      closeSync(handle);
-    }
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Resolve an explicit `DCG_BIN` override the way `spawn` would.

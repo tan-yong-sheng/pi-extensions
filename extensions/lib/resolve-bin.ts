@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, extname, join } from "node:path";
 import type { BinaryDependency } from "./binary-deps.ts";
 
 export interface ResolveExecutableOptions {
@@ -30,6 +30,73 @@ function commandNames(names: string | readonly string[]): string[] {
 		}
 	}
 	return expanded;
+}
+
+/**
+ * Whether a file name carries an extension Windows runs.
+ *
+ * `PATHEXT` lists the script and command types the shell executes, so a
+ * `.exe` file runs and a `.txt` file does not.
+ *
+ * Batch files (`.bat`, `.cmd`) are excluded on purpose: a consumer that
+ * spawns without a shell cannot launch a batch file - it needs `cmd.exe`.
+ * Selecting one would fail to spawn and the caller would fail open, so a
+ * batch file is not something that can be run this way.
+ */
+export function hasRunnableExtension(extension: string, pathext?: string): boolean {
+	const suffix = extension.toLowerCase();
+	if (suffix === "") return false;
+	if (suffix === ".bat" || suffix === ".cmd") return false;
+	const list = (pathext ?? process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+		.split(";")
+		.map((entry) => entry.trim().toLowerCase())
+		.filter(Boolean);
+	return list.includes(suffix);
+}
+
+/**
+ * Whether a file is a PE image, the format Windows executables use.
+ *
+ * The DOS header starts with `MZ`, but that alone proves nothing: every DOS
+ * executable carries it too. The PE signature `PE\0\0` sits at the offset the
+ * header's `e_lfanew` field names, so both have to be checked.
+ */
+export function isPeImage(header: Buffer): boolean {
+	if (header.length < 0x40) return false;
+	if (header[0] !== 0x4d || header[1] !== 0x5a) return false;
+	const peOffset = header.readUInt32LE(0x3c);
+	if (peOffset + 4 > header.length) return false;
+	return (
+		header[peOffset] === 0x50 &&
+		header[peOffset + 1] === 0x45 &&
+		header[peOffset + 2] === 0x00 &&
+		header[peOffset + 3] === 0x00
+	);
+}
+
+/**
+ * Whether Windows would run this file.
+ *
+ * `isRunnable` proves only that a file exists there (Node's `X_OK` is a no-op
+ * on Windows), while a spawn needs something it can execute: a PE binary, or
+ * a script type the shell runs. A plain data file would pass the existence
+ * check and then fail to launch, so the file has to be checked further.
+ */
+export function isWindowsRunnable(path: string): boolean {
+	if (hasRunnableExtension(extname(basename(path)))) return true;
+	// A PE binary runs whatever its extension is, so check the header.
+	try {
+		const handle = openSync(path, "r");
+		try {
+			const header = Buffer.alloc(0x200);
+			const read = readSync(handle, header, 0, header.length, 0);
+			return isPeImage(header.subarray(0, read));
+		} finally {
+			closeSync(handle);
+		}
+	} catch {
+		return false;
+	}
 }
 
 /**

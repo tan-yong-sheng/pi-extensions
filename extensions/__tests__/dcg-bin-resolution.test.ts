@@ -2,7 +2,8 @@ import { describe, expect, it } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDcgBinResolver, hasRunnableExtension, isPeImage, resolveOverride } from "../dcg-guard.ts";
+import { createDcgBinResolver, resolveOverride } from "../dcg-guard.ts";
+import { hasRunnableExtension, isPeImage } from "../lib/resolve-bin.ts";
 
 /**
  * A minimal PE image: the DOS header with `MZ`, the `e_lfanew` offset that
