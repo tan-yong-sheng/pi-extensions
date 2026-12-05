@@ -35,7 +35,10 @@ import {
   prefixChdir,
   PREFIX_COMMANDS,
   PREFIX_VALUE_FLAGS,
+  envLongValueOpt,
+  prefixOperands,
   prefixOptionAdvance,
+  splitEnvS,
   stripEnvOptions,
   type Chdir,
 } from "./lib/env-chdir.ts";
@@ -197,6 +200,7 @@ function skipPrefixes(words: ShellWord[]): number {
     const command = baseName(words[i]?.text ?? "");
     if (!PREFIX_COMMANDS.has(command)) return i;
     const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    const optionTexts: string[] = [];
     i++;
     while (i < words.length) {
       const word = words[i]?.text ?? "";
@@ -207,8 +211,12 @@ function skipPrefixes(words: ShellWord[]): number {
       if (!word.startsWith("-")) break;
       const eq = word.indexOf("=");
       const flag = eq > 0 ? word.slice(0, eq) : word;
+      optionTexts.push(word);
       i += prefixOptionAdvance(command, word, flag, values);
     }
+    // Slot wrappers (taskset's mask, chrt's priority) take positional
+    // operands between their options and the command they run.
+    i += prefixOperands(command, optionTexts);
   }
 }
 
@@ -229,7 +237,7 @@ function envInlineSplitPayload(
   eq: number,
   expands: boolean,
 ): { text: string; expands: boolean; wordIndex: number } | undefined {
-  if (flag === "--split-string") {
+  if (flag.startsWith("--") && envLongValueOpt(flag.slice(2)) === "split-string") {
     return { text: text.slice(eq + 1), expands, wordIndex: -1 };
   }
   if (!flag.startsWith("-") || flag.startsWith("--")) return undefined;
@@ -260,6 +268,7 @@ function splitStringPayloads(words: ShellWord[]): {
     if (!PREFIX_COMMANDS.has(command)) break;
     active = command;
     const values = PREFIX_VALUE_FLAGS[command] ?? [];
+    const optionTexts: string[] = [];
     i++;
     while (i < words.length) {
       const word = words[i];
@@ -271,6 +280,7 @@ function splitStringPayloads(words: ShellWord[]): {
       if (!text.startsWith("-")) break;
       const eq = text.indexOf("=");
       const flag = eq > 0 ? text.slice(0, eq) : text;
+      optionTexts.push(text);
       if (active === "env") {
         // Only `--split-string=<payload>` carries a payload inline: every
         // other env option that takes a value (`--chdir=/tmp`,
@@ -280,7 +290,8 @@ function splitStringPayloads(words: ShellWord[]): {
         const payload =
           eq > 0
             ? envInlineSplitPayload(text, flag, eq, word?.expands === true)
-            : flag === "-S" || flag === "--split-string"
+            : flag === "-S" ||
+                (flag.startsWith("--") && envLongValueOpt(flag.slice(2)) === "split-string")
               ? words[i + 1] === undefined
                 ? undefined
                 : { text: words[i + 1]?.text ?? "", expands: words[i + 1]?.expands === true, wordIndex: i + 1 }
@@ -313,69 +324,10 @@ function splitStringPayloads(words: ShellWord[]): {
       }
       i += prefixOptionAdvance(active, text, flag, values);
     }
+    // Slot wrappers (taskset's mask, chrt's priority) take positional
+    // operands between their options and the command they run.
+    i += prefixOperands(active, optionTexts);
   }
-  return out;
-}
-
-/**
- * Split an `env -S`/`--split-string` payload into the words env passes on.
- * env does not run a shell over the string: whitespace separates, quotes
- * group, and a backslash escapes — but `>`, `&`, `;` and `$` stay literal
- * text. {@link splitWords} would treat an unquoted `>` as a redirection and
- * drop the text after it, so the body check would inspect `--body before`
- * for a payload env really passes as `--body before>after`.
- *
- * env's own escapes differ from the shell's: unquoted `\_` separates two
- * words and `\c` ends the payload. Both are handled here so a create hidden
- * behind `gh\_pr\_create` or after `\c` is still found.
- */
-function splitEnvS(text: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let open = false;
-  const push = (): void => {
-    if (open) out.push(cur);
-    cur = "";
-    open = false;
-  };
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === " " || ch === "\t" || ch === "\n") {
-      push();
-      continue;
-    }
-    open = true;
-    if (ch === "'") {
-      for (i++; i < text.length && text[i] !== "'"; i++) cur += text[i];
-      continue;
-    }
-    if (ch === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) {
-        if (text[i] === "\\" && i + 1 < text.length && "\"$`\\".includes(text[i + 1])) {
-          cur += text[i + 1];
-          i++;
-          continue;
-        }
-        cur += text[i];
-      }
-      continue;
-    }
-    if (ch === "\\" && i + 1 < text.length) {
-      const next = text[i + 1];
-      if (next === "_") {
-        // env's argument separator: `gh\_pr` is two words, `gh` and `pr`.
-        push();
-        i++;
-        continue;
-      }
-      if (next === "c") break; // env's end-of-payload marker
-      cur += next;
-      i++;
-      continue;
-    }
-    cur += ch;
-  }
-  push();
   return out;
 }
 

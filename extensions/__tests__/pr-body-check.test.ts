@@ -460,6 +460,53 @@ describe("createArgs", () => {
     expect(createArgs('env -C "$D" env -C . gh pr create --body-file f', "/s")?.cwdUnknown).toBe(true);
     expect(createArgs('env -C "$D" env -C /abs gh pr create --body-file f', "/s")?.cwd).toBe("/abs");
     expect(createArgs("env -iC /tmp env -S 'gh pr create --body-file f'", "/s")?.cwd).toBe("/tmp");
+    // `time` is a prefix wrapper too: without it in PREFIX_COMMANDS the
+    // parser stopped before `gh` and the create skipped the gate.
+    expect(createTexts("time gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("time -p gh pr create --fill")).toEqual(["--fill"]);
+    // Slot wrappers take positional operands between options and command:
+    // taskset's mask (or -c cpu-list value) and chrt's priority.
+    expect(createTexts("taskset 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset -c 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset -c0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset --cpu-list 0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("taskset --cpu-list=0 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt -f 10 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt --fifo 10 gh pr create --fill")).toEqual(["--fill"]);
+    expect(createTexts("chrt -T 1 -P 2 -D 3 -f 10 gh pr create --fill")).toEqual(["--fill"]);
+    // A slot wrapper can itself wrap env -C: the body file resolves in the
+    // directory env sets.
+    expect(
+      createArgs("taskset -c 0 env -C /tmp gh pr create --body-file f", "/s")?.cwd,
+    ).toBe("/tmp");
+    expect(
+      createArgs("chrt -f 5 env -C /tmp gh pr create --body-file f", "/s")?.cwd,
+    ).toBe("/tmp");
+    // env -S payloads are walked as env options letter-by-letter, so a
+    // cluster like -iC consumes its -C value before the command.
+    expect(createTexts("env -S '-iC /tmp gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env -S '-iC /tmp gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/tmp",
+    );
+    // GNU getopt_long accepts unambiguous long-option prefixes, so `--ch`
+    // is --chdir and `--sp` is --split-string at both levels.
+    expect(createTexts("env -S '--sp \"gh pr create\" --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env -S '--ch /tmp gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/tmp",
+    );
+    expect(createTexts("env --sp 'gh pr create --fill'")).toEqual(["--fill"]);
+    expect(createArgs("env --ch /tmp gh pr create --body-file f", "/s")?.cwd).toBe("/tmp");
+    // A nested -S inside a payload is re-split and re-parsed too.
+    expect(createTexts(`env -S '-S "gh pr create" --fill'`)).toEqual(["--fill"]);
+    // Only the last -C of one payload invocation applies.
+    expect(createArgs("env -S '-C /a -C /b gh pr create --body-file f'", "/s")?.cwd).toBe(
+      "/b",
+    );
+    // env -S escapes: unquoted \_ separates words, \c ends the payload,
+    // and \_ inside double quotes becomes a space (one word).
+    expect(createTexts("env -S 'gh\\_pr\\_create --fill'")).toEqual(["--fill"]);
+    expect(createTexts('env -S \'"gh\\_pr create" --fill\'')).toBeUndefined();
+    expect(createTexts("env -S 'gh pr\\c create --fill'")).toBeUndefined();
     // rtk's internal subcommands run nothing.
     expect(createArgs("rtk rewrite gh pr create --fill", "/repo")).toBeUndefined();
     expect(createArgs("rtk --help gh pr create", "/repo")).toBeUndefined();

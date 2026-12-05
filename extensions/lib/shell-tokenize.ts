@@ -529,11 +529,22 @@ function separatorLengthAt(s: string, i: number): number {
  * > f <<EOF` still reads `bash`.
  */
 function heredocCommandWord(prefix: string): string {
-  // Cut the prefix into commands, then read the first word of the last one.
+  // Cut the prefix into commands, then read the first word of the last
+  // one. Quoted spans and escapes are skipped whole: a `;` inside
+  // `rtk run -c 'bash; cat'` separates nothing.
   const commands: string[] = [];
   let start = 0;
   let i = 0;
   while (i < prefix.length) {
+    const ch = prefix[i];
+    if (ch === '"' || ch === "'") {
+      i = quotedSpan(prefix, i, ch).end;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < prefix.length) {
+      i += 2;
+      continue;
+    }
     const sep = separatorLengthAt(prefix, i);
     if (sep === 0) {
       i++;
@@ -544,11 +555,11 @@ function heredocCommandWord(prefix: string): string {
     start = i;
   }
   commands.push(prefix.slice(start));
-  const words = (commands[commands.length - 1] ?? "")
-    .split(/[ \t]+/)
-    .filter((w) => w.length > 0);
+  const words = splitWords(commands[commands.length - 1] ?? "");
   // The reader can sit behind a prefix (`sudo bash`, `rtk bypass bash`),
-  // so the prefix is unwrapped before the command is named.
+  // so the prefix is unwrapped before the command is named. splitWords
+  // decodes quotes and drops redirections, so `env -S 'bash foo'` and
+  // `taskset -c 0 bash` reach the consumer parser as real words.
   return consumerCommandWord(words);
 }
 

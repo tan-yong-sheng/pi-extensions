@@ -8,228 +8,157 @@
  *
  * The rules are bash's, and they are the same ones the prefix unwrapping
  * uses elsewhere: a prefix command runs the command after its own options,
- * `rtk` runs the command after its subcommand, and the value-taking flags
- * of both consume a word.
+ * `env -S` re-parses its payload as the command line, `rtk` runs the
+ * command after its subcommand (or the script its `-c`/`--shell` payload
+ * names), and the value-taking flags of both consume a word. The wrapper
+ * tables and option walkers are shared with `env-chdir.ts`/`rtk-command.ts`
+ * so a form one parser accepts is a form every parser accepts.
  */
 
-/** Prefix commands that run the command after their own options. */
-const PREFIX_COMMANDS = new Set([
-  "sudo",
-  "doas",
-  "env",
-  "nice",
-  "ionice",
-  "stdbuf",
-  "setsid",
-  "command",
-  "builtin",
-  "nohup",
-  "time",
-  "exec",
-]);
+import {
+  PREFIX_COMMANDS,
+  PREFIX_VALUE_FLAGS,
+  baseName,
+  isAssignment,
+  prefixOperands,
+  prefixOptionAdvance,
+  stripEnvOptions,
+} from "./env-chdir.ts";
+import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./rtk-command.ts";
+import { splitSegments, splitWords, type ShellWord } from "./shell-tokenize.ts";
 
-/** The flags of those commands that consume the next word as a value. */
-const PREFIX_VALUE_FLAGS: Record<string, string[]> = {
-  sudo: ["-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "-h", "-r", "-t", "-U"],
-  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
-  nice: ["-n", "--adjustment"],
-  time: ["-f", "--format", "-o", "--output"],
-  exec: ["-a"],
+/**
+ * Value-taking flags the shared prefix table does not carry yet: doas's
+ * `-u`/`-a`/`-C` and ionice's class/pid options. Kept local because the
+ * shared table lives in env-chdir.ts, which owns the chdir use case.
+ */
+const EXTRA_VALUE_FLAGS: Record<string, string[]> = {
+  doas: ["-u", "-a", "-C"],
+  ionice: ["-c", "--class", "-n", "--classdata", "--class-data", "-p", "--pid"],
 };
 
-/** rtk's executor subcommands: each runs the command after it. */
-const RTK_EXECUTORS = new Set(["err", "summary", "test", "run", "bypass", "proxy"]);
-
-/** rtk executor flags that consume a following value word. */
-const RTK_VALUE_FLAGS: Record<string, string[]> = {
-  err: ["--shell"],
-  summary: ["--shell"],
-  test: ["--shell"],
-  run: ["-c", "--command", "--shell"],
-};
-
-/** The last path segment: `/usr/bin/bash` is still `bash`. */
-function base(word: string): string {
-  const slash = word.lastIndexOf("/");
-  return slash === -1 ? word : word.slice(slash + 1);
-}
-
-/** True for a `NAME=value` assignment word, which never names a command. */
-function isAssignment(word: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
-}
-
-/** A redirection operator, and the word it redirects to, are not a command. */
-function isRedirect(word: string): boolean {
-  return /^[0-9]*(?:>>|<|>|<>|&>|&>>)/.test(word);
-}
+/** rtk flags that print and exit: the wrapper runs nothing. */
+const RTK_INERT_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
 
 /**
  * The command that reads a here-document body, or "" when the words name
- * none. `words` are the words of the command the redirection attaches to.
+ * none. `words` are the decoded words of the command the redirection
+ * attaches to (see `splitWords`); redirections are already gone.
  */
-export function consumerCommandWord(words: string[]): string {
+export function consumerCommandWord(words: ShellWord[]): string {
+  let ws = words;
   let i = 0;
-  while (i < words.length) {
-    const word = words[i] ?? "";
-    if (isAssignment(word)) {
+  for (;;) {
+    const word = ws[i];
+    if (word === undefined) return "";
+    const text = word.text;
+    if (isAssignment(text)) {
       i++;
       continue;
     }
-    if (isRedirect(word)) {
-      // `>out.txt` carries its target in the same word; `> out.txt` in the
-      // next one.
-      const target = /^[0-9]*(?:>>|<|>|<>|&>|&>>)(.*)$/.exec(word);
-      i += target !== null && target[1].length === 0 ? 2 : 1;
-      continue;
-    }
-    const name = base(word);
-    if (name === "rtk") {
-      const rtk = rtkConsumer(words, i);
-      if (rtk !== undefined) return rtk;
-      i = rtkWordEnd(words, i);
+    const name = baseName(text);
+    if (name === "rtk") return rtkConsumer(ws, i);
+    if (name === "env") {
+      // env re-splits each -S payload and re-parses it in place, so the
+      // command it runs is whatever stripEnvOptions leaves after the
+      // options — assignments and further wrappers included.
+      ws = stripEnvOptions(ws.slice(i + 1)).rest;
+      i = 0;
       continue;
     }
     if (PREFIX_COMMANDS.has(name)) {
-      i = skipPrefix(words, i, name);
+      i = skipPrefix(ws, i, name);
       continue;
     }
     return name;
   }
-  return "";
 }
 
 /**
- * The command an `rtk` wrapper runs, or undefined when it names none. An
- * executor subcommand runs the command after it; a proxy subcommand names
- * the tool itself (`rtk bash` runs bash).
+ * The command an `rtk` wrapper runs, or "" when it runs nothing (help,
+ * version, a missing payload).
  */
-function rtkConsumer(words: string[], i: number): string | undefined {
-  let j = i + 1;
-  while (j < words.length) {
-    const word = words[j] ?? "";
-    if (!word.startsWith("-") || word === "-") break;
-    j++;
-  }
-  if (j >= words.length) return undefined;
-  const sub = base(words[j] ?? "");
-  if (!RTK_EXECUTORS.has(sub)) return sub; // proxy: the tool is the command
-  const values = RTK_VALUE_FLAGS[sub] ?? [];
-  let k = j + 1;
-  while (k < words.length) {
-    const word = words[k] ?? "";
-    if (word === "--") {
-      k++;
-      break;
-    }
-    if (!word.startsWith("-") || word === "-") break;
-    const eq = word.indexOf("=");
-    const flag = eq > 0 ? word.slice(0, eq) : word;
-    if (word.includes("=")) {
-      k++;
-      continue;
-    }
-    if (values.includes(flag)) {
-      k += 2;
-      continue;
-    }
-    k++;
-  }
-  const word = words[k];
-  return word === undefined ? undefined : base(word);
-}
-
-/** The index of the first word after the rtk wrapper at `i`. */
-function rtkWordEnd(words: string[], i: number): number {
-  let j = i + 1;
-  while (j < words.length) {
-    const word = words[j] ?? "";
-    if (!word.startsWith("-") || word === "-") break;
-    j++;
-  }
-  if (j >= words.length) return j;
-  const sub = base(words[j] ?? "");
-  j++;
-  if (!RTK_EXECUTORS.has(sub)) return j;
-  const values = RTK_VALUE_FLAGS[sub] ?? [];
-  while (j < words.length) {
-    const word = words[j] ?? "";
-    if (word === "--") return j + 1;
-    if (!word.startsWith("-") || word === "-") break;
-    const eq = word.indexOf("=");
-    const flag = eq > 0 ? word.slice(0, eq) : word;
-    if (word.includes("=")) {
-      j++;
-      continue;
-    }
-    if (values.includes(flag)) {
-      j += 2;
-      continue;
-    }
-    j++;
-  }
-  return j;
-}
-
-/** The index of the first word after the prefix command at `i`. */
-function skipPrefix(words: string[], i: number, name: string): number {
-  const values = PREFIX_VALUE_FLAGS[name] ?? [];
-  let j = i + 1;
-  while (j < words.length) {
-    const word = words[j] ?? "";
-    if (isAssignment(word)) {
-      j++;
-      continue;
-    }
-    if (!word.startsWith("-") || word === "-") break;
-    const eq = word.indexOf("=");
-    const flag = eq > 0 ? word.slice(0, eq) : word;
-    if (word.includes("=")) {
-      j++;
-      continue;
-    }
-    if (values.includes(flag)) {
-      j += 2;
-      continue;
-    }
-    j++;
-  }
-  return j;
-}
-
-/** The index of the first word after the rtk wrapper at `i`. */
-function skipRtk(words: string[], i: number): number {
+function rtkConsumer(words: ShellWord[], i: number): string {
   let j = i + 1;
   // Global flags sit before the subcommand.
   while (j < words.length) {
-    const word = words[j] ?? "";
-    if (!word.startsWith("-") || word === "-") break;
+    const text = words[j]?.text ?? "";
+    if (RTK_INERT_FLAGS.has(text)) return "";
+    if (!text.startsWith("-") || text === "-") break;
     j++;
   }
-  if (j >= words.length) return j;
-  const sub = base(words[j] ?? "");
-  j++;
+  if (j >= words.length) return "";
+  const sub = baseName(words[j]?.text ?? "");
   if (!RTK_EXECUTORS.has(sub)) {
-    // A proxy subcommand names the tool (`rtk gh pr create`); the tool is
-    // not a stdin interpreter, but its own arguments may be.
-    return j;
+    // A proxy subcommand runs the named tool with the rest as argv
+    // (`rtk sudo bash` still feeds bash), so the tool slot is itself a
+    // command line to classify.
+    return consumerCommandWord(words.slice(j));
   }
-  const values = RTK_VALUE_FLAGS[sub] ?? [];
+  j++;
+  const valueFlags = RTK_EXECUTOR_VALUE_FLAGS[sub] ?? new Set<string>();
   while (j < words.length) {
-    const word = words[j] ?? "";
-    if (word === "--") return j + 1;
-    if (!word.startsWith("-") || word === "-") break;
-    const eq = word.indexOf("=");
-    const flag = eq > 0 ? word.slice(0, eq) : word;
-    if (word.includes("=")) {
+    const text = words[j]?.text ?? "";
+    if (text === "-h" || text === "--help") return "";
+    if (text === "--") {
+      j++;
+      break;
+    }
+    if (!text.startsWith("-") || text === "-") break;
+    const eq = text.indexOf("=");
+    const flag = eq > 0 ? text.slice(0, eq) : text;
+    if (valueFlags.has(flag)) {
+      const inline = eq > 0 ? text.slice(eq + 1) : undefined;
+      const value = inline ?? words[j + 1]?.text;
+      j += inline === undefined ? 2 : 1;
+      if (value === undefined) return "";
+      if (flag === "-c" || flag === "--command") {
+        // The payload is one shell command string: rtk hands the
+        // here-document to the shell running it, and the payload's first
+        // command is the one that inherits that stdin.
+        return payloadConsumer(value);
+      }
+      if (flag === "--shell") {
+        // --shell makes the rest of argv one command string.
+        return payloadConsumer(words.slice(j).map((w) => w.text).join(" "));
+      }
+      continue;
+    }
+    j++;
+  }
+  // Plain argv: rtk executes it directly, so the first word is the
+  // command — possibly itself a wrapper (`rtk run sudo bash`).
+  return consumerCommandWord(words.slice(j));
+}
+
+/**
+ * The stdin consumer of an rtk `-c`/`--command`/`--shell` payload: the
+ * payload is a shell command string run with the here-document on stdin,
+ * so the first segment's reader is the command that sees the body.
+ */
+function payloadConsumer(payload: string): string {
+  const first = splitSegments(payload)[0] ?? "";
+  return consumerCommandWord(splitWords(first));
+}
+
+/** The index of the first word after the prefix command at `i`. */
+function skipPrefix(words: ShellWord[], i: number, name: string): number {
+  const values = EXTRA_VALUE_FLAGS[name] ?? PREFIX_VALUE_FLAGS[name] ?? [];
+  const optionTexts: string[] = [];
+  let j = i + 1;
+  while (j < words.length) {
+    const text = words[j]?.text ?? "";
+    if (isAssignment(text)) {
       j++;
       continue;
     }
-    if (values.includes(flag)) {
-      j += 2;
-      continue;
-    }
-    j++;
+    if (!text.startsWith("-") || text === "-") break;
+    const eq = text.indexOf("=");
+    const flag = eq > 0 ? text.slice(0, eq) : text;
+    optionTexts.push(text);
+    j += prefixOptionAdvance(name, text, flag, values);
   }
-  return j;
+  // Slot wrappers (taskset's mask, chrt's priority) take positional
+  // operands between their options and the command they run.
+  return j + prefixOperands(name, optionTexts);
 }

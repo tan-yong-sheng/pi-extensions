@@ -36,6 +36,36 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
+/**
+ * A peer that writes each of `lines` (raw JSON-RPC text) verbatim when a
+ * request arrives, then answers the request itself. Used to feed malformed
+ * or foreign envelopes through the client's line handler.
+ */
+function scriptedServer(lines: string[]): string {
+  const writes = lines
+    .map((line) => `        process.stdout.write(${JSON.stringify(line + "\n")});`)
+    .join("\n");
+  return `
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  let i;
+  while ((i = buf.indexOf("\\n")) >= 0) {
+    const line = buf.slice(0, i);
+    buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    const req = JSON.parse(line);
+    if (req.id === undefined) continue;
+${writes}
+    process.stdout.write(
+      JSON.stringify({ jsonrpc: "2.0", id: req.id, result: "ok" }) + "\\n"
+    );
+  }
+});
+`;
+}
+
 function echoClient(): JsonRpcClient {
   return new JsonRpcClient({
     command: process.execPath,
@@ -84,6 +114,115 @@ describe("JsonRpcClient", () => {
       timeoutMs: 2000,
     });
     await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response with the wrong jsonrpc version", async () => {
+    // Envelope validation runs before the id match: `{"jsonrpc":"1.0",...}`
+    // with a matching id must not settle the request.
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", scriptedServer(['{"jsonrpc":"1.0","id":"r1","result":{}}'])],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response that is a JSON array", async () => {
+    // `typeof [] === "object"`, so an array passed the old object check and
+    // was only dropped by the id mismatch; it is not a response at all.
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", scriptedServer(['[{"jsonrpc":"2.0","id":"r1","result":{}}]'])],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response with neither result nor error", async () => {
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", scriptedServer(['{"jsonrpc":"2.0","id":"r1"}'])],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response carrying both result and error", async () => {
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: [
+        "-e",
+        scriptedServer([
+          '{"jsonrpc":"2.0","id":"r1","result":{},"error":{"code":-32603,"message":"x"}}',
+        ]),
+      ],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response carrying both result and a null error", async () => {
+    // Presence is what makes the envelope malformed: a null error is not a
+    // success marker, and accepting it would settle a line the peer wrote
+    // as a failure.
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: [
+        "-e",
+        scriptedServer(['{"jsonrpc":"2.0","id":"r1","result":{},"error":null}']),
+      ],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects a response whose only payload is a null error", async () => {
+    // With `error: null` counted as absent this line has neither result nor
+    // error, yet reading it as a success would resolve `undefined`.
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: ["-e", scriptedServer(['{"jsonrpc":"2.0","id":"r1","error":null}'])],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+    client.stop();
+  }, 15_000);
+
+  it("rejects an error response that is not a JSON-RPC error object", async () => {
+    // Each shape passes a bare `"error" in fields` check but leaves the
+    // reject path formatting `undefined: undefined`.
+    for (const error of ['"boom"', "{}", '{"code":-32603}', '{"message":"x"}', "[]"]) {
+      const client = new JsonRpcClient({
+        command: process.execPath,
+        args: [
+          "-e",
+          scriptedServer([`{"jsonrpc":"2.0","id":"r1","error":${error}}`]),
+        ],
+        timeoutMs: 5_000,
+      });
+      await expect(client.call("initialize", {})).rejects.toThrow(/malformed/);
+      client.stop();
+    }
+  }, 15_000);
+
+  it("drops a peer notification and still answers the real response", async () => {
+    // A server-initiated message carries `method` and no result/error; it is
+    // not a response and must not fail the request in flight.
+    const client = new JsonRpcClient({
+      command: process.execPath,
+      args: [
+        "-e",
+        scriptedServer(['{"jsonrpc":"2.0","method":"notifications/progress","params":{}}']),
+      ],
+      timeoutMs: 5_000,
+    });
+    await expect(client.call("initialize", {})).resolves.toBe("ok");
     client.stop();
   }, 15_000);
 

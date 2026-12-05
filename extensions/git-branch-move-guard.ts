@@ -97,6 +97,7 @@ import {
 import { extractInnerCommands, redirectTail } from "./lib/shell-tokenize.ts";
 import { expandRtk } from "./lib/rtk-command.ts";
 import {
+  execCommandIndex,
   execExitsShell,
   execHasCommand,
   runsInCurrentShell,
@@ -1102,6 +1103,28 @@ function skipWrapper(
   // so the token after it is the wrapped command, not another positional.
   let slotFilled = false;
   const captureEnv = head === "env";
+  if (head === "exec") {
+    // `exec` has its own option grammar (`-c`/`-l` clusters, `-a name`,
+    // `--`); unknown options make bash reject the call before the command
+    // slot, so there is nothing to scan inside the segment.
+    const cmd = execCommandIndex(toks, i);
+    if (cmd < 0 || cmd >= toks.length) return toks.length;
+    // `exec`'s command word is argv0 of the replacement process, not shell
+    // syntax: a `NAME=value` there is a literal program name bash cannot
+    // find (`exec GIT_DIR=/x git` fails), so nothing after it is a command.
+    // Only `env` interprets NAME=value operands; every other wrapper —
+    // exec included — passes them through as the command to run.
+    if (isEnvAssignment(toks[cmd] ?? "")) return toks.length;
+    const carried = gitDirUnset ? undefined : wrappedGitDir ?? envGitDir;
+    if (baseName(toks[cmd] ?? "") === "git") {
+      parseGitCallWithWorkDir(toks, cmd, movesOut, carried, workDir, segmentCwd);
+      return toks.length;
+    }
+    carry.envGitDir = wrappedGitDir;
+    carry.gitDirUnset = gitDirUnset;
+    carry.workDir = workDir;
+    return cmd;
+  }
   while (j < toks.length) {
     const a = toks[j];
     if (a === "--") {
@@ -1151,9 +1174,14 @@ function skipWrapper(
                 workDir = value;
               }
             } else {
+              // env -S: all remaining operands are appended to the split
+              // command, so scan the payload plus every word after it.
+              const tail = attachedVal === "" ? toks.slice(j + 2) : toks.slice(j + 1);
+              const payload = tail.length > 0 ? `${value} ${tail.join(" ")}` : value;
               movesOut.push(
-                ...evalPayloadMoves(value, cwdWithWorkDir(segmentCwd, workDir), gitDir()),
+                ...evalPayloadMoves(payload, cwdWithWorkDir(segmentCwd, workDir), gitDir()),
               );
+              return toks.length;
             }
             if (attachedVal === "") j++; // the value is the next token
             k = chars.length; // a value-taking option ends the cluster
@@ -1171,10 +1199,18 @@ function skipWrapper(
       j++; // past the flag token itself
       const slot = payloadSlot(head, a, valueFlags);
       if (slot !== undefined && slot !== null) {
-        movesOut.push(...findBranchMovesIn(slot, cwdWithWorkDir(segmentCwd, workDir), gitDir()));
+        // env -S: all remaining operands are appended to the split command.
+        const tail = hasAttached ? toks.slice(j) : toks.slice(j + 1);
+        const payload = head === "env" && tail.length > 0 ? `${slot} ${tail.join(" ")}` : slot;
+        movesOut.push(...findBranchMovesIn(payload, cwdWithWorkDir(segmentCwd, workDir), gitDir()));
+        return toks.length;
       } else if (slot === null) {
-        movesOut.push(...findBranchMovesIn(toks[j] ?? "", cwdWithWorkDir(segmentCwd, workDir), gitDir()));
-        j++; // consume the payload token
+        // env -S: all remaining operands are appended to the split command.
+        const payloadWord = toks[j] ?? "";
+        const tail = head === "env" ? toks.slice(j + 1) : [];
+        const payload = tail.length > 0 ? `${payloadWord} ${tail.join(" ")}` : payloadWord;
+        movesOut.push(...findBranchMovesIn(payload, cwdWithWorkDir(segmentCwd, workDir), gitDir()));
+        return toks.length;
       } else if (captureEnv && (name === "-u" || name === "--unset")) {
         // `env -u GIT_DIR` removes the variable for the wrapped command,
         // overriding anything an outer wrapper or prefix carried in.
@@ -1668,6 +1704,109 @@ function expandRtkMove(
   return { i, childScope: true };
 }
 
+type ExitStatus = "success" | "failure" | "unknown";
+
+/** The shell's `GIT_DIR` as a child process sees it: `value` is the shell
+ * variable (set by any assignment), `exported` decides whether `git` inherits
+ * it. A bare `GIT_DIR=/x` changes `value` but not `exported`. */
+interface GitDirState {
+  value: string | undefined;
+  exported: boolean;
+}
+
+/** AND-OR/pipeline flow used to tell whether a state-changing segment really
+ * runs. `pipeOpen` defers the list update until a pipeline's last stage so the
+ * pipeline's exit status (not its first stage's) feeds the next `&&`/`||`. */
+interface FlowState {
+  list: ExitStatus;
+  pipeOpen: boolean;
+  pipePrevSep: string;
+  pipeStatus: ExitStatus;
+}
+
+function freshFlow(): FlowState {
+  return { list: "success", pipeOpen: false, pipePrevSep: "", pipeStatus: "unknown" };
+}
+
+function negateStatus(status: ExitStatus): ExitStatus {
+  if (status === "success") return "failure";
+  if (status === "failure") return "success";
+  return "unknown";
+}
+
+/** A conservative exit status for a simple segment: only literals and the
+ * builtins this scan rewrites are known; everything else is unknown. */
+function segmentExitStatus(toks: string[]): ExitStatus {
+  if (toks.length === 0) return "success";
+  if (toks[0] === "!") return negateStatus(segmentExitStatus(toks.slice(1)));
+  if (SHELL_KEYWORDS.has(toks[0])) return "unknown";
+  const cmd = baseName(toks[0]);
+  if (cmd === "true" || cmd === ":") return "success";
+  if (cmd === "false") return "failure";
+  if (cmd === "export" || cmd === "unset") return "success";
+  if (toks.every((t) => isEnvAssignment(t))) return "success";
+  return "unknown";
+}
+
+/** Fold one completed AND-OR element into the running list status. */
+function combineStatus(prevSep: string, before: ExitStatus, status: ExitStatus): ExitStatus {
+  if (prevSep === "&&") {
+    if (before === "failure" || status === "failure") return "failure";
+    if (before === "success" && status === "success") return "success";
+    return "unknown";
+  }
+  if (prevSep === "||") {
+    if (before === "success" || status === "success") return "success";
+    if (before === "failure" && status === "failure") return "failure";
+    return "unknown";
+  }
+  return status;
+}
+
+function exportedGitDir(state: GitDirState): string | undefined {
+  return state.exported ? state.value : undefined;
+}
+
+/** Apply `export`/`unset` arguments to the tracked GIT_DIR state. Only the
+ * variable matters here; other names are ignored. */
+function applyExportUnset(toks: string[], i: number, state: GitDirState, isExport: boolean): void {
+  if (isExport) {
+    let unexport = false;
+    for (let k = i + 1; k < toks.length; k++) {
+      const a = toks[k];
+      if (a === "--") continue;
+      if (a.startsWith("-") && a !== "-") {
+        for (const ch of a.slice(1)) if (ch === "n") unexport = true;
+        continue;
+      }
+      if (a === "GIT_DIR") {
+        state.exported = !unexport;
+      } else if (a.startsWith("GIT_DIR=")) {
+        state.value = a.slice("GIT_DIR=".length);
+        state.exported = !unexport;
+      }
+    }
+    return;
+  }
+  let functionOnly = false;
+  let variableOnly = false;
+  for (let k = i + 1; k < toks.length; k++) {
+    const a = toks[k];
+    if (a === "--") continue;
+    if (a.startsWith("-") && a !== "-") {
+      for (const ch of a.slice(1)) {
+        if (ch === "f") functionOnly = true;
+        if (ch === "v") variableOnly = true;
+      }
+      continue;
+    }
+    if (a === "GIT_DIR" && (!functionOnly || variableOnly)) {
+      state.value = undefined;
+      state.exported = false;
+    }
+  }
+}
+
 /**
  * Every branch move in a command. Pure: no git, no fs, no Pi. That is what
  * makes the guard auditable against plain strings. Threads shell `cd`/`pushd`
@@ -1688,48 +1827,91 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
   const stack: CwdState[] = [];
   let execfailOn = execfail;
   const execfailStack: boolean[] = [];
-  // A standalone `GIT_DIR=` segment sets the variable for the rest of the
-  // payload shell, overriding what the environment carried in.
-  let shellGitDir: string | undefined = inheritedGitDir;
+  const flowStack: FlowState[] = [];
+  const gitDirStack: GitDirState[] = [];
+  let flow = freshFlow();
+  // `value` is the shell variable; `exported` is what child processes (git)
+  // inherit. A standalone `GIT_DIR=` sets `value` only - `export GIT_DIR`
+  // later is what makes it visible to git.
+  let shellGitDir: GitDirState = { value: inheritedGitDir, exported: inheritedGitDir !== undefined };
   const seps: string[] = [];
   const segments = splitSegments(command, seps);
   for (const [si, seg] of segments.entries()) {
     if (seg === "(") {
       stack.push(cur);
       execfailStack.push(execfailOn);
+      flowStack.push(flow);
+      flow = freshFlow();
+      gitDirStack.push(shellGitDir);
+      shellGitDir = { ...shellGitDir };
       continue;
     }
     if (seg === ")") {
       if (stack.length > 0) {
         cur = stack.pop() as CwdState;
         execfailOn = execfailStack.pop() as boolean;
+        flow = flowStack.pop() ?? freshFlow();
+        shellGitDir = gitDirStack.pop() ?? shellGitDir;
       }
       continue;
     }
     if (seg === "{") continue;
     for (const inner of extractInnerCommands(seg)) {
       const saved = cur;
-      for (const move of findBranchMovesIn(inner, cur, inheritedGitDir, execfailOn)) out.push(move);
+      for (const move of findBranchMovesIn(inner, cur, exportedGitDir(shellGitDir), execfailOn)) out.push(move);
       cur = saved;
     }
     const toks = splitTokens(seg);
-    // A segment that is only assignments sets them for the rest of the
-    // payload shell: `GIT_DIR=/x` alone, then `git switch feat` uses that
-    // repo.
-    if (
-      stack.length === 0 &&
-      toks.length > 0 &&
-      toks.every((t) => isEnvAssignment(t))
-    ) {
-      for (const t of toks) {
-        if (t.startsWith("GIT_DIR=")) shellGitDir = t.slice("GIT_DIR=".length);
+    const prevSep = seps[si];
+    const nextSep = seps[si + 1];
+    const status = segmentExitStatus(toks);
+    if (flow.pipeOpen && prevSep !== "|" && prevSep !== "|&") {
+      flow.list = combineStatus(flow.pipePrevSep, flow.list, flow.pipeStatus);
+      flow.pipeOpen = false;
+    }
+    const condRuns =
+      prevSep === "&&"
+        ? flow.list === "success"
+          ? true
+          : flow.list === "failure"
+            ? false
+            : "unknown"
+        : prevSep === "||"
+          ? flow.list === "failure"
+            ? true
+            : flow.list === "success"
+              ? false
+              : "unknown"
+          : true;
+    // `inShell` is the parent-shell test for execfail; `stateShell` is the
+    // same pipeline/background test scoped to the innermost `( )`, so GIT_DIR
+    // changes persist within a subshell but still not across `|`/`&`.
+    const inShell = runsInCurrentShell(seps, si, stack.length);
+    const stateShell = runsInCurrentShell(seps, si, 0);
+    const canPersist = stateShell && condRuns === true;
+    if (prevSep === "|" || prevSep === "|&") {
+      flow.pipeStatus = status;
+    } else if (nextSep === "|" || nextSep === "|&") {
+      flow.pipeOpen = true;
+      flow.pipePrevSep = prevSep;
+      flow.pipeStatus = status;
+    } else {
+      flow.list = combineStatus(prevSep, flow.list, status);
+    }
+    // A segment that is only assignments sets the shell variable for the
+    // rest of this shell; whether git sees it depends on `exported`.
+    if (toks.length > 0 && toks.every((t) => isEnvAssignment(t))) {
+      if (canPersist) {
+        for (const t of toks) {
+          if (t.startsWith("GIT_DIR=")) shellGitDir.value = t.slice("GIT_DIR=".length);
+        }
       }
       continue;
     }
     let i = 0;
-    // A GIT_DIR carried into this payload's environment applies to every
-    // segment; a segment's own `GIT_DIR=` prefix overrides it.
-    let envGitDir: string | undefined = shellGitDir;
+    // Only an exported GIT_DIR reaches git; a segment's own `GIT_DIR=` prefix
+    // overrides it for that one command.
+    let envGitDir: string | undefined = exportedGitDir(shellGitDir);
     const carry: CarryCtx = {};
     let exitsShell = false;
     // rtk executor argv runs as a child process: its cd/env-assign head
@@ -1740,7 +1922,6 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
     let childCommand = false;
     // Option changes (`shopt`) only reach the scanned shell when this segment
     // itself runs in it, not in a subshell, pipeline stage or background job.
-    const inShell = runsInCurrentShell(seps, si, stack.length);
     while (i < toks.length) {
       const t = toks[i];
       if (isEnvAssignment(t)) {
@@ -1752,6 +1933,13 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
       if (SHELL_KEYWORDS.has(t)) {
         i++;
         continue;
+      }
+      if ((baseName(t) === "export" || baseName(t) === "unset") && !childScope && !childCommand && stateShell) {
+        // `export`/`unset` change the shell variable for later commands in
+        // this shell; a conditional or pipeline/background occurrence may not
+        // run, so only a definitely-running segment updates the tracked state.
+        if (canPersist) applyExportUnset(toks, i, shellGitDir, baseName(t) === "export");
+        break;
       }
       if (baseName(t) === "shopt" && !childScope && !childCommand && inShell) {
         // `execfail` is a bash shopt, not a `set -o` option.
@@ -1805,7 +1993,11 @@ function findBranchMovesIn(command: string, start: CwdState, inheritedGitDir?: s
           const slot = payloadSlot(t, a, valueFlags);
           if (slot !== undefined) {
             const saved = cur;
-            for (const move of findBranchMovesIn(slot ?? toks[k + 1] ?? "", cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), t === "bash" ? shellExecfail(toks, i + 1, k) : false)) out.push(move);
+            // env -S: all remaining operands are appended to the split command.
+            const payloadWord = slot ?? toks[k + 1] ?? "";
+            const tail = t === "env" ? toks.slice(slot === null ? k + 2 : k + 1) : [];
+            const payload = tail.length > 0 ? `${payloadWord} ${tail.join(" ")}` : payloadWord;
+            for (const move of findBranchMovesIn(payload, cwdWithWorkDir(cur, carry.workDir), carriedGitDir(carry, envGitDir), t === "bash" ? shellExecfail(toks, i + 1, k) : false)) out.push(move);
             cur = saved;
             break;
           }

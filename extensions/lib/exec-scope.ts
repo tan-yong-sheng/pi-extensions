@@ -60,34 +60,6 @@ export function shoptExecfail(toks: string[], i: number): boolean | undefined {
 }
 
 /**
- * The shell state the segment walk carries between segments: the `execfail`
- * option (a shopt, so it survives a `cd` but not a subshell) and the
- * `GIT_DIR` a standalone assignment segment sets for the rest of the shell.
- *
- * The two walks the branch-move guard runs (top level and payload recursion)
- * are the same walk with different starting state, so the state lives here
- * rather than in both copies.
- */
-export class ShellState {
-  /** Whether `execfail` is on for the scanned shell. */
-  execfail = false;
-  /** The `GIT_DIR` the shell's environment carries. */
-  gitDir: string | undefined;
-  /** The `execfail` state of each open subshell. */
-  private readonly execfailStack: boolean[] = [];
-
-  /** A subshell starts: it inherits the options, and changes its own. */
-  enterSubshell(): void {
-    this.execfailStack.push(this.execfail);
-  }
-
-  /** The subshell ends: the parent's options are back. */
-  leaveSubshell(): void {
-    this.execfail = this.execfailStack.pop() ?? this.execfail;
-  }
-}
-
-/**
  * The separator that ends the AND-OR list containing segment `si`: the first
  * separator after `si` that is not `&&` or `||`. `seps[k]` precedes segment
  * `k`, so the list's terminator is `seps[k+1]` once the `&&`/`||` chain is
@@ -138,26 +110,55 @@ export function execExitsShell(
 ): boolean {
   if (stackDepth > 0 || execfail || hasRedirection) return false;
   const prev = seps[si];
-  if (prev === "&&" || prev === "||") return false;
+  if (prev === "&&" || prev === "||" || prev === "|" || prev === "|&") return false;
   const end = listEndSep(seps, si);
   if (end === "&" || end === "|" || end === "|&") return false;
   return true;
 }
 
 /**
- * Whether the `exec` at `toks[i]` has a command to run. `exec` with no
- * command only applies redirections and leaves the shell in place, so it
- * does not end the shell. Options come first: `-a name` names the command,
- * and `--` ends the options, so `exec -- -weird` still runs a command.
+ * The index of the command `exec` at `toks[i]` would run, or -1 when its
+ * options are invalid (bash rejects the call before the command slot) and
+ * `toks.length` when the options are valid but name no command. Bash accepts
+ * `-c`/`-l` clusters, `-a name` (attached or the next token), and `--`;
+ * anything else is not an `exec` command.
  */
-export function execHasCommand(toks: string[], i: number): boolean {
+export function execCommandIndex(toks: string[], i: number): number {
   let j = i + 1;
-  for (; toks[j]?.startsWith("-") && toks[j] !== "-"; j++) {
-    if (toks[j] === "--") {
-      j++; // `--` ends options; what follows is the command, even `-foo`.
+  while (j < toks.length) {
+    const a = toks[j];
+    if (a === "--") return j + 1 < toks.length ? j + 1 : toks.length;
+    if (!a.startsWith("-") || a === "-") return j;
+    if (a.startsWith("--")) return -1;
+    const chars = a.slice(1);
+    let k = 0;
+    while (k < chars.length) {
+      const ch = chars[k];
+      if (ch === "c" || ch === "l") {
+        k++;
+        continue;
+      }
+      if (ch !== "a") return -1;
+      if (k + 1 < chars.length) {
+        k = chars.length; // `-aname`: the rest of this token is the name.
+      } else {
+        if (j + 1 >= toks.length) return -1; // `-a` requires a name.
+        j++; // `-a name`: the name is the next token.
+      }
       break;
     }
-    if (toks[j] === "-a") j++;
+    j++;
   }
-  return j < toks.length;
+  return toks.length;
+}
+
+/**
+ * Whether the `exec` at `toks[i]` has a command to run. `exec` with no
+ * command only applies redirections and leaves the shell in place, so it
+ * does not end the shell. Unknown options are rejected: bash does not run
+ * the command slot after `exec -z`, so there is no replacement to track.
+ */
+export function execHasCommand(toks: string[], i: number): boolean {
+  const j = execCommandIndex(toks, i);
+  return j >= 0 && j < toks.length;
 }

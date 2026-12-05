@@ -282,10 +282,44 @@ export class JsonRpcClient {
         // `JSON.parse("null")` and `JSON.parse("42")` succeed but are not
         // responses: reading `response.id` off them throws inside the
         // data handler instead of failing the pending request.
-        if (parsed === null || typeof parsed !== "object") {
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new TypeError("not a json-rpc response");
         }
+        // A request or notification from the peer carries `method` and is
+        // not a response: drop it, the same as a response for a foreign id.
+        if (typeof (parsed as Record<string, unknown>).method === "string") {
+          continue;
+        }
         response = parsed as JsonRpcResponseLike;
+        // Envelope checks BEFORE `response.id` is read: a JSON object of any
+        // shape passes `typeof === "object"`, so without this a line with a
+        // matching id but a wrong `jsonrpc` version, or neither/both of
+        // `result`/`error`, would be settled as if it were a real response.
+        // A JSON-RPC 2.0 response must declare its version and carry exactly
+        // one of `result` or `error`.
+        const fields = parsed as Record<string, unknown>;
+        const hasResult = "result" in fields;
+        // Presence, not nullness: `error: null` beside a result is still a
+        // malformed envelope, and `error: null` alone would resolve an
+        // absent result. A response carries exactly one of the two.
+        const hasError = "error" in fields;
+        if (fields.jsonrpc !== "2.0" || hasResult === hasError) {
+          throw new TypeError("malformed json-rpc envelope");
+        }
+        // A present error must be a JSON-RPC error object. Without this a
+        // line like `{"error":"boom"}` settles as `undefined: undefined`.
+        if (hasError) {
+          const error = fields.error as Record<string, unknown> | null;
+          if (
+            error === null ||
+            typeof error !== "object" ||
+            Array.isArray(error) ||
+            typeof error.code !== "number" ||
+            typeof error.message !== "string"
+          ) {
+            throw new TypeError("malformed json-rpc error");
+          }
+        }
       } catch {
         this.failPending(new Error(`malformed json-rpc response: ${line.slice(0, 200)}`));
         continue;
