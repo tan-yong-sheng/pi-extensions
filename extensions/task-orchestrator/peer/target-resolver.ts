@@ -161,7 +161,13 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 
 	return {
 		kind: "unknown",
-		reason: notFoundRefusal(wanted, sessions.map((session) => session.name)),
+		// A run reference (`42`, `pueue:42`) gets the SHORT reason: the
+		// caller in `routePeerSendTarget` appends the accepted-forms
+		// sentence to it, so a full refusal here would repeat that
+		// sentence twice.
+		reason: isRunReference(wanted)
+			? `No live peer matches "${wanted}"`
+			: notFoundRefusal(wanted, sessions.map((session) => session.name)),
 		candidates: [],
 	};
 }

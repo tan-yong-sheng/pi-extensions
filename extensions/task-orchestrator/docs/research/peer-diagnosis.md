@@ -1,6 +1,6 @@
 # Peer / task-orchestrator diagnosis
 
-Repo: `/home/tys203831/Documents/Coding/pi-extensions` · extension: `extensions/task-orchestrator`
+Repo: `pi-extensions` · extension: `extensions/task-orchestrator`
 Live peers at time of writing: `01a2324f` (stratum), `01a23e31`, `01a23e35`, `01a23e37` (pi-extensions).
 
 ---
@@ -131,19 +131,21 @@ consider moving `peer-inbound/` to the tmp root in the same pass.
 
 ---
 
-## 6. `pi.appendUsage()` — available, unused (TRUE POSITIVE gap)
+## 6. `pi.appendUsage()` — available, unused (FALSE POSITIVE in this revision)
 
 Pi 1.8.0 exposes `pi.appendUsage(usage)` (`docs/extensions.md:1701`), which adds to the
-footer cost/stats totals. `rg appendUsage extensions/` → **no hits**.
+footer cost/stats totals.
 
-`pi-perf` (`extensions/pi-perf.ts`) records its own per-session stats, and the subagent
-runner reports `cost`/`tokens` in its JSON result, but neither is fed into
-`pi.appendUsage`. So **subagent spend is invisible in the footer totals**.
+**Status in the current stacked revision: FIXED.** Subagent spend now reaches the
+footer totals. `extensions/task-orchestrator/index.ts` binds the usage recorder to
+`pi.appendUsage` (`bindUsageRecorder((record) => appendUsage.call(pi, record))`), and
+`subagents/subagent-usage.ts` builds the record from the runner's reported usage.
+The record envelope and its field names are defined in
+`subagents/subagent-usage.ts` (`SubagentUsageRecord`) against the SDK type, not
+hand-written at the call site.
 
-**Fix:** in the subagent completion path (`subagents/runner.ts` result → `index.ts`
-completion handler), call `pi.appendUsage({ input, output, cacheRead, cacheWrite, cost })`
-from the runner's reported usage. Verify field names against `docs/extensions.md:1701`
-and the SDK type.
+This item is therefore **not** a true-positive gap any more; it stays in this
+document as the record of what the diagnosis found.
 
 ---
 
@@ -179,6 +181,12 @@ What is worth building instead:
 
 1. **Fix the cause**: close/redirect stdin at dispatch (or pass `--no-approval` only when
    the prompt is known non-interactive). This is the real fix for the 2h47m hang.
+   **Status: FIXED.** The dispatch path now redirects the child's stdin from
+   `/dev/null` (`subagents/subagent.ts`: the pueue command is wrapped in
+   `script -q -c <inner> /dev/null < /dev/null`, so the child's stdin is
+   `/dev/null` and reads hit EOF immediately instead of blocking on an open
+   pipe). The hang reproduced under `script -q -c 'head /dev/stdin' /dev/null`
+   never returns; the same script with `< /dev/null` exits at once.
 2. **Surface, don't kill**: per-task RSS + CPU + state + "stdin is an open pipe" from
    `/proc/<pid>`. Pueue's `status --json` has **no `pid` field** (verified: keys are
    `command, created_at, dependencies, envs, group, id, label, original_command, path,
@@ -222,11 +230,11 @@ solved with `processAlive` + TTL pruning (`registry.ts:78-90`, `240-255`).
 |---|---|---|---|
 | 2 | peer rows `activity=none` on every row | TP bug | S |
 | 3 | Down does not wrap to top | TP bug | S |
-| 6 | `pi.appendUsage()` unused | TP gap | S |
+| 6 | `pi.appendUsage()` unused | FP (fixed in this revision) | — |
 | 4 | peer-target error text + dual resolvers | TP UX | S |
 | 1 | `peer wait` | TP gap | M |
 | 8 | stall *monitoring* (not auto-kill) | TP feature | M |
-| 7 | stdin fix for hung subagents | TP root cause | M |
+| 7 | stdin fix for hung subagents | TP root cause, fixed in this revision | — |
 | 5 | legacy `~/.pi/agent/peers` write | FP (intentional) | — |
 | 9 | new-session suppression | advisory only | S |
 | 10 | coordination registry | passive only | M |
