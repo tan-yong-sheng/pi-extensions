@@ -422,4 +422,25 @@ describe("ensureRunnerSdkLinks", () => {
 				expect(result.reason).not.toContain("\u0007");
 			});
 		});
+
+		test("sanitises a path quoted by a thrown error", () => {
+			withTmp((dir) => {
+				const managed = fakeManaged(dir, "1.8.0");
+				// ESC and newline are both legal in a POSIX filename. Forcing
+				// mkdirSync to throw makes its message quote the destination
+				// path verbatim - the catch-all's only input, and the one reason
+				// path that does not go through the safeText calls above.
+				const hostile = path.join(dir, "pkg\u001b[31m\nforged");
+				fs.mkdirSync(path.join(hostile, "node_modules"), { recursive: true });
+				fs.writeFileSync(path.join(hostile, "node_modules", "@earendil-works"), "x");
+
+				const result = ensureRunnerSdkLinks({ PI_MANAGED_INSTALL_ROOT: managed }, hostile);
+
+				expect(result.ok).toBe(false);
+				expect(result.reason).toContain("EEXIST");
+				expect(result.reason).toContain("forged");
+				expect(result.reason).not.toContain("\u001b");
+				expect(result.reason).not.toContain("\n");
+			});
+		});
 	});

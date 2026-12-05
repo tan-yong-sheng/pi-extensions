@@ -309,6 +309,11 @@ export function ensureRunnerSdkLinks(
 		if (removed.length > 0) return { ok: true, version, linked, kept, removed };
 		return { ok: true, version, linked, kept };
 	} catch (error) {
-		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+		// The catch-all is the one reason path that never passed through
+		// safeText above: mkdirSync/rename failures quote the destination
+		// path, which is built from PI_MANAGED_INSTALL_ROOT and the package
+		// root. Sanitise here too, or the "already stripped" claim in
+		// subagent.ts is false.
+		return { ok: false, reason: safeText(error instanceof Error ? error.message : String(error)) };
 	}
 }
