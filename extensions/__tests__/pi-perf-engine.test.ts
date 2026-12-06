@@ -213,6 +213,14 @@ describe("TokenSpeedEngine", () => {
       // 50 tokens / 1s = 50 tok/s, not 5 (unbounded span) or 500 (MIN_SPAN).
       expect(tps).toBeCloseTo(50, 6);
     });
+
+    it("reads 0 for a window with no events", () => {
+      // An empty engine is still worth asserting on: a nonzero or NaN
+      // reading here would be a defect, and the assertion below catches it.
+      const tps = (engine as any)._windowTps;
+      expect(tps).toBe(0);
+      expect(Number.isNaN(tps)).toBe(false);
+    });
   });
 
   // ——— Bug 2: _avg label —————————————————————————————————————————————————
