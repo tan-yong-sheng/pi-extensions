@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, unlinkSync, mkdtempSync, rmdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -38,11 +38,15 @@ const constSrc = [
 ].join("\n");
 
 const extracted = constSrc + "\n" + src.slice(classStart, classEnd) + "\nexport { TokenSpeedEngine, WINDOW_MS, MIN_SPAN_MS };\n";
-const tmpFile = resolve(tmpdir(), `pi-perf-engine-test-${Date.now()}.ts`);
+// A private directory per run: a predictable path in the shared tmpdir would
+// let a pre-created symlink redirect writeFileSync and the import below.
+const tmpDir = mkdtempSync(resolve(tmpdir(), "pi-perf-engine-test-"));
+const tmpFile = resolve(tmpDir, "pi-perf-engine-test.ts");
 writeFileSync(tmpFile, extracted);
 
 const { TokenSpeedEngine, WINDOW_MS, MIN_SPAN_MS } = await import(tmpFile);
 unlinkSync(tmpFile);
+rmdirSync(tmpDir);
 
 describe("TokenSpeedEngine", () => {
   let engine: InstanceType<typeof TokenSpeedEngine>;
@@ -138,7 +142,15 @@ describe("TokenSpeedEngine", () => {
   describe("isWindow", () => {
     it("is false during the first second of a run", () => {
       advance(500);
+      // An event must be in the window, or the empty-window check alone makes
+      // this false and the elapsed-time guard is never exercised.
+      engine.recordDelta("tok");
+      expect(engine.elapsedMs).toBeLessThan(WINDOW_MS);
       expect(engine.isWindow).toBe(false);
+      // The same in-window event flips it on once a second has elapsed.
+      advance(600);
+      expect(engine.elapsedMs).toBeGreaterThanOrEqual(WINDOW_MS);
+      expect(engine.isWindow).toBe(true);
     });
 
     it("is true after 1s with events in the window", () => {
