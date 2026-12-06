@@ -147,17 +147,6 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
     for (const p of positionals) {
       const parsed = parseRestMergeEndpoint(p);
       if (parsed) {
-        // The asynchronous stack route is recognized so it fails closed here
-        // instead of running unchecked; the stack-aware follow-up enables it.
-        if (parsed.async) {
-          return {
-            label: "gh api REST merge-async",
-            route: "api",
-            cwd: "",
-            unverifiable:
-              "the asynchronous stack merge route (`merge-async`) is not supported by this guard yet; use `gh pr merge <n>` or the GitHub UI",
-          };
-        }
         // A body read from --input can carry the `sha` pin or `bypass_rules`
         // without the guard seeing them, so it cannot be checked. Refuse it.
         if (sawInput) {
@@ -225,6 +214,7 @@ function parseGhApiArgs(args: string[]): MergeTarget | null {
           };
         }
         if (shas.length === 1) t.apiPin = shas[0].slice("sha=".length);
+        if (parsed.async) t.asyncMerge = true;
         // `bypass_rules` tells GitHub to skip the repository rules for this
         // merge, the same thing `gh pr merge --admin` does. The guard refuses
         // that, so it has to see it.

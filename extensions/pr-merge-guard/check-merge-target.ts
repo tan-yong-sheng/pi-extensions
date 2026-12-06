@@ -4,7 +4,7 @@ import { evaluateMerge } from "./evaluate-merge.ts";
 import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "../lib/pr-snapshot.ts";
 import type { ResolvedPr } from "../lib/pr-snapshot.ts";
-import { fetchHeadOid } from "./pr-lookup.ts";
+import { fetchHeadOid, fetchStackInfo } from "./pr-lookup.ts";
 
 export async function checkMergeTarget(
   target: MergeTarget,
@@ -149,6 +149,91 @@ export async function checkMergeTarget(
     };
   }
 
+  // The asynchronous merge endpoint merges a stacked PR together with every
+  // open PR BELOW it in the stack, and GitHub runs no branch protection for
+  // those. Only the requested PR carries a pin, so the guard allows this
+  // route for the BOTTOM-most open PR of its stack: that merge lands exactly
+  // the one pull request the pin covers.
+  //
+  // A PR above the bottom would take the open PRs below it along, without a
+  // pin and without branch protection, so it is refused and names them.
+  if (target.asyncMerge) {
+    const stack = await fetchStackInfo(resolved.owner, resolved.repo, resolved.number, runGh);
+    if (stack.error) {
+      return {
+        allow: false,
+        reasons: [
+          `this is an asynchronous stack merge, and the stack could not be read: ${stack.error}`,
+        ],
+        error: "stack",
+      };
+    }
+    if (stack.stack) {
+      // The bottom of the stack is the PR that is based on the stack's own
+      // base branch. It is found that way rather than by position in the
+      // array, so a different order in the answer cannot change the answer.
+      // More than one such PR means the answer is not a single stack, and the
+      // bottom cannot be identified.
+      const bottoms = stack.stack.open.filter((m) => m.baseRef === stack.stack?.baseRef);
+      if (bottoms.length !== 1) {
+        return {
+          allow: false,
+          reasons: [
+            `this is an asynchronous stack merge, and the bottom of stack #${stack.stack.stackNumber} (based on ${stack.stack.baseRef}) could not be identified`,
+          ],
+          error: "stack",
+        };
+      }
+      if (bottoms[0].number !== resolved.number) {
+        // Walk down from the requested PR through base branches: each step's
+        // base branch is the head branch of the PR below it. These are the
+        // PRs the async merge would land along with the requested one.
+        const below: { number: number }[] = [];
+        const seen = new Set<number>([resolved.number]);
+        let cursor = stack.stack.open.find((m) => m.number === resolved.number);
+        while (cursor && cursor.baseRef !== stack.stack.baseRef) {
+          const base = cursor.baseRef;
+          const parent = stack.stack.open.find(
+            (m) => m.headRefName === base && !seen.has(m.number),
+          );
+          if (!parent) break;
+          below.push(parent);
+          seen.add(parent.number);
+          cursor = parent;
+        }
+        const named = below.map((m) => `#${m.number}`).join(", ");
+        return {
+          allow: false,
+          reasons: [
+            named
+              ? `this is an asynchronous stack merge: merging PR #${resolved.number} would also merge the open pull requests below it in stack #${stack.stack.stackNumber} (${named}), which carry no head pin and would skip branch protection; merge the bottom of the stack first`
+              : `this is an asynchronous stack merge: merging PR #${resolved.number} would also merge the open pull requests below it in stack #${stack.stack.stackNumber}, which carry no head pin`,
+          ],
+          error: "stack",
+        };
+      }
+      // The stack lists the head this PR has. A head that differs from the
+      // one the guard validated means the PR moved during the check.
+      if (bottoms[0].headRefOid !== snapshot.headRefOid) {
+        return {
+          allow: false,
+          reasons: [
+            `the PR head moved during the check (validated ${snapshot.headRefOid?.slice(0, 12)}, stack says ${bottoms[0].headRefOid.slice(0, 12)}); re-check the merge criteria`,
+          ],
+          error: "head-moved",
+        };
+      }
+    }
+  }
+  if (target.asyncMerge && !target.apiPin) {
+    return {
+      allow: false,
+      reasons: [
+        "this merge endpoint supports asynchronous stack merges; only a REST merge with a verified `sha` pin is allowed",
+      ],
+      error: "unverifiable",
+    };
+  }
   return { ...verdict, headRefOid, pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number } };
 }
 
