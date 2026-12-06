@@ -111,7 +111,8 @@ class TokenSpeedEngine {
   private _firstTokenAt = 0;
   private _events: { t: number; n: number }[] = [];
   private _windowIdx = 0;
-  private _lastProviderUsage = 0;
+  /** Output tokens counted so far for the current assistant message. */
+  private _messageTokens = 0;
   private _isPaused = false;
   private _startPause = 0;
   private _pausedMs = 0;
@@ -125,7 +126,7 @@ class TokenSpeedEngine {
     this.endTime = this._messageStart;
     this._events = [];
     this._windowIdx = 0;
-    this._lastProviderUsage = 0;
+    this._messageTokens = 0;
   }
 
   /** Record the run start: TTFT count-up origin and the elapsed clock. */
@@ -183,7 +184,7 @@ class TokenSpeedEngine {
     this._frozenAt = 0;
     this._events = [];
     this._windowIdx = 0;
-    this._lastProviderUsage = 0;
+    this._messageTokens = 0;
     this._messageStart = 0;
     this._firstTokenAt = 0;
     this._isPaused = false;
@@ -208,18 +209,27 @@ class TokenSpeedEngine {
   }
 
   /**
-   * Record a streaming delta. Uses provider-reported output-token delta
-   * when available; falls back to counting 1 per event.
-   * Resets per-message provider counter so second message's usage restarts at 0.
+   * Record a streaming delta. Counts output tokens for the current message.
+   *
+   * Providers report usage two different ways: some send a cumulative output
+   * count during the stream, others only fill it in at the end of the
+   * response and report 0 (or nothing) while the text is streaming. So a
+   * reported count is authoritative when it is positive and ahead of the
+   * tokens counted so far; non-positive or missing usage falls back to one
+   * token per delta event, while a stale positive count adds nothing.
    */
   recordDelta(delta: string, providerOutput?: number): void {
     if (!this.isStreaming) return;
     if (this._isPaused) this.resume();
-    if (providerOutput !== undefined && providerOutput > this._lastProviderUsage) {
-      this._addTokens(providerOutput - this._lastProviderUsage);
-      this._lastProviderUsage = providerOutput;
+    if (providerOutput !== undefined && providerOutput > 0) {
+      // Provider reported a cumulative output count for this message.
+      const diff = providerOutput - this._messageTokens;
+      if (diff > 0) this._addTokens(diff);
+      if (providerOutput > this._messageTokens) this._messageTokens = providerOutput;
     } else {
+      // No provider usage yet: estimate one token per delta event.
       this._addTokens(1);
+      this._messageTokens += 1;
     }
   }
 
@@ -248,14 +258,23 @@ class TokenSpeedEngine {
     return Date.now() - this.ttftStart;
   }
 
-  /** True when live 1s window is active (streaming + ≥1s elapsed). */
+  /** True when live 1s window is active: streaming + ≥1s elapsed + window has events. */
   get isWindow(): boolean {
-    return this.isStreaming && this.elapsedMs >= WINDOW_MS;
+    if (!this.isStreaming) return false;
+    if (this.elapsedMs < WINDOW_MS) return false;
+    // Trim first: the window index is stale until it is advanced, so checking
+    // _events.length alone would report a live window whose events have all
+    // aged out. renderLine reads this before tps, and tps falls back to the
+    // run average when the window is empty, so a stale true here renders the
+    // average without its " avg" label.
+    this._trimWindow(Date.now() - WINDOW_MS);
+    return this._windowIdx < this._events.length;
   }
 
   /**
    * Tokens per second via 1-second sliding window while streaming.
-   * Falls back to overall decode average (no window) during the first second or when stopped.
+   * Falls back to run average (no window) during the first second, when the
+   * window has no events, or when stopped.
    */
   get tps(): number {
     if (!this.isStreaming) return this._avg;
@@ -264,9 +283,10 @@ class TokenSpeedEngine {
   }
 
   /**
-   * Overall average decode tokens per second for the run, measured from its
-   * first token. tokenCount is run-cumulative; the span excludes tool time, so
-   * this is a decode rate and is deliberately not elapsed/second.
+   * Run-average tokens per second, measured from the first token of the run.
+   * tokenCount is run-cumulative; the span excludes tool time (pause) but
+   * includes inter-message latency and model request time, so this is a
+   * run throughput rate, not a decode-only rate.
    */
   private get _avg(): number {
     if (this.tokenCount === 0) return 0;
@@ -292,10 +312,14 @@ class TokenSpeedEngine {
     let spanStart = this._events[this._windowIdx].t;
     // Burst fix (from pi-token-speed SlidingWindow): if all events in window share the same
     // timestamp (provider buffered then flushed), extend span to include gap before burst.
+    // The extension is bounded by the window itself: the event before the window
+    // can be arbitrarily old, and an unbounded span would understate the rate,
+    // while a zero span would overstate it.
     const firstT = this._events[this._windowIdx].t;
     const lastT = this._events[this._events.length - 1].t;
     if (firstT === lastT && this._windowIdx > 0) {
-      spanStart = this._events[this._windowIdx - 1].t;
+      const prevT = this._events[this._windowIdx - 1].t;
+      spanStart = Math.max(prevT, now - WINDOW_MS);
     }
     const span = Math.max((now - spanStart) / 1000, MIN_SPAN_MS / 1000);
 
