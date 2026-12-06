@@ -61,18 +61,15 @@ The unit test encodes the bug, so it passes:
 This string was designed as a *label annotation* (like `subagent=pueue:158`, see
 `index.ts:2466-2472`) but is reused as display text. Two consumers, one format.
 
-**Fix (small):**
-- `peerActivityAnnotations` should keep the ` activity=` label but drop the
-  `none` value: return ` activity=running:1,paused:1` for a peer with active
-  tasks and **no entry at all** for a peer with none. The label is part of the
-  contract with both consumers (`index.ts` appends the map value to the peer
-  marks; `peer-rows.ts` stores it as `row.activity`), so removing the label
-  would change the rendered row, not just the idle case.
-- `peer-rows.ts` should not `.trim()` a prefix it does not own; render `activity`
-  only when non-empty.
-- Update `ui/peer-section.test.ts` to the new format.
+**Fix (shipped):**
+- `peerActivityAnnotations` keeps the ` activity=` label but emits **no entry
+  at all** for a peer with no active managed tasks — `activity.ts` only sets
+  the annotation when `parts.length > 0`. The label stays part of the contract
+  with both consumers, so the rendered row only loses the idle placeholder.
+- `peer/activity.test.ts` asserts the map has no entry for an idle peer
+  rather than expecting `activity=none`.
 
-**Verdict: true positive — real bug, trivial fix.**
+**Verdict: was a true positive — FIXED in `main`.**
 
 ---
 
@@ -106,13 +103,17 @@ pressing Up on the first row stays put, so a reader who scrolled past the top ha
 know Home exists. `ui/overlay-cursor.ts` `stepCursor` *does*
 wrap but is dead code — nothing in `ui/` imports it (only its own test).
 
-**Fix:** give `moveCursor` a `wrap` option that, for a single-row move, continues
-past the end (Down on the last data row → first data row; Up on the first → last),
-while page-sized moves and Home/End stay clamped. The caller
-(`ui/background-task-inspector.ts`, `moveSelection`) passes `wrap: true` for the
-single-row Up/Down keys only. Keep `Escape`/`Enter` semantics unchanged.
+**Fix (shipped):** `moveCursor` gained an `options?: { wrap?: boolean }`
+parameter (`ui/overlay-document.ts`). With `wrap`, a single-row move builds
+the list of data-row indices once and takes `data[(pos + delta) mod n]`, so
+Down on the last data row lands on the first and Up on the first lands on the
+last; section headers stay skipped and page-sized moves plus Home/End stay
+clamped. The only production caller, `moveSelection` in
+`ui/background-task-inspector.ts`, passes `wrap: true` for the single-row
+Up/Down keys (PageUp/PageDown pass `false`). `ui/overlay-cursor.ts`
+`stepCursor` remains unused dead code.
 
-**Verdict: true positive — UX bug, one-line-ish fix.**
+**Verdict: was a true positive — FIXED in `main` (PR #327).**
 
 ---
 
@@ -294,8 +295,8 @@ TTL — a TTL would expire a long-running but healthy task.
 
 | # | Item | Verdict | Effort |
 |---|---|---|---|
-| 2 | peer rows `activity=none` on every row | TP bug | S |
-| 3 | Down does not wrap to top | TP bug | S |
+| 2 | peer rows `activity=none` on every row | TP bug — FIXED | S |
+| 3 | Down does not wrap to top | TP bug — FIXED (PR #327) | S |
 | 6 | `pi.appendUsage()` unused | FP on a 1.8.0 host; needs 1.8.0 SDK (`index.ts` guards 1.6.0) | — |
 | 4 | peer-target error text + dual resolvers | TP UX | S |
 | 1 | `peer wait` | TP gap | M |
