@@ -210,6 +210,33 @@ describe("fetchStackInfo", () => {
     expect(r.error).toContain("listed a pull request without a number");
   });
 
+  it("fails closed when the requested PR is listed as not open", async () => {
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      const detail = {
+        number: 338,
+        base: { ref: "main" },
+        pull_requests: [
+          // The PR being merged reads as closed, so it is never checked as an
+          // open member and its head SHA is never read. The answer must not
+          // hand back the rest of the stack as if it were validated.
+          { number: 8, state: "closed", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } },
+          { number: 9, state: "open", base: { ref: "fix/a" }, head: { ref: "fix/b", sha: "b" } },
+        ],
+      };
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
+        return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify(detail), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("lists PR #8 as not open");
+  });
+
   it("fails closed when the detail answers a different stack", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");

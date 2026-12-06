@@ -195,17 +195,21 @@ async function fetchStackDetail(
   }[];
   const open: StackMember[] = [];
   let sawRequested = false;
+  let requestedIsOpen = false;
   for (const p of prs) {
     if (!p || typeof p !== "object" || typeof p.number !== "number") {
       return { stack: null, error: `stack #${stackNumber} listed a pull request without a number` };
     }
-    if (p.number === number) sawRequested = true;
     // Reject an unknown state instead of reading it as closed: a malformed
     // answer that hid an open member would let the guard treat a PR above the
     // bottom as the bottom. The API answers "open" or "closed" (a merged PR
     // is closed with merged_at set).
     if (p.state !== "open" && p.state !== "closed") {
       return { stack: null, error: `stack #${stackNumber} listed PR #${p.number} without a valid state` };
+    }
+    if (p.number === number) {
+      sawRequested = true;
+      requestedIsOpen = p.state === "open";
     }
     if (p.state !== "open") continue;
     const sha = p.head?.sha;
@@ -226,6 +230,13 @@ async function fetchStackDetail(
   // guard would validate a stack the requested PR is no longer part of.
   if (!sawRequested) {
     return { stack: null, error: `stack #${stackNumber} no longer lists PR #${number}` };
+  }
+  // The PR being merged must itself be open. A closed answer for it cannot be
+  // checked as an open member, so its head SHA, base and head branch would
+  // never be read; answering with the rest of the stack would let the guard
+  // merge a PR it never validated.
+  if (!requestedIsOpen) {
+    return { stack: null, error: `stack #${stackNumber} lists PR #${number} as not open` };
   }
   return { stack: { stackNumber: raw.number, baseRef, open } };
 }
