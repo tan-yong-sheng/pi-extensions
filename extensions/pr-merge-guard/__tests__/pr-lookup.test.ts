@@ -214,17 +214,24 @@ describe("fetchStackInfo", () => {
   });
 
   it("fails closed when the list holds a malformed record after the match", async () => {
-    const run: GhRunner = async () => ({
-      ok: true,
-      code: 0,
-      // The first record matches, so the early return would have skipped the
-      // malformed one and reported success.
-      stdout: JSON.stringify([
-        { number: 338, pull_requests: [{ number: 8 }] },
-        null,
-      ]),
-      stderr: "",
-    });
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      // The list answer matches and then holds a malformed record. The detail
+      // answer is valid, so skipping the trailing record would have answered
+      // with the stack instead of failing.
+      const detail = {
+        number: 338,
+        base: { ref: "main" },
+        pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }],
+      };
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
+        return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }, null]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify(detail), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
     const r = await fetchStackInfo("o", "r", 8, run);
     expect(r.stack).toBeNull();
     expect(r.error).toContain("without a pull request list");
