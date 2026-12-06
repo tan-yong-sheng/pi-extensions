@@ -20,10 +20,12 @@ describe("trunk commit guard — refusal recipe", () => {
     // the handler's second argument instead.
     const runGit = (_ctx: { cwd: string }, args: string[]) => {
       if (args[0] !== "symbolic-ref") return Promise.resolve({ code: 1, stdout: "", stderr: "" });
+      // The guard asks for the fully qualified ref, so that is what git
+      // answers. A same-named tag would make the `--short` form ambiguous.
       return Promise.resolve(
         branch === null
           ? { code: 1, stdout: "", stderr: "" }
-          : { code: 0, stdout: `${branch}\n`, stderr: "" },
+          : { code: 0, stdout: `refs/heads/${branch}\n`, stderr: "" },
       );
     };
     protectGitBranches(pi as never, runGit as never);

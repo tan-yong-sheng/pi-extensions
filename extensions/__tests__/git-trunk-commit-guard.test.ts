@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { findCommitSites, protectedCheckoutThenCommit } from "../git-trunk-commit-guard.ts";
+import type { ExecResult } from "@earendil-works/pi-coding-agent";
+import protectGitBranches, {
+  findCommitSites,
+  protectedCheckoutThenCommit,
+} from "../git-trunk-commit-guard.ts";
 import { splitTokens } from "../lib/shell-tokenize.ts";
 
 describe("findCommitSites", () => {
@@ -450,5 +454,80 @@ describe("alias expansion (in-command -c definitions)", () => {
     expect(
       protectedCheckoutThenCommit("git checkout main && echo `git checkout feature` && git commit -m hi"),
     ).toEqual({ branch: "main", unresolvable: false });
+  });
+});
+
+describe("the registered handler - a same-named tag does not unprotect a branch", () => {
+  it("blocks a direct commit to a protected branch that has a tag of the same name", async () => {
+    // `git symbolic-ref --short HEAD` answers the shortest UNAMBIGUOUS name.
+    // With a tag named `main` in the repository it answers `heads/main`,
+    // which is not in the protected set - so a direct commit to protected
+    // `main` was allowed.
+    //
+    // The runner mimics git: it answers `heads/main` only when asked for the
+    // short form, and `refs/heads/main` otherwise. That is what makes this
+    // test fail against the old `--short` lookup.
+    const runGit = async (
+      _ctx: { cwd: string },
+      args: string[],
+    ): Promise<ExecResult> => ({
+      stdout: args.includes("--short") ? "heads/main\n" : "refs/heads/main\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+      truncated: false,
+    });
+
+    let handler:
+      | ((event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(
+        name: string,
+        h: (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>,
+      ) {
+        if (name === "tool_call") handler = h;
+      },
+    };
+    protectGitBranches(pi as never, runGit as never);
+
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git commit -m hi" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBe(true);
+    expect(decision?.reason).toContain("protected");
+  });
+
+  it("does not block when HEAD is not a branch ref", async () => {
+    // Only `refs/heads/` names a branch. A HEAD pointing at a tag (or any
+    // other ref) is not on a protected branch, so the commit is left alone -
+    // the guard must not invent a branch name for it.
+    const runGit = async (): Promise<ExecResult> => ({
+      stdout: "refs/tags/main\n",
+      stderr: "",
+      code: 0,
+      killed: false,
+      truncated: false,
+    });
+
+    let handler:
+      | ((event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>)
+      | undefined;
+    const pi = {
+      on(
+        name: string,
+        h: (event: unknown, ctx: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>,
+      ) {
+        if (name === "tool_call") handler = h;
+      },
+    };
+    protectGitBranches(pi as never, runGit as never);
+
+    const decision = await handler?.(
+      { toolName: "bash", input: { command: "git commit -m hi" } },
+      { cwd: "/repo" },
+    );
+    expect(decision?.block).toBeUndefined();
   });
 });
