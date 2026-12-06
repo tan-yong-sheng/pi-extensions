@@ -66,8 +66,8 @@ This string was designed as a *label annotation* (like `subagent=pueue:158`, see
   at all** for a peer with no active managed tasks — `activity.ts` only sets
   the annotation when `parts.length > 0`. The label stays part of the contract
   with both consumers, so the rendered row only loses the idle placeholder.
-- `ui/peer-section.test.ts` updated to the new format (asserts the map is
-  empty for an idle peer rather than expecting `activity=none`).
+- `peer/activity.test.ts` asserts the map has no entry for an idle peer
+  rather than expecting `activity=none`.
 
 **Verdict: was a true positive — FIXED in `main`.**
 
