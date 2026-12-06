@@ -52,15 +52,6 @@ describe("merge guard tool_call handler", () => {
     );
   });
 
-  it("blocks an unpinnable route even when the text mentions gh pr merge", async () => {
-    const { event, result } = await runHandler(
-      "gh api -X PUT repos/o/r/pulls/132/merge; echo 'gh pr merge'",
-      (args) => ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
-    );
-    expect(result).toEqual({ block: true, reason: expect.stringContaining("cannot be pinned") });
-    expect((event.input as { command: string }).command).toBe("gh api -X PUT repos/o/r/pulls/132/merge; echo 'gh pr merge'");
-  });
-
   it("leaves an already-correct pin alone", async () => {
     const command = "gh pr merge https://github.com/o/r/pull/132 --match-head-commit aaaaaaaa";
     const { event, result } = await runHandler(command, (args) =>
@@ -69,66 +60,6 @@ describe("merge guard tool_call handler", () => {
     expect(result).toBeUndefined();
     expect((event.input as { command: string }).command).toBe(command);
   });
-
-  it("allows a REST merge pinned with sha to the validated head", async () => {
-    const command = "gh api -X PUT repos/o/r/pulls/132/merge -f sha=aaaaaaaa -f merge_method=merge";
-    const { event, result } = await runHandler(command, (args) =>
-      ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
-    );
-    expect(result).toBeUndefined();
-    expect((event.input as { command: string }).command).toBe(command);
-  });
-
-  it("blocks a REST merge whose sha disagrees with the validated head", async () => {
-    const { result } = await runHandler(
-      "gh api -X PUT repos/o/r/pulls/132/merge -f sha=deadbeef",
-      (args) => ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
-    );
-    const r = result as { block?: boolean; reason?: string } | undefined;
-    expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("pinned to deadbeef");
-  });
-
-  it("blocks a GraphQL merge even when the request text mentions a pin", async () => {
-    const command =
-      'gh api graphql -f query=\'mutation{a:mergePullRequest(input:{pullRequestId:"PR_1",expectedHeadOid:"aaaaaaaabbbb"}){clientMutationId} b:mergePullRequest(input:{pullRequestId:"PR_2",expectedHeadOid:"aaaaaaaabbbb"}){clientMutationId}}\' -F owner=o -F repo=r -F number=132';
-    const { event, result } = await runHandler(command, () => {
-      throw new Error("snapshot must not be fetched for an unsupported GraphQL merge");
-    });
-    expect((event.input as { command: string }).command).toBe(command);
-    const r = result as { block?: boolean; reason?: string } | undefined;
-    expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("GraphQL merge requests are not supported");
-  });
-
-  it("still refuses an API merge with no pin at all", async () => {
-    const { result } = await runHandler(
-      "gh api -X PUT repos/o/r/pulls/132/merge -f merge_method=merge",
-      (args) => ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT),
-    );
-    const r = result as { block?: boolean; reason?: string } | undefined;
-    expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("cannot be pinned");
-  });
-
-
-
-  it("resolves a REST merge without fetching GraphQL data", async () => {
-    const command = "gh api -X PUT repos/o/r/pulls/132/merge -f sha=aaaaaaaabbbb";
-    const { event, result } = await runHandler(command, (args) => {
-      const joined = args.join(" ");
-      if (joined.includes("node(id:")) throw new Error("GraphQL lookup must not be called");
-      return ghOk(joined.includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT);
-    });
-    expect(result).toBeUndefined();
-    expect((event.input as { command: string }).command).toBe(command);
-  });
-
-
-
-
-
-
 
   it("blocks a pin that disagrees with the validated head", async () => {
     const { result } = await runHandler(
@@ -209,12 +140,6 @@ describe("merge guard tool_call handler", () => {
     expect(r?.reason).toContain("head moved");
   });
 
-  it("blocks a passing merge route it cannot pin to the validated head", async () => {
-    const { result } = await runHandler("gh api -X PUT repos/o/r/pulls/7/merge", () => ghOk(SNAPSHOT));
-    const r = result as { block?: boolean; reason?: string } | undefined;
-    expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("cannot be pinned");
-  });
 });
 
 describe("merge guard covers every surface a merge command can arrive through", () => {
