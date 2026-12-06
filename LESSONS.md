@@ -31,6 +31,12 @@ history. Keep it lean. Promote first, trim second.
   cross-repo/enterprise repo bug in pr-body-check and tightened peer-pending
   file permissions and consolidated the three private `gh` env overrides into
   `lib/gh-runner.ts`.
+- 2026-12-04 → 2026-12-06: 128 commits, 21 merges (#318-#346). 101 files under
+  `extensions/` were touched. This pass closed issue #336, whose fix had
+  already landed in #343, and added the two rules below from the #347 review
+  cycle. The reviewed-through marker still points at `1a69412`, which is
+  still an ancestor of `main`; the window is 2 days old, so this is an
+  out-of-cycle pass and not the weekly one.
 
 ## Rules that came out of it
 
@@ -143,30 +149,36 @@ history. Keep it lean. Promote first, trim second.
 - Seen 1x (2026-12-04).
 
 **A fix that is verified by the same numbers it changes is not verified.**
-- On PR #347 the fix for the provider-token-counting bug was "add 1 per
-  delta when the provider reports no usage". The test for it reconciled
-  `reconcileTotal(5)` when the count already was 5, so the assertion could
-  not fail, and the burst test asserted only `tps > 100` where the buggy
-  span read 500 and the fixed span read 50 - both pass. The second burst
-  test asserted `tps >= sum / (WINDOW_MS / 1000)` on an engine with no
-  events, so it compared 0 against 0.
+- f15cf5a (#347) fixed the provider-token-counting bug and shipped tests for
+  it. Two of those tests could not fail against the pre-fix code: the
+  reconcile test called `reconcileTotal(5)` when the count already was 5, so
+  it compared 5 against 5; and the burst test asserted only `tps > 100` on a
+  50-token burst, where the unbounded span read 500 tok/s and the bounded span
+  read 50 tok/s, both of which pass. A third burst test asserted
+  `tps >= sum / (WINDOW_MS / 1000)` on an engine with no events, so it
+  compared 0 against 0. Fixed in f1edab9 and 75913ab, which reconcile to a
+  different number, assert the exact 50 tok/s, and keep the empty-engine
+  reading as an explicit `tps === 0`.
 - Rule: an assertion about a fixed value must be able to fail against the
   pre-fix code. Reconcile to a different number than the one already held,
-  assert the exact expected value rather than a bound that both readings
-  satisfy, and delete a test whose subject has no state instead of leaving
-  it as a passing no-op.
+  assert the exact expected rate rather than a bound that both readings
+  satisfy, and when a test's subject has no state either assert the empty
+  reading directly or drop the test instead of leaving it as a passing
+  no-op.
 - Seen 1x (2026-12-06).
 
 **A metric fix needs the consumer's fallback path, not only the primary path.**
-- On PR #347 the `pi-perf` fix corrected the sliding-window rate, but the
-  widget reads `isWindow` first and falls back to the run average when the
-  window is empty. `isWindow` had to be trimmed before it could be checked,
-  otherwise the widget rendered the average without its `avg` label. The
-  reviewers found this twice: the first fix changed the burst span but left
-  `isWindow` reporting a live window whose events had all aged out.
+- f15cf5a (#347) corrected the `pi-perf` sliding-window rate, but the widget
+  reads `isWindow` before `tps` and appends its `avg` label only when
+  `isWindow` is false. `isWindow` returned true whenever the run was
+  streaming and had been going for a second, so after the last event aged
+  out of the 1s window `tps` fell back to the run average while `isWindow`
+  still said the reading was live: the widget showed the average with no
+  `avg` label. The reviewers found this in two separate rounds. Fixed in
+  f1edab9, which trims the event window before answering `isWindow`.
 - Rule: when a metric has a fallback path, list every consumer of the
   primary value and check each one against the fallback. Fixing the primary
-  path alone leaves the wrong number on screen in exactly the case the
+  path alone can leave the fallback metric mislabeled in exactly the case the
   fallback exists for.
 - Seen 1x (2026-12-06).
 
