@@ -214,9 +214,9 @@ class TokenSpeedEngine {
    * Providers report usage two different ways: some send a cumulative output
    * count during the stream, others only fill it in at the end of the
    * response and report 0 (or nothing) while the text is streaming. So a
-   * reported count is authoritative when it is positive and we have not yet
-   * counted more tokens than it claims; otherwise one token per delta event
-   * is the estimate.
+   * reported count is authoritative when it is positive and ahead of the
+   * tokens counted so far; non-positive or missing usage falls back to one
+   * token per delta event, while a stale positive count adds nothing.
    */
   recordDelta(delta: string, providerOutput?: number): void {
     if (!this.isStreaming) return;

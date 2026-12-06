@@ -205,20 +205,13 @@ describe("TokenSpeedEngine", () => {
       // burst extension is bounded by the window, so the span cannot exceed
       // WINDOW_MS: the rate must not be dragged down by a stale event.
       const tps = (engine as any)._windowTps;
-      // 50 tokens over at most WINDOW_MS => at least 50 tok/s.
-      expect(tps).toBeGreaterThanOrEqual(50);
-      // ...and it must not be the unbounded-span reading (50 / 10s = 5).
-      expect(tps).toBeGreaterThan(10);
-    });
-
-    it("bounds the burst span by the window", () => {
-      // A burst whose previous event sits just inside the window may extend
-      // the span to that event, but never past the window boundary.
-      const tps = (engine as any)._windowTps;
-      // The span is capped at WINDOW_MS, so the rate is bounded below by
-      // tokens / WINDOW_MS.
-      const sum = (engine as any)._sumWindow();
-      expect(tps).toBeGreaterThanOrEqual(sum / (WINDOW_MS / 1000));
+      // The window holds only the 50-token burst: the 10s-old event is trimmed
+      // from the window but remains in the run total.
+      expect((engine as any)._sumWindow()).toBe(50);
+      expect(engine.tokenCount).toBe(51);
+      // The span is bounded by the window, so the burst reads as
+      // 50 tokens / 1s = 50 tok/s, not 5 (unbounded span) or 500 (MIN_SPAN).
+      expect(tps).toBeCloseTo(50, 6);
     });
   });
 
