@@ -119,13 +119,22 @@ export async function fetchStackInfo(
     if (typeof raw.number !== "number") {
       return { stack: null, error: "the stacks endpoint returned a stack without a number" };
     }
-    if (!raw.pull_requests.some((p) => p && typeof p === "object" && (p as { number?: unknown }).number === number)) {
+    // Validate every listed member before searching. A malformed member that is
+    // the requested PR would otherwise read as "not in this stack", and the
+    // guard would be told the PR is in no stack at all.
+    const members: unknown[] = raw.pull_requests;
+    for (const p of members) {
+      if (!p || typeof p !== "object" || typeof (p as { number?: unknown }).number !== "number") {
+        return { stack: null, error: "the stacks endpoint listed a pull request without a number" };
+      }
+    }
+    if (!(members as { number: number }[]).some((p) => p.number === number)) {
       continue;
     }
     // The list endpoint does not say which branch each pull request is based
     // on, and the guard needs that to find the bottom of the stack. The
     // single-stack endpoint does.
-    const detail = await fetchStackDetail(owner, repo, raw.number, runGh);
+    const detail = await fetchStackDetail(owner, repo, raw.number, number, runGh);
     if (detail.error) return { stack: null, error: detail.error };
     return detail;
   }
@@ -137,6 +146,7 @@ async function fetchStackDetail(
   owner: string,
   repo: string,
   stackNumber: number,
+  number: number,
   runGh: GhRunner,
 ): Promise<{ stack: StackInfo | null; error?: string }> {
   const res = await runGh(["api", `repos/${owner}/${repo}/stacks/${stackNumber}`], undefined);
@@ -156,6 +166,11 @@ async function fetchStackDetail(
   if (typeof raw.number !== "number") {
     return { stack: null, error: `stack #${stackNumber} came back without a number` };
   }
+  // The answer must describe the stack that was asked for: a different number
+  // would be validated in place of the requested one.
+  if (raw.number !== stackNumber) {
+    return { stack: null, error: `stack #${stackNumber} came back as stack #${raw.number}` };
+  }
   const baseRef = raw.base?.ref;
   if (typeof baseRef !== "string" || baseRef.length === 0) {
     return { stack: null, error: `stack #${stackNumber} came back without a base branch` };
@@ -167,9 +182,18 @@ async function fetchStackDetail(
     head?: { ref?: unknown; sha?: unknown } | null;
   }[];
   const open: StackMember[] = [];
+  let sawRequested = false;
   for (const p of prs) {
     if (!p || typeof p !== "object" || typeof p.number !== "number") {
       return { stack: null, error: `stack #${stackNumber} listed a pull request without a number` };
+    }
+    if (p.number === number) sawRequested = true;
+    // Reject an unknown state instead of reading it as closed: a malformed
+    // answer that hid an open member would let the guard treat a PR above the
+    // bottom as the bottom. The API answers "open" or "closed" (a merged PR
+    // is closed with merged_at set).
+    if (p.state !== "open" && p.state !== "closed") {
+      return { stack: null, error: `stack #${stackNumber} listed PR #${p.number} without a valid state` };
     }
     if (p.state !== "open") continue;
     const sha = p.head?.sha;
@@ -185,6 +209,11 @@ async function fetchStackDetail(
       return { stack: null, error: `could not read the base branch of stacked PR #${p.number}` };
     }
     open.push({ number: p.number, headRefOid: sha, baseRef: prBase, headRefName });
+  }
+  // Membership can change between the list and detail reads. Without this the
+  // guard would validate a stack the requested PR is no longer part of.
+  if (!sawRequested) {
+    return { stack: null, error: `stack #${stackNumber} no longer lists PR #${number}` };
   }
   return { stack: { stackNumber: raw.number, baseRef, open } };
 }

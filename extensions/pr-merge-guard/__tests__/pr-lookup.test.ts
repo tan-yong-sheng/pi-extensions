@@ -87,6 +87,7 @@ describe("fetchStackInfo", () => {
   it("fails closed on non-JSON output", async () => {
     const run: GhRunner = async () => ({ ok: true, code: 0, stdout: "not json", stderr: "" });
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("non-JSON");
   });
 
@@ -98,6 +99,7 @@ describe("fetchStackInfo", () => {
       stderr: "",
     });
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("without a pull request list");
   });
 
@@ -109,6 +111,7 @@ describe("fetchStackInfo", () => {
       stderr: "",
     });
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("without a number");
   });
 
@@ -124,6 +127,7 @@ describe("fetchStackInfo", () => {
       throw new Error(`unexpected gh call: ${joined}`);
     };
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("stack #338 could not be read");
   });
 
@@ -140,6 +144,7 @@ describe("fetchStackInfo", () => {
       throw new Error(`unexpected gh call: ${joined}`);
     };
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("without a number");
   });
 
@@ -156,6 +161,7 @@ describe("fetchStackInfo", () => {
       throw new Error(`unexpected gh call: ${joined}`);
     };
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("could not read the head branch of stacked PR #9");
   });
 
@@ -172,6 +178,70 @@ describe("fetchStackInfo", () => {
       throw new Error(`unexpected gh call: ${joined}`);
     };
     const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
     expect(r.error).toContain("could not read the head of stacked PR #9");
+  });
+
+  it("fails closed when a listed member has no number", async () => {
+    const run: GhRunner = async () => ({
+      ok: true,
+      code: 0,
+      // The second member cannot be matched, so without validation the
+      // requested PR would look like it is in no stack at all.
+      stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }, { head: {} }] }]),
+      stderr: "",
+    });
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("listed a pull request without a number");
+  });
+
+  it("fails closed when the detail answers a different stack", async () => {
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined === "api repos/o/r/stacks?pull_request=8") {
+        return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify({ number: 339, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }] }), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("came back as stack #339");
+  });
+
+  it("fails closed when a member has an unknown state", async () => {
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, { number: 9, state: "unknown", base: { ref: "fix/a" }, head: { ref: "fix/b", sha: "b" } }] };
+      if (joined === "api repos/o/r/stacks?pull_request=8") {
+        return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify(detail), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("without a valid state");
+  });
+
+  it("fails closed when the detail no longer lists the requested PR", async () => {
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined === "api repos/o/r/stacks?pull_request=8") {
+        return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify({ number: 338, base: { ref: "main" }, pull_requests: [{ number: 7, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }] }), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("no longer lists PR #8");
   });
 });
