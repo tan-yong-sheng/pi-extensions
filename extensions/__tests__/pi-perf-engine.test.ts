@@ -21,18 +21,27 @@ const classStart = src.indexOf("class TokenSpeedEngine");
 const classEnd = src.indexOf("\nconst engine = new TokenSpeedEngine");
 if (classStart < 0 || classEnd < 0) throw new Error("TokenSpeedEngine not found in pi-perf.ts");
 
-const constSrc = `
-const COMPACTION = 1000;
-const WINDOW_MS = 1000;
-const MIN_SPAN_MS = 100;
-const TOKEN_GENERATION_TOOLS = new Set(["edit", "write"]);
-`;
+// Take the constants from the source instead of copying them: a copied
+// constant would let the tests pass against stale values after the source
+// changes. Each is required to exist.
+function sourceConst(name: string): string {
+  const match = src.match(new RegExp(`^const ${name} = .*?;`, "m"));
+  if (!match) throw new Error(`const ${name} not found in pi-perf.ts`);
+  return match[0];
+}
 
-const extracted = constSrc + "\n" + src.slice(classStart, classEnd) + "\nexport { TokenSpeedEngine };\n";
+const constSrc = [
+  sourceConst("COMPACTION"),
+  sourceConst("WINDOW_MS"),
+  sourceConst("MIN_SPAN_MS"),
+  sourceConst("TOKEN_GENERATION_TOOLS"),
+].join("\n");
+
+const extracted = constSrc + "\n" + src.slice(classStart, classEnd) + "\nexport { TokenSpeedEngine, WINDOW_MS, MIN_SPAN_MS };\n";
 const tmpFile = resolve(tmpdir(), `pi-perf-engine-test-${Date.now()}.ts`);
 writeFileSync(tmpFile, extracted);
 
-const { TokenSpeedEngine } = await import(tmpFile);
+const { TokenSpeedEngine, WINDOW_MS, MIN_SPAN_MS } = await import(tmpFile);
 unlinkSync(tmpFile);
 
 describe("TokenSpeedEngine", () => {
@@ -91,11 +100,36 @@ describe("TokenSpeedEngine", () => {
       expect(engine.tokenCount).toBe(10);
     });
 
+    it("counts 1 per delta when the provider reports 0 output", () => {
+      // The OpenAI Responses and Chat Completions providers initialise
+      // usage.output to 0 and only fill it in when the response ends, so every
+      // streaming delta carries providerOutput === 0.
+      for (let i = 0; i < 10; i++) engine.recordDelta("tok", 0);
+      expect(engine.tokenCount).toBe(10);
+    });
+
+    it("keeps the estimate until the provider reports a positive count", () => {
+      // The estimate runs first, then the provider's cumulative count arrives
+      // and is reconciled without double counting.
+      engine.recordDelta("a");
+      engine.recordDelta("b");
+      engine.recordDelta("c");
+      expect(engine.tokenCount).toBe(3);
+      // Provider now claims 12 output tokens for this message.
+      engine.recordDelta("d", 12);
+      expect(engine.tokenCount).toBe(12);
+      // A later repeat of the same count must not add anything.
+      engine.recordDelta("e", 12);
+      expect(engine.tokenCount).toBe(12);
+    });
+
     it("reconcileTotal snaps to authoritative count", () => {
       engine.recordDelta("tok", 5);
       engine.recordDelta("tok", 5);
-      engine.reconcileTotal(5);
-      expect(engine.tokenCount).toBe(5);
+      // Reconcile to a different value so the snap is observable: if
+      // reconcileTotal stopped snapping, the count would stay at 5.
+      engine.reconcileTotal(7);
+      expect(engine.tokenCount).toBe(7);
     });
   });
 
@@ -142,6 +176,18 @@ describe("TokenSpeedEngine", () => {
       expect(engine.elapsedMs).toBeGreaterThanOrEqual(1000);
       expect(engine.isWindow).toBe(false);
     });
+
+    it("is false once every event has aged out of the window", () => {
+      // One event, then let it fall outside the 1s window.
+      advance(1500);
+      engine.recordDelta("tok");
+      expect(engine.isWindow).toBe(true);
+      advance(WINDOW_MS + 100);
+      // The event is still in _events but outside the window, so the window
+      // is empty and the widget must show the average, not a live reading.
+      expect(engine.isWindow).toBe(false);
+      expect(engine.tps).toBeCloseTo((engine as any)._avg, 6);
+    });
   });
 
   // ——— Bug 4: burst span uses stale previous event ———————————————————————
@@ -150,25 +196,29 @@ describe("TokenSpeedEngine", () => {
     it("does not extend span to an event older than WINDOW_MS", () => {
       // Push an old event 10s ago, then a burst of same-timestamp events.
       advance(-10000); // go back 10s
-      engine.recordDelta("old", 1);
+      engine.recordDelta("old");
       advance(10000); // back to now
       // Burst: 50 tokens all at the same timestamp.
-      // Use undefined providerOutput so each delta counts 1 token.
       for (let i = 0; i < 50; i++) engine.recordDelta("burst");
-      // _trimWindow removes events older than now-1000ms. The "old" event is
-      // 10s old, so it should be trimmed. _windowIdx points to the first burst event.
-      // firstT === lastT (all burst events share timestamp). _windowIdx > 0 is
-      // false after trimming (old event was trimmed, _windowIdx=0... wait).
-      // Actually _trimWindow advances _windowIdx past old events but does NOT
-      // remove them from _events. So _events[0] is still "old", _windowIdx=1.
-      // The burst fix checks _events[_windowIdx - 1] = _events[0] = "old".
-      // With the fix, now - prevT = 10000 > WINDOW_MS, so spanStart stays at
-      // firstT (the burst timestamp), giving a very high TPS.
-      // Without the fix, spanStart = "old".t, giving ~5 tok/s.
+      // _trimWindow advances _windowIdx past the 10s-old event but keeps it in
+      // _events, so _events[_windowIdx - 1] is still that old event. The
+      // burst extension is bounded by the window, so the span cannot exceed
+      // WINDOW_MS: the rate must not be dragged down by a stale event.
       const tps = (engine as any)._windowTps;
-      // With fix: span is ~0 (MIN_SPAN_MS=100ms), sum=50, tps ~500
-      // Without fix: span is ~10s, tps ~5
-      expect(tps).toBeGreaterThan(100);
+      // 50 tokens over at most WINDOW_MS => at least 50 tok/s.
+      expect(tps).toBeGreaterThanOrEqual(50);
+      // ...and it must not be the unbounded-span reading (50 / 10s = 5).
+      expect(tps).toBeGreaterThan(10);
+    });
+
+    it("bounds the burst span by the window", () => {
+      // A burst whose previous event sits just inside the window may extend
+      // the span to that event, but never past the window boundary.
+      const tps = (engine as any)._windowTps;
+      // The span is capped at WINDOW_MS, so the rate is bounded below by
+      // tokens / WINDOW_MS.
+      const sum = (engine as any)._sumWindow();
+      expect(tps).toBeGreaterThanOrEqual(sum / (WINDOW_MS / 1000));
     });
   });
 

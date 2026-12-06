@@ -111,7 +111,8 @@ class TokenSpeedEngine {
   private _firstTokenAt = 0;
   private _events: { t: number; n: number }[] = [];
   private _windowIdx = 0;
-  private _lastProviderUsage = 0;
+  /** Output tokens counted so far for the current assistant message. */
+  private _messageTokens = 0;
   private _isPaused = false;
   private _startPause = 0;
   private _pausedMs = 0;
@@ -125,7 +126,7 @@ class TokenSpeedEngine {
     this.endTime = this._messageStart;
     this._events = [];
     this._windowIdx = 0;
-    this._lastProviderUsage = 0;
+    this._messageTokens = 0;
   }
 
   /** Record the run start: TTFT count-up origin and the elapsed clock. */
@@ -183,7 +184,7 @@ class TokenSpeedEngine {
     this._frozenAt = 0;
     this._events = [];
     this._windowIdx = 0;
-    this._lastProviderUsage = 0;
+    this._messageTokens = 0;
     this._messageStart = 0;
     this._firstTokenAt = 0;
     this._isPaused = false;
@@ -208,24 +209,28 @@ class TokenSpeedEngine {
   }
 
   /**
-   * Record a streaming delta. Uses provider-reported output-token delta
-   * when available; falls back to counting 1 per event when the provider
-   * does not report usage (the common case during streaming).
-   * Resets per-message provider counter so second message's usage restarts at 0.
+   * Record a streaming delta. Counts output tokens for the current message.
+   *
+   * Providers report usage two different ways: some send a cumulative output
+   * count during the stream, others only fill it in at the end of the
+   * response and report 0 (or nothing) while the text is streaming. So a
+   * reported count is authoritative when it is positive and we have not yet
+   * counted more tokens than it claims; otherwise one token per delta event
+   * is the estimate.
    */
   recordDelta(delta: string, providerOutput?: number): void {
     if (!this.isStreaming) return;
     if (this._isPaused) this.resume();
-    if (providerOutput === undefined) {
-      // No provider usage: count one token per delta event.
+    if (providerOutput !== undefined && providerOutput > 0) {
+      // Provider reported a cumulative output count for this message.
+      const diff = providerOutput - this._messageTokens;
+      if (diff > 0) this._addTokens(diff);
+      if (providerOutput > this._messageTokens) this._messageTokens = providerOutput;
+    } else {
+      // No provider usage yet: estimate one token per delta event.
       this._addTokens(1);
-    } else if (providerOutput > this._lastProviderUsage) {
-      // Provider reported more output than last time: add the difference.
-      this._addTokens(providerOutput - this._lastProviderUsage);
-      this._lastProviderUsage = providerOutput;
+      this._messageTokens += 1;
     }
-    // providerOutput <= _lastProviderUsage: unchanged or regressed, add nothing.
-    // reconcileTotal() at agent_end snaps the total to the authoritative count.
   }
 
   /** Snap the current message's total to the authoritative provider count. */
@@ -255,11 +260,15 @@ class TokenSpeedEngine {
 
   /** True when live 1s window is active: streaming + ≥1s elapsed + window has events. */
   get isWindow(): boolean {
-    // elapsedMs counts from run start, not from the current message. After a
-    // long tool pause, a new message can have isWindow=true while _events is
-    // empty, making _windowTps fall back to _avg and the widget show a stale
-    // "live" reading. Require at least one event in the window.
-    return this.isStreaming && this.elapsedMs >= WINDOW_MS && this._events.length > this._windowIdx;
+    if (!this.isStreaming) return false;
+    if (this.elapsedMs < WINDOW_MS) return false;
+    // Trim first: the window index is stale until it is advanced, so checking
+    // _events.length alone would report a live window whose events have all
+    // aged out. renderLine reads this before tps, and tps falls back to the
+    // run average when the window is empty, so a stale true here renders the
+    // average without its " avg" label.
+    this._trimWindow(Date.now() - WINDOW_MS);
+    return this._windowIdx < this._events.length;
   }
 
   /**
@@ -303,17 +312,14 @@ class TokenSpeedEngine {
     let spanStart = this._events[this._windowIdx].t;
     // Burst fix (from pi-token-speed SlidingWindow): if all events in window share the same
     // timestamp (provider buffered then flushed), extend span to include gap before burst.
-    // But only look back one event and only if it is within the window boundary;
-    // an event from seconds ago would artificially deflate TPS.
+    // The extension is bounded by the window itself: the event before the window
+    // can be arbitrarily old, and an unbounded span would understate the rate,
+    // while a zero span would overstate it.
     const firstT = this._events[this._windowIdx].t;
     const lastT = this._events[this._events.length - 1].t;
     if (firstT === lastT && this._windowIdx > 0) {
       const prevT = this._events[this._windowIdx - 1].t;
-      // Only use the previous event if it is within WINDOW_MS of now;
-      // otherwise the span would be unbounded and TPS artificially low.
-      if (now - prevT <= WINDOW_MS) {
-        spanStart = prevT;
-      }
+      spanStart = Math.max(prevT, now - WINDOW_MS);
     }
     const span = Math.max((now - spanStart) / 1000, MIN_SPAN_MS / 1000);
 
