@@ -114,6 +114,9 @@ export async function fetchStackInfo(
     return { stack: null, error: "the stacks endpoint returned non-JSON output" };
   }
   if (!Array.isArray(stacks)) return { stack: null, error: "the stacks endpoint returned no array" };
+  // Validate every record and every member before any of them is used. A
+  // malformed record after the matching one would otherwise be skipped by the
+  // early return, and the guard would read it as a clean answer.
   for (const raw of stacks as RawStack[]) {
     if (!raw || typeof raw !== "object" || !Array.isArray(raw.pull_requests)) {
       return { stack: null, error: "the stacks endpoint returned a stack without a pull request list" };
@@ -121,22 +124,25 @@ export async function fetchStackInfo(
     if (typeof raw.number !== "number") {
       return { stack: null, error: "the stacks endpoint returned a stack without a number" };
     }
-    // Validate every listed member before searching. A malformed member that is
-    // the requested PR would otherwise read as "not in this stack", and the
-    // guard would be told the PR is in no stack at all.
-    const members: unknown[] = raw.pull_requests;
-    for (const p of members) {
+    for (const p of raw.pull_requests as unknown[]) {
       if (!p || typeof p !== "object" || typeof (p as { number?: unknown }).number !== "number") {
         return { stack: null, error: "the stacks endpoint listed a pull request without a number" };
       }
     }
-    if (!(members as { number: number }[]).some((p) => p.number === number)) {
+  }
+  for (const raw of stacks as RawStack[]) {
+    // Validate every listed member before searching. A malformed member that is
+    // the requested PR would otherwise read as "not in this stack", and the
+    // guard would be told the PR is in no stack at all.
+    const members = raw.pull_requests as { number: number }[];
+    if (!members.some((p) => p.number === number)) {
       continue;
     }
     // The list endpoint does not say which branch each pull request is based
     // on, and the guard needs that to find the bottom of the stack. The
     // single-stack endpoint does.
-    const detail = await fetchStackDetail(owner, repo, raw.number, number, runGh);
+    const stackNumber = raw.number as number;
+    const detail = await fetchStackDetail(owner, repo, stackNumber, number, runGh);
     if (detail.error) return { stack: null, error: detail.error };
     return detail;
   }
@@ -208,6 +214,12 @@ async function fetchStackDetail(
       return { stack: null, error: `stack #${stackNumber} listed PR #${p.number} without a valid state` };
     }
     if (p.number === number) {
+      // A second entry for the requested PR contradicts the first. Taking the
+      // later one would let a closed entry be overwritten by an open one and
+      // the stack would pass.
+      if (sawRequested) {
+        return { stack: null, error: `stack #${stackNumber} listed PR #${number} more than once` };
+      }
       sawRequested = true;
       requestedIsOpen = p.state === "open";
     }

@@ -148,9 +148,12 @@ describe("fetchStackInfo", () => {
   it("fails closed on a pull request without a number", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
+      // The list answer is valid, so the malformed member is only found when
+      // the detail of the matching stack is read.
+      const list = { number: 338, pull_requests: [{ number: 8 }] };
       const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, null] };
       if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
-        return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
+        return { ok: true, code: 0, stdout: JSON.stringify([list]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
         return { ok: true, code: 0, stdout: JSON.stringify(detail), stderr: "" };
@@ -159,7 +162,7 @@ describe("fetchStackInfo", () => {
     };
     const r = await fetchStackInfo("o", "r", 8, run);
     expect(r.stack).toBeNull();
-    expect(r.error).toContain("without a number");
+    expect(r.error).toContain("stack #338 listed a pull request without a number");
   });
 
   it("fails closed when a stacked PR has no head branch", async () => {
@@ -208,6 +211,47 @@ describe("fetchStackInfo", () => {
     const r = await fetchStackInfo("o", "r", 8, run);
     expect(r.stack).toBeNull();
     expect(r.error).toContain("listed a pull request without a number");
+  });
+
+  it("fails closed when the list holds a malformed record after the match", async () => {
+    const run: GhRunner = async () => ({
+      ok: true,
+      code: 0,
+      // The first record matches, so the early return would have skipped the
+      // malformed one and reported success.
+      stdout: JSON.stringify([
+        { number: 338, pull_requests: [{ number: 8 }] },
+        null,
+      ]),
+      stderr: "",
+    });
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("without a pull request list");
+  });
+
+  it("fails closed when the detail lists the requested PR twice", async () => {
+    const run: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      const detail = {
+        number: 338,
+        base: { ref: "main" },
+        pull_requests: [
+          { number: 8, state: "closed", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } },
+          { number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } },
+        ],
+      };
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
+        return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
+      }
+      if (joined === "api repos/o/r/stacks/338") {
+        return { ok: true, code: 0, stdout: JSON.stringify(detail), stderr: "" };
+      }
+      throw new Error(`unexpected gh call: ${joined}`);
+    };
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("listed PR #8 more than once");
   });
 
   it("fails closed when the requested PR is listed as not open", async () => {
