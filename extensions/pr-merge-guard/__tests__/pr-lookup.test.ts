@@ -52,7 +52,7 @@ describe("fetchStackInfo", () => {
   it("returns the open PRs of the stack", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([STACK]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -75,6 +75,20 @@ describe("fetchStackInfo", () => {
     const r = await fetchStackInfo("o", "r", 8, run);
     expect(r.error).toBeUndefined();
     expect(r.stack).toBeNull();
+  });
+
+  it("fails closed when a non-empty list matches no stack", async () => {
+    const run: GhRunner = async () => ({
+      ok: true,
+      code: 0,
+      // The endpoint filters by pull_request, so a non-empty answer without
+      // this PR contradicts the request. It must not read as "in no stack".
+      stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 7 }] }]),
+      stderr: "",
+    });
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("none lists PR #8");
   });
 
   it("fails closed when the list cannot be read", async () => {
@@ -118,7 +132,7 @@ describe("fetchStackInfo", () => {
   it("fails closed when the stack detail cannot be read", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -135,7 +149,7 @@ describe("fetchStackInfo", () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
       const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, null] };
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -152,7 +166,7 @@ describe("fetchStackInfo", () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
       const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, { number: 9, state: "open", base: { ref: "main" }, head: { sha: "b" } }] };
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -169,7 +183,7 @@ describe("fetchStackInfo", () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
       const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, { number: 9, state: "open", base: { ref: "main" }, head: {} }] };
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -199,7 +213,7 @@ describe("fetchStackInfo", () => {
   it("fails closed when the detail answers a different stack", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -216,7 +230,7 @@ describe("fetchStackInfo", () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
       const detail = { number: 338, base: { ref: "main" }, pull_requests: [{ number: 8, state: "open", base: { ref: "main" }, head: { ref: "fix/a", sha: "a" } }, { number: 9, state: "unknown", base: { ref: "fix/a" }, head: { ref: "fix/b", sha: "b" } }] };
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([detail]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {
@@ -232,7 +246,7 @@ describe("fetchStackInfo", () => {
   it("fails closed when the detail no longer lists the requested PR", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");
-      if (joined === "api repos/o/r/stacks?pull_request=8") {
+      if (joined === "api repos/o/r/stacks?pull_request=8&per_page=100") {
         return { ok: true, code: 0, stdout: JSON.stringify([{ number: 338, pull_requests: [{ number: 8 }] }]), stderr: "" };
       }
       if (joined === "api repos/o/r/stacks/338") {

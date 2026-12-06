@@ -95,7 +95,9 @@ export async function fetchStackInfo(
   runGh: GhRunner,
 ): Promise<{ stack: StackInfo | null; error?: string }> {
   const res = await runGh(
-    ["api", `repos/${owner}/${repo}/stacks?pull_request=${number}`],
+    // The endpoint filters by pull_request, but the page size is asked for
+    // explicitly so a long stack list can never truncate the answer.
+    ["api", `repos/${owner}/${repo}/stacks?pull_request=${number}&per_page=100`],
     undefined,
   );
   if (!res.ok) {
@@ -137,6 +139,16 @@ export async function fetchStackInfo(
     const detail = await fetchStackDetail(owner, repo, raw.number, number, runGh);
     if (detail.error) return { stack: null, error: detail.error };
     return detail;
+  }
+  // The endpoint filters by pull_request, so a PR that is in a stack comes
+  // back as that stack. A non-empty answer with no match contradicts the
+  // request, and reading it as "in no stack" would let a stack merge go
+  // unchecked.
+  if (stacks.length > 0) {
+    return {
+      stack: null,
+      error: `the stacks endpoint returned ${stacks.length} stack(s) but none lists PR #${number}`,
+    };
   }
   return { stack: null };
 }
