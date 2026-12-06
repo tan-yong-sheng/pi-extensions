@@ -213,6 +213,23 @@ describe("fetchStackInfo", () => {
     expect(r.error).toContain("listed a pull request without a number");
   });
 
+  it("fails closed when two stacks list the requested PR", async () => {
+    const run: GhRunner = async () => ({
+      ok: true,
+      code: 0,
+      // A PR can only be in one stack, so this answer contradicts itself. The
+      // guard cannot tell which stack the merge lands on.
+      stdout: JSON.stringify([
+        { number: 338, pull_requests: [{ number: 8 }] },
+        { number: 339, pull_requests: [{ number: 8 }] },
+      ]),
+      stderr: "",
+    });
+    const r = await fetchStackInfo("o", "r", 8, run);
+    expect(r.stack).toBeNull();
+    expect(r.error).toContain("listed PR #8 in 2 stacks");
+  });
+
   it("fails closed when the list holds a malformed record after the match", async () => {
     const run: GhRunner = async (args) => {
       const joined = args.join(" ");

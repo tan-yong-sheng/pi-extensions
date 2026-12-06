@@ -130,18 +130,29 @@ export async function fetchStackInfo(
       }
     }
   }
+  // A PR can only be in one stack, so two matches contradict the answer. The
+  // guard cannot tell which stack the merge would land on, and picking the
+  // first would validate the wrong one.
+  let matched: RawStack | null = null;
+  let matchCount = 0;
   for (const raw of stacks as RawStack[]) {
-    // Validate every listed member before searching. A malformed member that is
-    // the requested PR would otherwise read as "not in this stack", and the
-    // guard would be told the PR is in no stack at all.
     const members = raw.pull_requests as { number: number }[];
-    if (!members.some((p) => p.number === number)) {
-      continue;
+    if (members.some((p) => p.number === number)) {
+      matchCount += 1;
+      matched = raw;
     }
+  }
+  if (matchCount > 1) {
+    return {
+      stack: null,
+      error: `the stacks endpoint listed PR #${number} in ${matchCount} stacks`,
+    };
+  }
+  if (matched) {
     // The list endpoint does not say which branch each pull request is based
     // on, and the guard needs that to find the bottom of the stack. The
     // single-stack endpoint does.
-    const stackNumber = raw.number as number;
+    const stackNumber = matched.number as number;
     const detail = await fetchStackDetail(owner, repo, stackNumber, number, runGh);
     if (detail.error) return { stack: null, error: detail.error };
     return detail;
