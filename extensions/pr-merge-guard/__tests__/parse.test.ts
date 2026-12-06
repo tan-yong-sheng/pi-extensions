@@ -287,6 +287,15 @@ describe("findMergeSites", () => {
     expect(sites[0].bypassRules).toBe(true);
   });
 
+  it("still notices a REST merge that asks to skip the repository rules", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=true",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].bypassRules).toBe(true);
+  });
+
   it("allows the asynchronous merge endpoint for stack checking", () => {
     const sites = findMergeSites(
       "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234",
@@ -360,6 +369,15 @@ describe("injectMatchHeadCommit", () => {
 
 describe("query scanning and REST bodies", () => {
   it("refuses a REST merge with two bypass_rules fields", () => {
+    const sites = findMergeSites(
+      "gh api repos/o/r/pulls/5/merge -X PUT -f sha=abc1234 -f bypass_rules=false -f bypass_rules=true",
+      cwd,
+    );
+    expect(sites).toHaveLength(1);
+    expect(sites[0].unverifiable).toContain("more than one `bypass_rules` field");
+  });
+
+  it("refuses an async merge with two bypass_rules fields", () => {
     const sites = findMergeSites(
       "gh api repos/o/r/pulls/5/merge-async -X PUT -f sha=abc1234 -f bypass_rules=false -f bypass_rules=true",
       cwd,
