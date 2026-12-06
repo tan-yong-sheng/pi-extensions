@@ -4,36 +4,9 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import dcgGuard, { createDcgBinResolver, isDcgSegmentFailure } from "../dcg-guard.ts";
+import dcgGuard, { isDcgSegmentFailure } from "../dcg-guard.ts";
 import { DcgClient } from "../lib/dcg-client.ts";
-
-describe("dcg binary lookup retry", () => {
-  it("retries a cached miss after the one-minute window", () => {
-    let currentTime = 1_000;
-    let found: string | null = null;
-    let lookups = 0;
-    const lookup = createDcgBinResolver(
-      () => {
-        lookups += 1;
-        return found;
-      },
-      () => currentTime,
-      () => undefined,
-    );
-
-    expect(lookup()).toBe("dcg");
-    expect(lookups).toBe(1);
-    currentTime += 59_999;
-    expect(lookup()).toBe("dcg");
-    expect(lookups).toBe(1);
-    found = "/tmp/dcg";
-    currentTime += 1;
-    expect(lookup()).toBe("/tmp/dcg");
-    expect(lookups).toBe(2);
-    expect(lookup()).toBe("/tmp/dcg");
-    expect(lookups).toBe(2);
-  });
-});
+import { resolveExecutable } from "../lib/resolve-bin.ts";
 
 describe("isDcgSegmentFailure - tells a parse failure from a real deny", () => {
   it("matches both PowerShell misread phrasings dcg emits", () => {
@@ -89,6 +62,22 @@ function dcgAvailable(): boolean {
   try {
     const result = spawnSync(DCG_BIN, ["--version"], { stdio: "ignore" });
     return result.error === undefined && result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Is a real dcg reachable the way the guard reaches it?
+ *
+ * The guard resolves dcg through `resolveExecutable`, which searches the
+ * fixed bin directories as well as PATH. A PATH-only probe would therefore
+ * report "no dcg" on a machine that does have one, and the guard would then
+ * be judged against the wrong oracle.
+ */
+function dcgResolves(): boolean {
+  try {
+    return resolveExecutable({ names: "dcg" }) !== null;
   } catch {
     return false;
   }
@@ -456,20 +445,32 @@ describe("dcg-guard: the warm server and the spawn path agree", () => {
   }, 60_000);
 });
 
-describe("dcg-guard: a broken dcg never blocks a tool call", () => {
-  it("fails open when the dcg binary cannot be run", async () => {
+describe("dcg-guard: a typo in DCG_BIN does not disable the guard", () => {
+  const available = dcgResolves();
+  if (!available) {
+    // The end-to-end check needs a real dcg to judge the command with. The
+    // resolution property itself is covered unconditionally in
+    // `dcg-bin-resolution.test.ts`, so nothing is lost here.
+    it("skipped: dcg is not installed on this machine", () => {
+      expect(true).toBe(true);
+    });
+    return;
+  }
+
+  it("does not let a mistyped override turn a deny into an allow", async () => {
     const saved = process.env.DCG_BIN;
-    process.env.DCG_BIN = "/nonexistent/dcg-binary";
+    // A one-character typo in the override. Before the fix this path was
+    // handed to spawn verbatim, the decision settled as UNAVAILABLE, and the
+    // guard failed open - the command ran.
+    process.env.DCG_BIN = "/nonexistent/typo-dcg";
     try {
-      // The guard must not throw and must not block: a broken install must
-      // never wedge a tool call.
       const result = await decide("rm -rf ~/Documents");
-      expect(result.blocked).toBe(false);
-      const allowed = await decide("git status");
-      expect(allowed.blocked).toBe(false);
+      // A real dcg was found, so the command is judged by it and denied.
+      expect(result.blocked).toBe(true);
     } finally {
       if (saved === undefined) delete process.env.DCG_BIN;
       else process.env.DCG_BIN = saved;
     }
   }, 30_000);
 });
+
