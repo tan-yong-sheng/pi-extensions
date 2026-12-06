@@ -10,7 +10,7 @@
     "+tool_search"
   ],
   "enableSkillCommands": true,
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "images": {
     "autoResize": true,
     "blockImages": false
@@ -22,18 +22,7 @@
   "npmCommand": [
     "bun"
   ],
-  "packages": [
-    "npm:@tmustier/pi-session-recap",
-    "npm:@arhen/pi-core-skill-tool",
-    "npm:billion-context",
-    {
-      "extensions": [],
-      "prompts": [],
-      "skills": [],
-      "source": "npm:agent-qa",
-      "themes": []
-    }
-  ],
+  "packages": [],
   "quietStartup": true,
   "showHardwareCursor": true,
   "requiresReasoningContentOnAssistantMessages": true,
@@ -57,10 +46,7 @@
   "transport": "auto",
   "fullscreenScrollbar": "auto",
   "steeringMode": "one-at-a-time",
-  "extensionChangelogVersions": {
-    "{\"source\":\"npm:@tmustier/pi-queue-steer\",\"scope\":\"user\"}": "0.2.2",
-    "{\"source\":\"npm:@tmustier/pi-session-recap\",\"scope\":\"user\"}": "0.6.1"
-  },
+  "extensionChangelogVersions": {},
   "followUpMode": "all",
   "notices": {
     "cacheMisses": true,
