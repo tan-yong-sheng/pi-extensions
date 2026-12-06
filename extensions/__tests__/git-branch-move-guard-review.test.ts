@@ -172,9 +172,9 @@ describe("the registered handler — the pin follows the git dir", () => {
         }
         const gitDir = args.find((a) => a.startsWith("--git-dir="));
         if (gitDir !== undefined && gitDir.includes("worktrees/wt1")) {
-          return Promise.resolve({ code: 0, stdout: "feature-task\n", stderr: "" });
+          return Promise.resolve({ code: 0, stdout: "refs/heads/feature-task\n", stderr: "" });
         }
-        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+        return Promise.resolve({ code: 0, stdout: "refs/heads/main\n", stderr: "" });
       },
     };
     protectBranchSwitching(pi as never, () => readWorktreeRecords(registryDir));
@@ -206,7 +206,7 @@ describe("the registered handler — the pin follows the git dir", () => {
         if (args[0] !== "symbolic-ref") {
           return Promise.resolve({ code: 1, stdout: "", stderr: "" });
         }
-        return Promise.resolve({ code: 0, stdout: "feature-task\n", stderr: "" });
+        return Promise.resolve({ code: 0, stdout: "refs/heads/feature-task\n", stderr: "" });
       },
     };
     protectBranchSwitching(pi as never, () => []);
@@ -256,9 +256,9 @@ describe("the registered handler — a path restore asks git", () => {
         return Promise.resolve({ ...answers.lsFiles, stderr: "" });
       }
       if (args[0] === "symbolic-ref") {
-        return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+        return Promise.resolve({ code: 0, stdout: "refs/heads/main\n", stderr: "" });
       }
-      return Promise.resolve({ code: 0, stdout: "main\n", stderr: "" });
+      return Promise.resolve({ code: 0, stdout: "refs/heads/main\n", stderr: "" });
     };
     protectBranchSwitching(pi as never, () => [], runGit as never);
     return { handler, calls };
