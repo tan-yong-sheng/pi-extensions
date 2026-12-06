@@ -142,6 +142,34 @@ history. Keep it lean. Promote first, trim second.
   in the reply.
 - Seen 1x (2026-12-04).
 
+**A fix that is verified by the same numbers it changes is not verified.**
+- On PR #347 the fix for the provider-token-counting bug was "add 1 per
+  delta when the provider reports no usage". The test for it reconciled
+  `reconcileTotal(5)` when the count already was 5, so the assertion could
+  not fail, and the burst test asserted only `tps > 100` where the buggy
+  span read 500 and the fixed span read 50 - both pass. The second burst
+  test asserted `tps >= sum / (WINDOW_MS / 1000)` on an engine with no
+  events, so it compared 0 against 0.
+- Rule: an assertion about a fixed value must be able to fail against the
+  pre-fix code. Reconcile to a different number than the one already held,
+  assert the exact expected value rather than a bound that both readings
+  satisfy, and delete a test whose subject has no state instead of leaving
+  it as a passing no-op.
+- Seen 1x (2026-12-06).
+
+**A metric fix needs the consumer's fallback path, not only the primary path.**
+- On PR #347 the `pi-perf` fix corrected the sliding-window rate, but the
+  widget reads `isWindow` first and falls back to the run average when the
+  window is empty. `isWindow` had to be trimmed before it could be checked,
+  otherwise the widget rendered the average without its `avg` label. The
+  reviewers found this twice: the first fix changed the burst span but left
+  `isWindow` reporting a live window whose events had all aged out.
+- Rule: when a metric has a fallback path, list every consumer of the
+  primary value and check each one against the fallback. Fixing the primary
+  path alone leaves the wrong number on screen in exactly the case the
+  fallback exists for.
+- Seen 1x (2026-12-06).
+
 ## Moved to the rules
 
 - A merge records what was run, at the head that was reviewed -> section 9 row 1
