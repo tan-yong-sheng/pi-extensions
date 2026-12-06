@@ -198,12 +198,13 @@ an error, and its test must fail without the guard.**
   requested PR. Every one was a way for the guard to merge a pull request it
   had never validated.
 - Rule: a lookup that feeds a guard answers with an error for every shape it
-  cannot read, and an error is the only outcome that stops the caller. Its
-  test must fail when the guard is removed: disable the check and confirm the
-  matching test fails, because a test that passes both ways proves nothing.
-  A test whose fixture is malformed in the same way as the code under test
-  cannot tell the two apart, and does not count.
-- Seen 1x (2026-12-06).
+  cannot read, and that error must stop the caller. A valid answer can still
+  refuse a merge for a policy reason, such as a pull request above the
+  bottom of its stack. Its test must fail when the guard is removed: disable
+  the check and confirm the matching test fails, because a test that passes
+  both ways proves nothing. A test whose fixture is malformed in the same
+  way as the code under test cannot tell the two apart, and does not count.
+- Seen 1× (2026-12-06).
 
 ## Moved to the rules
 
