@@ -209,18 +209,23 @@ class TokenSpeedEngine {
 
   /**
    * Record a streaming delta. Uses provider-reported output-token delta
-   * when available; falls back to counting 1 per event.
+   * when available; falls back to counting 1 per event when the provider
+   * does not report usage (the common case during streaming).
    * Resets per-message provider counter so second message's usage restarts at 0.
    */
   recordDelta(delta: string, providerOutput?: number): void {
     if (!this.isStreaming) return;
     if (this._isPaused) this.resume();
-    if (providerOutput !== undefined && providerOutput > this._lastProviderUsage) {
+    if (providerOutput === undefined) {
+      // No provider usage: count one token per delta event.
+      this._addTokens(1);
+    } else if (providerOutput > this._lastProviderUsage) {
+      // Provider reported more output than last time: add the difference.
       this._addTokens(providerOutput - this._lastProviderUsage);
       this._lastProviderUsage = providerOutput;
-    } else {
-      this._addTokens(1);
     }
+    // providerOutput <= _lastProviderUsage: unchanged or regressed, add nothing.
+    // reconcileTotal() at agent_end snaps the total to the authoritative count.
   }
 
   /** Snap the current message's total to the authoritative provider count. */
@@ -248,14 +253,19 @@ class TokenSpeedEngine {
     return Date.now() - this.ttftStart;
   }
 
-  /** True when live 1s window is active (streaming + ≥1s elapsed). */
+  /** True when live 1s window is active: streaming + ≥1s elapsed + window has events. */
   get isWindow(): boolean {
-    return this.isStreaming && this.elapsedMs >= WINDOW_MS;
+    // elapsedMs counts from run start, not from the current message. After a
+    // long tool pause, a new message can have isWindow=true while _events is
+    // empty, making _windowTps fall back to _avg and the widget show a stale
+    // "live" reading. Require at least one event in the window.
+    return this.isStreaming && this.elapsedMs >= WINDOW_MS && this._events.length > this._windowIdx;
   }
 
   /**
    * Tokens per second via 1-second sliding window while streaming.
-   * Falls back to overall decode average (no window) during the first second or when stopped.
+   * Falls back to run average (no window) during the first second, when the
+   * window has no events, or when stopped.
    */
   get tps(): number {
     if (!this.isStreaming) return this._avg;
@@ -264,9 +274,10 @@ class TokenSpeedEngine {
   }
 
   /**
-   * Overall average decode tokens per second for the run, measured from its
-   * first token. tokenCount is run-cumulative; the span excludes tool time, so
-   * this is a decode rate and is deliberately not elapsed/second.
+   * Run-average tokens per second, measured from the first token of the run.
+   * tokenCount is run-cumulative; the span excludes tool time (pause) but
+   * includes inter-message latency and model request time, so this is a
+   * run throughput rate, not a decode-only rate.
    */
   private get _avg(): number {
     if (this.tokenCount === 0) return 0;
@@ -292,10 +303,17 @@ class TokenSpeedEngine {
     let spanStart = this._events[this._windowIdx].t;
     // Burst fix (from pi-token-speed SlidingWindow): if all events in window share the same
     // timestamp (provider buffered then flushed), extend span to include gap before burst.
+    // But only look back one event and only if it is within the window boundary;
+    // an event from seconds ago would artificially deflate TPS.
     const firstT = this._events[this._windowIdx].t;
     const lastT = this._events[this._events.length - 1].t;
     if (firstT === lastT && this._windowIdx > 0) {
-      spanStart = this._events[this._windowIdx - 1].t;
+      const prevT = this._events[this._windowIdx - 1].t;
+      // Only use the previous event if it is within WINDOW_MS of now;
+      // otherwise the span would be unbounded and TPS artificially low.
+      if (now - prevT <= WINDOW_MS) {
+        spanStart = prevT;
+      }
     }
     const span = Math.max((now - spanStart) / 1000, MIN_SPAN_MS / 1000);
 
