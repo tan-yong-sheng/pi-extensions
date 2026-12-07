@@ -423,6 +423,12 @@ export function sectionRanges(
  * `scroll` is the current scroll offset; the returned `start` is the one to
  * keep. When the document fits in the viewport the scroll is 0 and every row
  * is returned.
+ *
+ * One exception to "smallest scroll": the cursor never rests on a section
+ * header, so when it sits on a block's first data row the window opens on
+ * that block's top instead. Otherwise a deep scroll coming back to the top
+ * would strand the header - and, for the first block, the summary lead rows
+ * - above the fold with no key able to reach them.
  */
 export function viewport(
 	rows: readonly DocRow[],
@@ -436,7 +442,22 @@ export function viewport(
 	// The cursor decides the window: a cursor outside the current scroll
 	// moves it just far enough to bring the cursor back into view.
 	const wanted = cursor < scroll ? cursor : cursor >= scroll + count ? cursor - count + 1 : scroll;
-	const start = Math.min(Math.max(0, wanted), maxStart);
+	let start = Math.min(Math.max(0, wanted), maxStart);
+	// The cursor never rests on a section header, so a cursor that is the
+	// first data row of a block is the topmost stop there is. Left to the
+	// cursor alone the window would open ON that row and strand the block's
+	// header (and, for the first block, the summary lead rows) above the
+	// fold forever. Open the window on the block's top instead: the first
+	// row after the previous data row, which is 0 for the first block.
+	const above = cursor > 0 ? rows[cursor - 1] : undefined;
+	if (above !== undefined && above.kind === "section") {
+		let top = cursor - 1;
+		while (top > 0 && rows[top - 1]!.kind === "section") top--;
+		// Only reopen the block top when the cursor still fits in the window
+		// measured from there; a window too small for the block keeps the
+		// cursor row instead of spending it on the header.
+		if (cursor - top < count) start = Math.min(start, top);
+	}
 	return { start, lines: rows.slice(start, start + count).map((row) => row.text) };
 }
 

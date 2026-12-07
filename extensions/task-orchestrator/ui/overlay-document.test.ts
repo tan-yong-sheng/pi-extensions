@@ -189,6 +189,60 @@ describe("viewport", () => {
 		expect(view.start).toBe(3);
 	});
 
+	test("the first data row of the first block reopens the lead rows and header", () => {
+		// The document's lead rows (summary, its gap) and the first section
+		// header are all section-kind, so the cursor can never rest on them:
+		// its topmost stop is the first task row. Without the block-top floor
+		// a deep scroll comes back to that row and strands all three above
+		// the fold with no key able to reach them.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Deep scroll, then the cursor back on the first data row (index 3).
+		const view = viewport(doc, 3, 4, 8);
+		expect(view.start).toBe(0);
+		expect(view.lines).toEqual([
+			" Background 2 active",
+			"",
+			" Subagents (4)",
+			"task 1",
+		]);
+	});
+
+	test("the first data row of a later block reopens on its own header", () => {
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Index 9 is the first shell task; its block top is the gap row (7),
+		// so the window opens on the separator + header instead of the row.
+		const view = viewport(doc, 9, 4, 10);
+		expect(view.start).toBe(7);
+		expect(view.lines).toEqual(["", " Shell commands (3)", "task 5", "task 6"]);
+	});
+
+	test("a cursor mid-block still scrolls to the cursor alone", () => {
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Index 5 is the second subagent task: a data row sits above it, so the
+		// block-top floor does not apply and the window opens on the cursor.
+		const view = viewport(doc, 5, 4, 8);
+		expect(view.start).toBe(5);
+		expect(view.lines).toEqual(["task 3", "task 4", "", " Shell commands (3)"]);
+	});
+
 	test("an empty document or height renders nothing", () => {
 		expect(viewport([], 0, 5).lines).toEqual([]);
 		expect(viewport(rows, 0, 0).lines).toEqual([]);
