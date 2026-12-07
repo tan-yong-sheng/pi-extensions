@@ -424,11 +424,12 @@ export function sectionRanges(
  * keep. When the document fits in the viewport the scroll is 0 and every row
  * is returned.
  *
- * One exception to "smallest scroll": the cursor never rests on a section
- * header, so when it sits on a block's first data row the window opens on
- * that block's top instead. Otherwise a deep scroll coming back to the top
- * would strand the header - and, for the first block, the summary lead rows
- * - above the fold with no key able to reach them.
+ * One exception to "smallest scroll": when the row above the cursor is a
+ * section row - the cursor skips headers, so that is a block's first data
+ * row - the window opens on that block's top instead. Otherwise a deep
+ * scroll coming back to the top would strand the header - and, for the
+ * first block, the summary lead rows - above the fold with no key able to
+ * reach them.
  */
 export function viewport(
 	rows: readonly DocRow[],
@@ -443,12 +444,12 @@ export function viewport(
 	// moves it just far enough to bring the cursor back into view.
 	const wanted = cursor < scroll ? cursor : cursor >= scroll + count ? cursor - count + 1 : scroll;
 	let start = Math.min(Math.max(0, wanted), maxStart);
-	// The cursor never rests on a section header, so a cursor that is the
-	// first data row of a block is the topmost stop there is. Left to the
-	// cursor alone the window would open ON that row and strand the block's
-	// header (and, for the first block, the summary lead rows) above the
-	// fold forever. Open the window on the block's top instead: the first
-	// row after the previous data row, which is 0 for the first block.
+	// The cursor skips section headers, so a cursor whose row above is a
+	// section row is a block's first data row - the topmost stop there is.
+	// Left to the cursor alone the window would open ON that row and strand
+	// the block's header (and, for the first block, the summary lead rows)
+	// above the fold forever. Open the window on the block's top instead: the
+	// first row after the previous data row, which is 0 for the first block.
 	const above = cursor > 0 ? rows[cursor - 1] : undefined;
 	if (above !== undefined && above.kind === "section") {
 		let top = cursor - 1;

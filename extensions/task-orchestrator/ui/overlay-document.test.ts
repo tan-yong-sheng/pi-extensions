@@ -236,11 +236,41 @@ describe("viewport", () => {
 			{ kind: "section", id: "section:shell-gap", text: "" },
 			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
 		];
-		// Index 5 is the second subagent task: a data row sits above it, so the
+		// Index 5 is the third subagent task: a data row sits above it, so the
 		// block-top floor does not apply and the window opens on the cursor.
 		const view = viewport(doc, 5, 4, 8);
 		expect(view.start).toBe(5);
 		expect(view.lines).toEqual(["task 3", "task 4", "", " Shell commands (3)"]);
+	});
+
+	test("a block taller than the window keeps the cursor row and leaves the header above", () => {
+		// The guard is strict: when the block's top is exactly `count` rows
+		// above the cursor, the cursor would fall off the bottom of the
+		// window, so the floor does not fire and the header stays above the
+		// fold. Better a header that scrolls away than a cursor that does.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+		];
+		// top = 0, cursor = 3, count = 3: 3 - 0 === count, so no floor.
+		const view = viewport(doc, 3, 3, 5);
+		expect(view.start).toBe(3);
+		expect(view.lines).toEqual(["task 1", "task 2", "task 3"]);
+	});
+
+	test("a cursor past the end of the document scrolls to the end without a floor", () => {
+		// The cursor is clamped by the callers, but viewport() must not fall
+		// over on an out-of-range index: the floor reads rows[cursor - 1], so
+		// it has to survive a cursor past the last row.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+		];
+		const view = viewport(doc, doc.length + 5, 3, 0);
+		expect(view.start).toBe(doc.length - 3);
+		expect(view.lines.length).toBe(3);
 	});
 
 	test("an empty document or height renders nothing", () => {
