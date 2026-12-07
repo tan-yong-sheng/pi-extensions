@@ -448,16 +448,19 @@ export function viewport(
 	// section row is a block's first data row - the topmost stop there is.
 	// Left to the cursor alone the window would open ON that row and strand
 	// the block's header (and, for the first block, the summary lead rows)
-	// above the fold forever. Open the window on the block's top instead: the
-	// first row after the previous data row, which is 0 for the first block.
+	// above the fold forever. Open the window as high as the block allows:
+	// the block's top (the first row after the previous data row, 0 for the
+	// first block), but never so high that the cursor row leaves the window.
 	const above = cursor > 0 ? rows[cursor - 1] : undefined;
 	if (above !== undefined && above.kind === "section") {
 		let top = cursor - 1;
 		while (top > 0 && rows[top - 1]!.kind === "section") top--;
-		// Only reopen the block top when the cursor still fits in the window
-		// measured from there; a window too small for the block keeps the
-		// cursor row instead of spending it on the header.
-		if (cursor - top < count) start = Math.min(start, top);
+		// `cursor - count + 1` is the highest window that still shows the
+		// cursor (it sits at the window's last row); `top` is the block's
+		// own top. The window opens on whichever of the two is lower, so a
+		// lead run that is too long for the window scrolls up as far as it
+		// can without losing the cursor.
+		start = Math.min(start, Math.max(top, cursor - count + 1));
 	}
 	return { start, lines: rows.slice(start, start + count).map((row) => row.text) };
 }

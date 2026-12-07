@@ -243,21 +243,22 @@ describe("viewport", () => {
 		expect(view.lines).toEqual(["task 3", "task 4", "", " Shell commands (3)"]);
 	});
 
-	test("a first block one window above the cursor keeps the cursor visible", () => {
-		// The guard is strict: when the block's top is exactly `count` rows
-		// above the cursor, opening the window there would push the cursor
-		// row off the bottom, so the floor does not fire and the header stays
-		// above the fold. Better a header that scrolls away than a cursor
-		// that does.
+	test("a first block one window above the cursor scrolls up but keeps the cursor visible", () => {
+		// The block's lead run (summary + gap + header) is three rows and the
+		// window is three rows: the header cannot share the window with the
+		// cursor row and the lead run below it. The window scrolls up as far
+		// as it can without losing the cursor: it opens on the gap, shows
+		// the header, and keeps the cursor row as the last row.
 		const doc: DocRow[] = [
 			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
 			{ kind: "section", id: "section:summary-gap", text: "" },
 			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
 		];
-		// top = 0, cursor = 3, height = 3: 3 - 0 === count, so no floor.
+		// top = 0, cursor = 3, height = 3: the cursor can only sit in the
+		// window if start >= 1, so the window opens on the gap row (1).
 		const view = viewport(doc, 3, 3, 5);
-		expect(view.start).toBe(3);
-		expect(view.lines).toEqual(["task 1", "task 2", "task 3"]);
+		expect(view.start).toBe(1);
+		expect(view.lines).toEqual(["", " Subagents (4)", "task 1"]);
 	});
 
 	test("a cursor past the end of the document scrolls to the end without a floor", () => {
