@@ -189,6 +189,92 @@ describe("viewport", () => {
 		expect(view.start).toBe(3);
 	});
 
+	test("the first data row of the first block reopens the lead rows and header", () => {
+		// The document's lead rows (summary, its gap) and the first section
+		// header are all section-kind, so the cursor cannot rest on them: its
+		// topmost stop is the first task row. Without the block-top floor a
+		// deep scroll comes back to that row and strands all three above the
+		// fold with no key able to reach them.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Deep scroll, then the cursor back on the first data row (index 3).
+		const view = viewport(doc, 3, 4, 8);
+		expect(view.start).toBe(0);
+		expect(view.lines).toEqual([
+			" Background 2 active",
+			"",
+			" Subagents (4)",
+			"task 1",
+		]);
+	});
+
+	test("the first data row of a later block reopens on its own header", () => {
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Index 9 is the first shell task; its block top is the gap row (7),
+		// so the window opens on the separator + header instead of the row.
+		const view = viewport(doc, 9, 4, 10);
+		expect(view.start).toBe(7);
+		expect(view.lines).toEqual(["", " Shell commands (3)", "task 5", "task 6"]);
+	});
+
+	test("a cursor mid-block still scrolls to the cursor alone", () => {
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+			{ kind: "section", id: "section:shell-gap", text: "" },
+			...section("shell", " Shell commands (3)", [task(5), task(6), task(7)]),
+		];
+		// Index 5 is the third subagent task: a data row sits above it, so the
+		// block-top floor does not apply and the window opens on the cursor.
+		const view = viewport(doc, 5, 4, 8);
+		expect(view.start).toBe(5);
+		expect(view.lines).toEqual(["task 3", "task 4", "", " Shell commands (3)"]);
+	});
+
+	test("a first block one window above the cursor scrolls up but keeps the cursor visible", () => {
+		// The block's lead run (summary + gap + header) is three rows and the
+		// window is three rows: the header cannot share the window with the
+		// cursor row and the lead run below it. The window scrolls up as far
+		// as it can without losing the cursor: it opens on the gap, shows
+		// the header, and keeps the cursor row as the last row.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+		];
+		// top = 0, cursor = 3, height = 3: the cursor can only sit in the
+		// window if start >= 1, so the window opens on the gap row (1).
+		const view = viewport(doc, 3, 3, 5);
+		expect(view.start).toBe(1);
+		expect(view.lines).toEqual(["", " Subagents (4)", "task 1"]);
+	});
+
+	test("a cursor past the end of the document scrolls to the end without a floor", () => {
+		// The cursor is clamped by the callers, but viewport() must not fall
+		// over on an out-of-range index: the floor reads rows[cursor - 1], so
+		// it has to survive a cursor past the last row.
+		const doc: DocRow[] = [
+			{ kind: "section", id: "section:summary", title: " Background 2 active", text: " Background 2 active" },
+			{ kind: "section", id: "section:summary-gap", text: "" },
+			...section("subagents", " Subagents (4)", [task(1), task(2), task(3), task(4)]),
+		];
+		const view = viewport(doc, doc.length + 5, 3, 0);
+		expect(view.start).toBe(doc.length - 3);
+		expect(view.lines.length).toBe(3);
+	});
+
 	test("an empty document or height renders nothing", () => {
 		expect(viewport([], 0, 5).lines).toEqual([]);
 		expect(viewport(rows, 0, 0).lines).toEqual([]);

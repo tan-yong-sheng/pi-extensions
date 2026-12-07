@@ -423,6 +423,13 @@ export function sectionRanges(
  * `scroll` is the current scroll offset; the returned `start` is the one to
  * keep. When the document fits in the viewport the scroll is 0 and every row
  * is returned.
+ *
+ * One exception to "smallest scroll": when the row above the cursor is a
+ * section row - the cursor skips headers, so that is a block's first data
+ * row - the window opens on that block's top instead. Otherwise a deep
+ * scroll coming back to the top would strand the header - and, for the
+ * first block, the summary lead rows - above the fold with no key able to
+ * reach them.
  */
 export function viewport(
 	rows: readonly DocRow[],
@@ -436,7 +443,25 @@ export function viewport(
 	// The cursor decides the window: a cursor outside the current scroll
 	// moves it just far enough to bring the cursor back into view.
 	const wanted = cursor < scroll ? cursor : cursor >= scroll + count ? cursor - count + 1 : scroll;
-	const start = Math.min(Math.max(0, wanted), maxStart);
+	let start = Math.min(Math.max(0, wanted), maxStart);
+	// The cursor skips section headers, so a cursor whose row above is a
+	// section row is a block's first data row - the topmost stop there is.
+	// Left to the cursor alone the window would open ON that row and strand
+	// the block's header (and, for the first block, the summary lead rows)
+	// above the fold forever. Open the window as high as the block allows:
+	// the block's top (the first row after the previous data row, 0 for the
+	// first block), but never so high that the cursor row leaves the window.
+	const above = cursor > 0 ? rows[cursor - 1] : undefined;
+	if (above !== undefined && above.kind === "section") {
+		let top = cursor - 1;
+		while (top > 0 && rows[top - 1]!.kind === "section") top--;
+		// `cursor - count + 1` is the highest window that still shows the
+		// cursor (it sits at the window's last row); `top` is the block's
+		// own top. The window opens on whichever of the two is lower, so a
+		// lead run that is too long for the window scrolls up as far as it
+		// can without losing the cursor.
+		start = Math.min(start, Math.max(top, cursor - count + 1));
+	}
 	return { start, lines: rows.slice(start, start + count).map((row) => row.text) };
 }
 
