@@ -27,3 +27,8 @@ one PR number, date, and the concrete reason.
 | login | status | first seen | evidence | notes |
 | --- | --- | --- | --- | --- |
 | `app/kody-ai` | `watch` | 2026-11-29 | #256 added 11 config files and was closed unmerged after ~17 minutes with no reviews | Config-only bot PR; do not merge without explicit owner approval. Escalate to `blocked` on repeat low-value config spam or any malicious content. |
+
+## Pass log
+
+- 2026-11-29: First entry (`app/kody-ai`).
+- 2026-12-14: Re-scanned 200 most recent PRs; no new non-owner submissions. No status changes.
