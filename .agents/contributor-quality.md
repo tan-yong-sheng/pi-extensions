@@ -31,6 +31,6 @@ one PR number, date, and the concrete reason.
 ## Pass log
 
 - 2026-11-29: First entry (`app/kody-ai`).
-- 2026-12-14: Re-scanned the 200 most recent PRs (#125 through #365); no new
+- 2026-12-09: Re-scanned the 200 most recent PRs (#125 through #365); no new
   non-owner submissions. No status changes. Next rescan should start at #366
   and cover 200 PRs from there.
