@@ -10,8 +10,14 @@
 import { describe, expect, test } from "bun:test";
 import { createPeerPresence, formatEvents, formatSnapshot, type PresencePeer } from "./presence.ts";
 
+let nextInstance = 0;
+
 function peer(name: string, cwd = "/home/me/repo"): PresencePeer {
-	return { id: name.padEnd(32, "0"), name, cwd };
+	nextInstance += 1;
+	// A distinct instance id per peer, so no two names are ever shared and
+	// the bare-name form is what these tests see.
+	const instanceId = nextInstance.toString(16).padStart(8, "0") + "0".repeat(24);
+	return { id: name.padEnd(32, "0"), name, instanceId, cwd };
 }
 
 /** Past every grace window used below, so a held change may be reported. */

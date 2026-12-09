@@ -34,6 +34,7 @@ import { basename, resolve } from "node:path";
 
 import { processAlive, type PeerRegistry } from "./registry.ts";
 import { boundedText } from "../../lib/output-limits.ts";
+import { formatPeerIdentity } from "./display-identity.ts";
 
 /** One published write. */
 export type WriteEntry = {
@@ -320,8 +321,12 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			if (isDeniedPath(absolute)) return;
 			if (warned >= COLLISION_MAX_PER_SESSION) return;
 			const at = now();
+			const peers = otherPeers();
+			// The participant set includes this session, so a name it shares
+			// with a peer is qualified here too.
+			const participants = [...peers, self];
 			let emittedAny = false;
-			for (const peer of otherPeers()) {
+			for (const peer of peers) {
 				// Stop at the session cap rather than at the first peer: every
 				// warning is one steered line, and a three-way collision is
 				// three of them.
@@ -340,7 +345,7 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 				const minutes = Math.max(0, Math.round((at - hit.ts) / 60_000));
 				const age = minutes === 0 ? "just now" : `${minutes}min ago`;
 				options.warn(
-					`peer-collision: session "${displayPeerName(peer.name)}" wrote ${displayPath(absolute)} ${age} — re-read before overwriting`,
+					`peer-collision: session "${displayPeerName(formatPeerIdentity(peer, participants))}" wrote ${displayPath(absolute)} ${age} — re-read before overwriting`,
 				);
 				const call = calls.get(toolCallId);
 				if (call) {

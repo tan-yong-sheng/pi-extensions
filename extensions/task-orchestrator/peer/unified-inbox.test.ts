@@ -16,7 +16,7 @@ import {
 
 function snapshot(overrides: Partial<PeerInbox["pending"]> = {}): PeerInbox {
 	return {
-		self: { name: "alpha", ref: "abc123", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+		self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "abc123", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 		pending: {
 			count: 1,
 			rows: [

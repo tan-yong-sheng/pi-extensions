@@ -53,12 +53,14 @@ import {
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
+import { peerRefFor, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
 
 /** What arrived for this session and what became of it. The peer
  * counterpart of the subagent control inbox. */
 export type PeerInbox = {
 	self: {
 		name: string;
+		instanceId: string;
 		ref: string;
 		phase: PeerStatus;
 		inbound: InboundMode;
@@ -765,10 +767,10 @@ export function createPeerService(opts: {
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
 		if (matches.length === 0) {
-			return { error: notFoundRefusal(wanted, peers.map((peer) => peer.name)) };
+			return { error: notFoundRefusal(wanted, [...peers, selfPeer()]) };
 		}
 		if (matches.length > 1) {
-			return { error: ambiguityError(matches, host.gitContext) };
+			return { error: ambiguityError(matches, host.gitContext, [...peers, selfPeer()]) };
 		}
 		return { peer: matches[0] };
 	}
@@ -850,12 +852,15 @@ export function createPeerService(opts: {
 		}
 	}
 
+	/** This session as a display participant. */
+	function selfPeer(): DisplayPeer {
+		return { name: current?.name ?? host.name, instanceId: registry.self.instanceId, id: registry.self.id };
+	}
+
 	function list(): PublicPeer[] {
 		registry.pruneDeadPeers(processAlive);
-		return registry
-			.registeredPeers()
-			.filter((peer) => peer.instanceId !== registry.self.instanceId)
-			.map((peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
+		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
+		return withSafeRefs(peers, selfPeer(), (peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
@@ -865,12 +870,13 @@ export function createPeerService(opts: {
 	 * snapshots. */
 	function status(peers?: readonly PublicPeer[], annotations?: ReadonlyMap<string, string>): string {
 		const lines: string[] = [];
+		const rows = peers ?? list();
 		if (current) {
+			const selfRef = peerRefFor(selfPeer(), [...rows, selfPeer()]) ?? peerRef(registry.self.instanceId);
 			lines.push(
-				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
+				`This session: ${cleanName(current.name)} [${selfRef}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
 			);
 		}
-		const rows = peers ?? list();
 		if (rows.length === 0) lines.push("No other live Pi sessions in this namespace.");
 		for (const peer of rows) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
@@ -890,6 +896,7 @@ export function createPeerService(opts: {
 		return {
 			self: {
 				name: current ? cleanName(current.name) : cleanName(host.name),
+				instanceId: registry.self.instanceId,
 				ref: peerRef(registry.self.instanceId),
 				phase,
 				inbound,

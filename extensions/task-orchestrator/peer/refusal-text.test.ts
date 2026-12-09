@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { notFoundRefusal, TARGET_FORMS } from "./refusal-text.ts";
+import type { DisplayPeer } from "./display-identity.ts";
+
+/** A live peer as the refusal lists it. */
+function live(names: readonly string[]): DisplayPeer[] {
+	return names.map((name) => ({ id: name, name, instanceId: name }));
+}
 
 describe("notFoundRefusal", () => {
 	test("names the target and the accepted forms", () => {
@@ -24,7 +30,7 @@ describe("notFoundRefusal", () => {
 	});
 
 	test("lists the live peers when the caller knows them", () => {
-		const refusal = notFoundRefusal("d08bff32", ["01a2324f", "01a23e37"]);
+		const refusal = notFoundRefusal("d08bff32", live(["01a2324f", "01a23e37"]));
 		expect(refusal).toContain("Live peers: 01a2324f, 01a23e37.");
 	});
 
@@ -36,7 +42,7 @@ describe("notFoundRefusal", () => {
 	test("the hex branch lists the live peers too", () => {
 		// The hex branch is the one that shows WHO the reader could have
 		// meant, so it must carry the list as well.
-		const refusal = notFoundRefusal("d08bff32", ["01a2324f", "01a23e37"]);
+		const refusal = notFoundRefusal("d08bff32", live(["01a2324f", "01a23e37"]));
 		expect(refusal).toContain("Live peers: 01a2324f, 01a23e37.");
 		expect(refusal).toContain("NOT interpreted as a git object");
 	});
@@ -45,7 +51,7 @@ describe("notFoundRefusal", () => {
 		// Only a target that could be mistaken for a commit earns the
 		// git-object lecture and the live-peer list. An ordinary miss keeps
 		// the wording it had before this fix.
-		const refusal = notFoundRefusal("somebody", ["01a2324f"]);
+		const refusal = notFoundRefusal("somebody", live(["01a2324f"]));
 		expect(refusal).not.toContain("git object");
 		expect(refusal).not.toContain("Live peers");
 		expect(refusal).toContain(TARGET_FORMS);
@@ -57,7 +63,7 @@ describe("notFoundRefusal", () => {
 	});
 
 	test("a peer name cannot inject extra lines into the refusal", () => {
-		const refusal = notFoundRefusal("d08bff32", ["evil\nInjected: line"]);
+		const refusal = notFoundRefusal("d08bff32", live(["evil\nInjected: line"]));
 		// The newline is replaced, so the refusal stays on one line and the
 		// peer's text cannot forge a second line of output.
 		expect(refusal.split("\n")).toHaveLength(1);
@@ -68,16 +74,29 @@ describe("notFoundRefusal", () => {
 	test("a printable non-ASCII peer name stays readable", () => {
 		// A session named "equipe" is a valid peer name, so the refusal must
 		// list it exactly: a name the reader cannot target is no help.
-		const refusal = notFoundRefusal("d08bff32", ["équipe", "01a2324f"]);
+		const refusal = notFoundRefusal("d08bff32", live(["équipe", "01a2324f"]));
 		expect(refusal).toContain("Live peers: équipe, 01a2324f.");
 		expect(refusal).not.toContain("?quipe");
+	});
+
+	test("a shared peer name is qualified with its ref", () => {
+		// Two live peers can hold the same fallback name, and a bare name in
+		// the list would send the reader to an ambiguity refusal. The list
+		// prints the identity a `peer` call accepts instead.
+		const peers = [
+			{ id: "a", name: "01a25759", instanceId: "aaaaaaaabbbbbbbbccccccccdddddddd" },
+			{ id: "b", name: "01a25759", instanceId: "eeeeeeeeffffffff0000000011111111" },
+		];
+		const refusal = notFoundRefusal("d08bff32", peers);
+		expect(refusal).toContain("01a25759 [aaaaaaaa]");
+		expect(refusal).toContain("01a25759 [eeeeeeee]");
 	});
 
 	test("a long target does not push the accepted forms off the end", () => {
 		// The target is caller-supplied and unbounded; the refusal has a
 		// hard protocol cap. The accepted-forms sentence is the part that
 		// teaches the grammar, so it must survive.
-		const refusal = notFoundRefusal("x".repeat(5000), ["01a2324f", "01a23e37"]);
+		const refusal = notFoundRefusal("x".repeat(5000), live(["01a2324f", "01a23e37"]));
 		expect(refusal.length).toBeLessThanOrEqual(4096);
 		expect(refusal).toContain(TARGET_FORMS);
 		expect(refusal).toContain("x".repeat(120) + "...");
@@ -110,13 +129,13 @@ describe("notFoundRefusal", () => {
 		// The peer protocol rejects an error string longer than 4096
 		// characters, so a busy machine must not turn a miss into an
 		// invalid-response error.
-		const many = Array.from({ length: 200 }, (_, i) => "p".repeat(200) + i);
+		const many = Array.from({ length: 200 }, (_, i) => ({ id: `p${i}`, name: "p".repeat(200) + i, instanceId: `instance-${i}` }));
 		const refusal = notFoundRefusal("d08bff32", many);
 		expect(refusal.length).toBeLessThanOrEqual(4096);
 	});
 
 	test("a long peer list is truncated rather than dropped", () => {
-		const many = Array.from({ length: 100 }, (_, i) => `peer-${i}`);
+		const many = Array.from({ length: 100 }, (_, i) => ({ id: `peer-${i}`, name: `peer-${i}`, instanceId: `peer-instance-${i}` }));
 		const refusal = notFoundRefusal("d08bff32", many);
 		expect(refusal).toContain("Live peers:");
 		expect(refusal).toContain("more");

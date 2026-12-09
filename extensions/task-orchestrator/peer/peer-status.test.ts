@@ -130,16 +130,16 @@ describe("peerCandidate", () => {
 	const git: GitContext = { worktree: "/repo", branch: "main", head: "cccccccccccccccc" };
 
 	test("names branch and cwd when git context is known", () => {
-		expect(peerCandidate(peer(), git)).toBe("alpha [01234567] main@cccccccc cwd=/tmp/alpha");
+		expect(peerCandidate(peer(), git)).toBe("alpha [0123456789a] main@cccccccc cwd=/tmp/alpha");
 	});
 
 	test("names cwd only when git context is unknown", () => {
-		expect(peerCandidate(peer(), null)).toBe("alpha [01234567] cwd=/tmp/alpha");
+		expect(peerCandidate(peer(), null)).toBe("alpha [0123456789a] cwd=/tmp/alpha");
 	});
 
 	test("a detached head says detached", () => {
 		expect(peerCandidate(peer(), { worktree: "/repo", branch: null, head: "dddddddddddddddd" })).toBe(
-			"alpha [01234567] detached@dddddddd cwd=/tmp/alpha",
+			"alpha [0123456789a] detached@dddddddd cwd=/tmp/alpha",
 		);
 	});
 });

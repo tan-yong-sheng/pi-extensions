@@ -1518,7 +1518,9 @@ async function handleAction({
 		// where a test pins it; the tool body only fetches pre-shaped
 		// inputs (delivery stats, sender receipts). Each live subagent
 		// child's row also carries the peer id it registered under (#222).
-		const childPeers = await childPeerIds(sessionId, peerService?.list() ?? [], signal, tasks);
+		const livePeers = peerService?.list() ?? [];
+		const childPeers = await childPeerIds(sessionId, livePeers, signal, tasks);
+		const peerByInstance = new Map(livePeers.map((peer) => [peer.instanceId, peer]));
 		const stats = bgTasksDeliveryStats();
 		const body = composeListBody({
 			scope: listScope,
@@ -1526,7 +1528,10 @@ async function handleAction({
 				const line = listRowLine(task);
 				const numericId = typeof task.numericId === "number" ? task.numericId : undefined;
 				const child = numericId === undefined ? undefined : childPeers.get(numericId);
-				return child ? `${line} peer=${child.peerName} [${child.peerRef}]` : line;
+				if (!child) return line;
+				const peer = peerByInstance.get(child.instanceId);
+				const identity = peer ? `${peer.name} [${peer.ref}]` : `${child.peerName} [${child.peerRef}]`;
+				return `${line} peer=${identity}`;
 			}),
 			delivery: stats,
 			receipts: sender.recent(sessionId),
@@ -2077,6 +2082,10 @@ export default function (pi: ExtensionAPI) {
 		// Presence (ADR-0010): name the other live sessions.
 		startPeerPresence({
 			list: () => peerService?.list() ?? [],
+			self: () => {
+				const self = peerService?.inbox().self;
+				return self ? { id: self.instanceId, name: self.name, instanceId: self.instanceId, cwd: process.cwd() } : null;
+			},
 			inject: (t) => pi.sendMessage({ customType: "peer-presence", content: t, display: false }, { triggerTurn: false, deliverAs: "steer" }),
 		});
 	});

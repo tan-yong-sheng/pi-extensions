@@ -237,16 +237,16 @@ describe("PeerRows cache and pane", () => {
 	});
 
 	test("the pane lists inbound traffic still waiting on admission", async () => {
-		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2" })]));
+		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("a1b2c3d4");
 		const lines = cache.detailLines(
 			{
 				inbox: {
-					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 					pending: {
 						count: 1,
-						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
+						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2c3d4" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
 					},
 					admission: { senders: 0, seen: 0, outboundBudget: 0 },
 					recent: [],
@@ -268,7 +268,7 @@ describe("PeerRows cache and pane", () => {
 		const lines = cache.detailLines(
 			{
 				inbox: {
-					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 					pending: { count: 0, rows: [] },
 					admission: { senders: 0, seen: 0, outboundBudget: 0 },
 					recent: [],

@@ -63,7 +63,7 @@ function inboundRecord(overrides: Partial<PeerInboundRecord> = {}): PeerInboundR
 
 function inboxWith(history: PeerInboundRecord[], pending: { count: number; rows: PeerInbox["pending"]["rows"] } = { count: 0, rows: [] }): PeerInbox {
 	return {
-		self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+		self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 		pending,
 		admission: { senders: 0, seen: 0, outboundBudget: 0 },
 		recent: [],

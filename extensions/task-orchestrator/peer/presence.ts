@@ -15,6 +15,7 @@
 // one of them decides what the model is told.
 
 import { boundedText } from "../../lib/output-limits.ts";
+import { formatPeerIdentity } from "./display-identity.ts";
 
 /**
  * The minimum this module needs to know about a peer.
@@ -26,12 +27,16 @@ import { boundedText } from "../../lib/output-limits.ts";
 export type PresencePeer = {
 	id: string;
 	name: string;
+	/** Instance id: the ref this peer is addressed by. */
+	instanceId: string;
 	cwd: string;
 };
 
 export type PeerPresenceHost = {
 	/** The live peers, excluding this session. */
 	list(): readonly PresencePeer[];
+	/** This session, so a name shared with it is qualified too. */
+	self?(): PresencePeer | null;
 	/** Inject one line into this session's context (hidden from the TUI). */
 	inject(text: string): void | Promise<void>;
 };
@@ -89,9 +94,14 @@ function clean(text: string): string {
 	return text.replace(/[\r\n]+/g, " ").trim();
 }
 
-/** One peer, the way a human would say it: `alice (/home/me/repo)`. */
-function describePeer(peer: PresencePeer): string {
-	const name = clean(peer.name) || peer.id.slice(0, 8);
+/**
+ * One peer, the way a human would say it: `alice (/home/me/repo)`.
+ *
+ * The name is printed in a target grammar, so a shared or ambiguous one is
+ * qualified with the ref a `peer` call would accept.
+ */
+function describePeer(peer: PresencePeer, participants: readonly PresencePeer[]): string {
+	const name = clean(formatPeerIdentity(peer, participants)) || peer.id.slice(0, 8);
 	return `${name} (${clean(peer.cwd)})`;
 }
 
@@ -102,12 +112,17 @@ const MAX_LINE_CHARS = 600;
  * The one-line snapshot: every live peer inline, truncated past
  * `maxInline`, plus a pointer to the pull-based listing for the rest.
  */
-export function formatSnapshot(peers: readonly PresencePeer[], maxInline = DEFAULT_MAX_INLINE): string {
+export function formatSnapshot(
+	peers: readonly PresencePeer[],
+	maxInline = DEFAULT_MAX_INLINE,
+	self?: PresencePeer | null,
+): string {
 	// An empty list is a fact worth stating: it corrects a line that named
 	// peers which have all left. A listing that FAILED is not a fact, and
 	// is never turned into one (see listPeers below).
 	if (peers.length === 0) return "No other Pi sessions are live here.";
-	const shown = peers.slice(0, maxInline).map(describePeer);
+	const participants = [...peers, ...(self ? [self] : [])];
+	const shown = peers.slice(0, maxInline).map((peer) => describePeer(peer, participants));
 	const rest = peers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
 	return `Other Pi sessions are live here: ${shown.join(", ")}${tail}. Use peer action="peers" for the full list with status.`;
@@ -125,11 +140,15 @@ export function formatEvents(
 	joined: readonly PresencePeer[],
 	left: readonly PresencePeer[],
 	maxInline = DEFAULT_MAX_INLINE,
+	self?: PresencePeer | null,
 ): string {
 	const parts: string[] = [];
+	// A peer that left still participates: a name it shared with one that
+	// joined must be qualified on both lines.
+	const participants = [...joined, ...left, ...(self ? [self] : [])];
 	const name = (label: string, peers: readonly PresencePeer[]): void => {
 		if (peers.length === 0) return;
-		const shown = peers.slice(0, maxInline).map(describePeer);
+		const shown = peers.slice(0, maxInline).map((peer) => describePeer(peer, participants));
 		const rest = peers.length - shown.length;
 		const tail = rest > 0 ? `, +${rest} more` : "";
 		parts.push(`${label}: ${shown.join(", ")}${tail}`);
@@ -187,16 +206,24 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 	 */
 	function currentPeers(): PresencePeer[] | null {
 		try {
-			return host.list().map((peer) => ({ id: peer.id, name: peer.name, cwd: peer.cwd }));
+			return host.list().map((peer) => ({ id: peer.id, name: peer.name, instanceId: peer.instanceId, cwd: peer.cwd }));
 		} catch {
 			// A listing failure must never break the session.
 			return null;
 		}
 	}
 
+	function currentSelf(): PresencePeer | null {
+		try {
+			return host.self?.() ?? null;
+		} catch {
+			return null;
+		}
+	}
+
 	function snapshot(): string {
 		const peers = currentPeers();
-		return peers === null ? "" : formatSnapshot(peers, maxInline);
+		return peers === null ? "" : formatSnapshot(peers, maxInline, currentSelf());
 	}
 
 	async function say(text: string): Promise<void> {
@@ -222,7 +249,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// claim that nobody is live.
 		if (listed !== null) {
 			for (const peer of peers) announced.set(peer.id, "joined");
-			void say(formatSnapshot(peers, maxInline));
+			void say(formatSnapshot(peers, maxInline, currentSelf()));
 		}
 		if (stopped || timer) return;
 		timer = setInterval(() => {
@@ -244,7 +271,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 		// "joined" claim, so its next arrival is announced again.
 		announced.clear();
 		for (const peer of peers) announced.set(peer.id, "joined");
-		void say(formatSnapshot(peers, maxInline));
+		void say(formatSnapshot(peers, maxInline, currentSelf()));
 	}
 
 	/** One poll: diff the peer list against what we last saw. */
@@ -299,7 +326,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 			else reportLeft.push(change.peer);
 		}
 		if (reportJoined.length === 0 && reportLeft.length === 0) return;
-		await say(formatEvents(reportJoined, reportLeft, maxInline));
+		await say(formatEvents(reportJoined, reportLeft, maxInline, currentSelf()));
 	}
 
 	function stop(): void {
