@@ -19,6 +19,7 @@ import {
 	MAX_REGISTRATION_BYTES,
 	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
+	MAX_SUMMARY_CODE_POINTS,
 	LATCH_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
@@ -395,17 +396,18 @@ export function createPeerService(opts: {
 				// corrupt queue cannot smuggle an oversized message back in.
 				// Same well-formedness the wire path's isMessage enforces: a
 				// lone surrogate would reach the agent as U+FFFD on write.
-				// The summary gets isMessage's 200-code-point cap and
+				// The summary gets isMessage's code-point cap and
 				// non-blank rule too, so a tampered row cannot smuggle a
 				// multi-MB summary into history and the inbox.
 				if (
 					!isWellFormedText(r.details.text) ||
 					!isWellFormedText(r.details.summary) ||
 					r.details.summary.trim() === "" ||
-					// 200 code points is at most 400 UTF-16 units, so a longer
+					// One code point is at most 2 UTF-16 units, so a longer
 					// string is certainly over — reject before counting.
-					r.details.summary.length > 400 ||
-					(r.details.summary.length > 200 && codePointLength(r.details.summary) > 200)
+					r.details.summary.length > 2 * MAX_SUMMARY_CODE_POINTS ||
+					(r.details.summary.length > MAX_SUMMARY_CODE_POINTS &&
+						codePointLength(r.details.summary) > MAX_SUMMARY_CODE_POINTS)
 				) {
 					continue;
 				}
