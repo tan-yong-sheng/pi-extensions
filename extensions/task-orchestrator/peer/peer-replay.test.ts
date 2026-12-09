@@ -40,10 +40,17 @@ describe("flushPeerOutboxBestEffort", () => {
 		expect(seen).toEqual([undefined]);
 	});
 
-	test("a flush failure still returns the empty note, not a throw", async () => {
+	test("a flush failure is reported in one line, not thrown", async () => {
 		const note = await flushPeerOutboxBestEffort(async () => {
-			throw new Error("outbox not running");
+			throw new Error("outbox not\n running");
 		}, "");
-		expect(note).toBe("");
+		expect(note).toBe("Peer outbox replay failed (outbox not running). ");
+	});
+
+	test("a non-Error throw still names something", async () => {
+		const note = await flushPeerOutboxBestEffort(async () => {
+			throw "boom";
+		}, "");
+		expect(note).toBe("Peer outbox replay failed (boom). ");
 	});
 });

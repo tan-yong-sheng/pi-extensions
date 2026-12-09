@@ -7,6 +7,8 @@
 // only, and `peer/peer-outbox.ts` owns the outbox itself. The replay
 // note is neither, so it lives here with a small, testable surface.
 
+import { cleanLine } from "./protocol.ts";
+
 /** One row a flush replayed, reduced to what the note needs. */
 export type FlushedPeerRow = { row: { id: string; state: string } };
 
@@ -24,7 +26,8 @@ export function replayedPeerNote(replayed: readonly FlushedPeerRow[]): string {
 /**
  * Replay due outbox rows before answering, best-effort: a flush failure
  * must not replace the answer the caller is owed (a refusal, or the
- * action's own result). Returns the replay note, or "" on failure.
+ * action's own result). It must not vanish either, so a failure is
+ * reported in one bounded line ahead of that answer. Returns the note.
  */
 export async function flushPeerOutboxBestEffort(
 	flush: (requestedId?: string) => Promise<readonly FlushedPeerRow[]>,
@@ -32,7 +35,8 @@ export async function flushPeerOutboxBestEffort(
 ): Promise<string> {
 	try {
 		return replayedPeerNote(await flush(requestedId.trim() || undefined));
-	} catch {
-		return "";
+	} catch (error) {
+		const detail = cleanLine(error instanceof Error ? error.message : String(error), 120);
+		return `Peer outbox replay failed (${detail || "unknown error"}). `;
 	}
 }
