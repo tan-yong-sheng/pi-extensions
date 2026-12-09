@@ -71,19 +71,22 @@ Six changes, all at the boundary, none touching the transport:
 
 1. **Fallback names are made unique when a collision is observed.** An
    unnamed session starts with its session-id prefix; if a live peer already
-   holds it, registration appends a discriminator from its own ref. This is
-   best-effort under concurrent registration. Explicit session names are
-   never rewritten.
-2. **Shared names are disambiguated on every name-only surface.** A name
-   carried by more than one live peer renders as `name [ref]`; a unique name
-   stays bare. The listing retains the ref in structured data for every
-   peer.
+   holds it, registration appends a discriminator grown from its own
+   instance ref until the name is unique among live peers, excluding the
+   registering session itself. This is best-effort under concurrent
+   registration. Explicit session names are never rewritten.
+2. **Shared names are disambiguated wherever a name is printed without a
+   guaranteed ref.** The `peer` listing and the status header already print
+   `name [ref]` for every peer and keep doing so, with a ref long enough to
+   distinguish same-name peers. Presence lines, collision warnings,
+   not-found lists and ambiguity candidates print the bare name when it is
+   unique and `name [ref]` when it is shared.
 3. **The peer tool owns its error surface.** Peer failures say `peer error:
    `, missing parameters name the parameter and repeat the accepted target
    forms. The parameter validation and error formatting move out of the
    tool body into a pure module that the tool calls.
 4. **The schema advertises the limit the wire honors.** `summary` caps at
-   200 characters, and its description says the value is a one-line
+   200 code points, and its description says the value is a one-line
    preview.
 5. **One session-matching core.** The matching predicate that answers "which
    session is this target?" moves into the shared resolver module; the
@@ -110,32 +113,36 @@ Six changes, all at the boundary, none touching the transport:
 4. As a peer, I can tell from a name chosen at registration that the name
    is stable for the life of the registration, so a name copied from a
    listing keeps working.
-5. As a session registering a fallback name, the discriminator is derived
-   from my own instance ref, so the resulting name stays a plain token the
-   target grammar already accepts.
+5. As a session registering a fallback name, the discriminator is a growing
+   prefix of my own instance id, so the resulting name stays a plain token
+   the target grammar already accepts and two sessions cannot derive the
+   same suffix from the same base by accident.
 6. As a session registering a fallback name, the uniqueness check runs
-   against live registrations only, so a dead peer's name is reusable.
+   against live registrations other than myself, so a dead peer's name is
+   reusable and my own earlier registration never counts as a collision.
 7. As a session registering a fallback name, the name reads as the session
    id prefix followed by the discriminator, so a human can still recognize
    which session it is.
 8. As a session registering a fallback name, a name collision that survives
-   the check (two registrations racing) still degrades to the
-   disambiguated rendering below, never to two indistinguishable rows.
+   the check (two registrations racing, or every prefix length taken) still
+   degrades to the disambiguated rendering below, never to two
+   indistinguishable rows.
 
 ### Disambiguated rendering
 
-9. As an agent reading the `peer` listing, I see `name [ref]` for every peer
-   whose name is shared by another live peer, with a ref long enough to
-   distinguish peers whose first 8 instance-id characters also collide.
-10. As an agent reading the listing, I see bare names for uniquely named
-    peers; the structured result retains each full `instanceId` and a ref
-    long enough to address the peer.
+9. As an agent reading the `peer` listing, every row keeps the `name [ref]`
+   form it has today, so a ref stays discoverable for uniquely named peers
+   too, and the ref is long enough to distinguish peers whose first 8
+   instance-id characters also collide.
+10. As an agent reading the status header, the "This session:" line keeps
+    its `name [ref]` form, so my own ref is visible in the same place it is
+    today.
 11. As an agent reading a presence join line, a shared name arrives as
-    `name [ref]`, so three sessions joining together are three distinct
-    names in one line.
-12. As an agent reading a presence leave line, the departing peer is included
-    in the name-count set with the remaining live peers and this session, so
-    I can tell which same-named peer left.
+    `name [ref]` and a unique name stays bare, so three sessions joining
+    together under one name are three distinct names in one line.
+12. As an agent reading a presence leave line, the departing peer is counted
+    in the name set together with the remaining live peers and this
+    session, so I can tell which same-named peer left.
 13. As an agent reading a presence snapshot, shared names are
     disambiguated against the other live peers and this session, so the
     snapshot is a usable address list.
@@ -185,11 +192,14 @@ Six changes, all at the boundary, none touching the transport:
     code points, so I learn the real limit instead of losing the tail
     silently.
 29. As an agent writing a 200-code-point `summary`, including astral
-    characters, the schema and wire accept the same value.
+    characters, the schema accepts it and the wire carries its normalized
+    form, so the value I sent is the value that arrives up to whitespace
+    cleanup.
 30. As an agent writing a 250-code-point summary after this change, the
     refusal is a schema error, not a wire failure or a silent truncation.
-31. As a maintainer, the schema, normalizer and wire validation use one
-    `MAX_SUMMARY_CODE_POINTS` constant, so their cap cannot drift.
+31. As a maintainer, the schema, `messageSummary`, wire validation and the
+    persisted-row read use one `MAX_SUMMARY_CODE_POINTS` constant, so their
+    cap cannot drift.
 32. As an agent, the `summary` description says it is a one-line preview,
     so I do not treat it as a second message field.
 
@@ -230,28 +240,38 @@ Six changes, all at the boundary, none touching the transport:
 
 **Fallback name derivation.** Inside peer registration, when
 `getSessionName()` returns nothing, start with the first 8 characters of the
-session id. After pruning dead peers, check the live registry; if another
-peer already holds that exact name, use the display-ref prefix logic below
-(starting at 4 characters, extending until distinct) and apply a short
-generated suffix made from that disambiguating prefix. This is best-effort
-under concurrent registration; a race may leave the same fallback name on
-two peers, which the display-ref rule handles. Explicit session names stay
-verbatim. Names remain fixed for the life of a registration; there is no
-rename path.
+session id. After pruning dead peers, check the live registry for that exact
+name, excluding the registering session's own identity (its `instanceId` and
+session id, so a reload never collides with its own earlier registration).
+If the name is taken, try `base-<prefix>` where `base` is that 8-character
+prefix and `<prefix>` is a growing prefix of the registering session's
+`instanceId`, starting at 4 characters and extending one character at a
+time up to the full 32; the first candidate no live peer holds wins. If
+every length up to 32 is taken, keep the full-length suffix and accept the
+shared name. This is best-effort under concurrent registration; a race may
+leave the same fallback name on two peers, which the display rule handles.
+Explicit session names stay verbatim. Names remain fixed for the life of a
+registration; there is no rename path.
 
 **Display identity.** One exported helper takes a peer identity and the
-complete live participant set, including self, and returns the bare name or
-`name [ref]`. A name is shared when at least two live registrations carry it;
-for a leave event, the departing peer counts even though it is no longer
-live. For a shared name, the ref starts with `peerRef`'s 8-character prefix
-and extends until it distinguishes every same-name peer, up to the full
-32-character `instanceId`; a full-id collision is an integrity failure.
-Apply it to
-status rows, the "This session:" header, presence join/leave/snapshot lines,
-`peer-collision` warnings, ambiguity candidates, and names in not-found
-refusals. Structured `peer` results retain the full `instanceId` and the
-same usable ref. Ambiguity candidates use one formatter with branch context
-when available and cwd (ADR-0011); the route resolver may also list matching
+complete live participant set, including self, and returns the bare name
+when the name is unique in that set and `name [ref]` when it is shared. For
+a leave event the departing peer is part of the set even though it is no
+longer live. The ref is the shortest prefix of `instanceId`, starting at
+`peerRef`'s 8 characters, that distinguishes the peer from every other
+peer in the set that shares its name, extended one character at a time up
+to the full 32-character id; if the full id still collides, that is an
+integrity failure and the surface says so rather than printing two
+identical rows. Surfaces that print names without a guaranteed ref -
+presence join/leave/snapshot lines, `peer-collision` warnings, names in
+not-found refusals, and ambiguity candidates - use this helper. The `peer`
+listing and the "This session:" header keep their existing `name [ref]`
+form for every peer, but print the ref produced by the same
+shortest-distinguishing-prefix rule, so a ref stays discoverable for
+uniquely named peers and two same-name peers never print the same row.
+Structured `peer` results retain the full `instanceId` and the same usable
+ref. Ambiguity candidates use one formatter with branch context when
+available and cwd (ADR-0011); the route resolver may also list matching
 subagents.
 
 **Error surface.** The shared error helper takes the tool name, so `bg_task`
@@ -264,11 +284,21 @@ outbox and service calls stay in the tool body.
 
 **Summary cap.** Define `MAX_SUMMARY_CODE_POINTS = 200` once in
 `protocol.ts`; use it for the schema's `maxLength`, `messageSummary`
-normalization, and wire validation. The schema and wire count Unicode code
-points, including astral characters. `PeerOutbox.submit` normalizes a
-summary with `messageSummary` and `cleanLine` before storing it, and
-`loadPending` applies the same normalization when reading persisted rows;
-an empty cleaned result falls back to the first message line. Over-cap
+normalization, wire validation, and the persisted-row read. The schema and
+wire count Unicode code points, including astral characters: the repo's
+TypeBox `maxLength` guard counts code points (`CodePointCount` in
+`node_modules/typebox/build/guard/unicode/unicode.mjs`), and `isMessage`
+already counts code points, so 200 astral characters pass and 201 code
+points fail. The wire value is still produced by `messageSummary` at send
+time (`service.ts`), which now never truncates model input because the
+schema rejects anything over the cap. `PeerOutbox` normalizes a summary with
+`messageSummary` and `cleanLine` when a row is submitted and when a
+persisted row is read back, so a row written by an older build cannot
+carry an over-cap or blank summary into a retry; an empty cleaned result
+falls back to the first line of that row's message. The inbound pending
+queue (`loadPending`) already rejects a blank, ill-formed or over-cap
+summary before replay and keeps doing so - it rejects rather than
+normalizes, because a queued row is a received message, not a request. Over-cap
 model input is a schema error in this change. The description says the
 field is a one-line preview.
 
@@ -292,22 +322,27 @@ Three seams, all existing. No new harness.
 **Seam A - service and registry on a temp agent dir.** The
 `peer-native.test.ts` pattern: two real services against a temp agent dir,
 plus `createPeerRegistry` for cases without sockets. Covers fallback-name
-selection and suffix growth (stories 1-8), status rendering and retained
-structured refs (9-10, 19), shared names and refs that share their first 8
-characters (11), collision warnings (14), not-found lists (15), and delivery
-matching (33-37, 40).
+selection and suffix growth, including the self-exclusion rule (stories
+1-8), listing and header rendering with discoverable refs (9-10), collision
+warnings (14), not-found lists (15), delivery matching (33-37, 40), and
+outbox rows read back from disk with an over-cap or blank summary
+normalized (31).
 
-**Seam B - presence, grammar and text.** `presence.test.ts` covers shared
-names on joins, snapshots, and leaves, including the local session and the
-departing peer in the comparison set (11-13, 19). Direct tests following
-`target-resolver.test.ts` cover matching precedence (33-40), the shared
-ambiguity prefix and candidate form with branch context and cwd (16, 37),
-and pure peer parameter validation (22-26).
+**Seam B - presence, grammar, text and tool boundary.** `presence.test.ts`
+covers shared names on joins, snapshots, and leaves, including the local
+session and the departing peer in the comparison set (11-13, 19). Direct
+tests following `target-resolver.test.ts` cover matching precedence
+(33-40), the shared ambiguity prefix and candidate form with branch context
+and cwd (16, 37), and pure peer parameter validation (22-26). One test per
+registered tool (`bg_task` and `peer`) drives a failing call through the
+captured tool and asserts the error prefix, so the label cannot regress at
+the boundary (20-21).
 
 **Seam C - the tool schema.** Import the default export with a fake `pi`,
 capture registered tools, and `Value.Check` the peer parameters, following
 `docs-rendering.test.ts`. Check the shared cap at 200 code points with ASCII
-and astral input and reject 201 code points (28-32).
+and astral input, accept 200 astral characters and reject 201 code points
+(28-32).
 
 The peer error helper is covered in Seam B. A registration race is not
 promised to produce unique fallback names; duplicate names in the participant
