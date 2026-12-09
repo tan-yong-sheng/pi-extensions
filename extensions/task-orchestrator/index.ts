@@ -923,11 +923,7 @@ async function peerSendSubagentResult(
 	const route = routePeerSendTarget(target, { sessions, subagents, subagentsUnavailable: subagentListUnavailable, agentNames });
 	if (route.kind === "peer") return null;
 	if (route.kind === "refused") {
-		return {
-			content: [{ type: "text", text: modelText(route.reason) }],
-			details: { error: route.reason },
-			isError: true,
-		};
+		return errorResult(route.reason, "peer");
 	}
 	const task = tasks.find((item) => item.id === route.taskId);
 	if (!task) return null; // unreachable: the resolver only returns own tasks
@@ -944,7 +940,7 @@ async function peerSendSubagentResult(
 	});
 	if (outcome.refused) {
 		return {
-			content: [{ type: "text", text: modelText(outcome.text) }],
+			content: [{ type: "text", text: modelText(`peer error: ${outcome.text}`) }],
 			details: { ...outcome.details, route: "subagent", error: outcome.text },
 			isError: true,
 		};
@@ -2535,7 +2531,7 @@ export default function (pi: ExtensionAPI) {
 					return resultText(`${replayedNote}Peer inbound resumed; latched refusals cleared.`, { resumed: true });
 				}
 				// retry
-				const id = typeof params.id === "string" ? params.id : "";
+				const id = typeof params.id === "string" ? params.id.trim() : "";
 				const rearmed = outbox.retry(id, sessionId);
 				if (!rearmed) return errorResult(`no peer outbox row "${id}"`, "peer");
 				const result = await outbox.attempt(id);
