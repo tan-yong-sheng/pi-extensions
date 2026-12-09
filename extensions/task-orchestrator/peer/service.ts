@@ -204,7 +204,17 @@ export function createPeerService(opts: {
 	uid?: number;
 	/** Root for ephemeral runtime state; defaults to <tmp>/pi-bg-tasks. */
 	tmpRoot?: string;
-	session: { id: string; instanceId?: string; name: string; cwd: string; pid?: number };
+	session: {
+		id: string;
+		instanceId?: string;
+		name: string;
+		cwd: string;
+		pid?: number;
+		/** False when `name` is the session-id prefix rather than a name the
+		 * user chose. A derived name gets a discriminator when another live
+		 * peer already holds it. */
+		nameExplicit?: boolean;
+	};
 	host: PeerServiceHost;
 	signal?: AbortSignal;
 }): PeerService {
@@ -220,6 +230,7 @@ export function createPeerService(opts: {
 			name: host.name,
 			cwd: opts.session.cwd,
 			pid: opts.session.pid ?? process.pid,
+			nameExplicit: opts.session.nameExplicit,
 		},
 	});
 	const admission = createAdmissionPolicy();
@@ -486,7 +497,9 @@ export function createPeerService(opts: {
 			notify: true,
 			id: opts.session.id,
 			instanceId: registry.self.instanceId,
-			name: cleanName(host.name),
+			// The registered name is the derived one, so a session in a
+			// crowded uuidv7 bucket is reachable by the name it published.
+			name: cleanName(registry.registrationName()),
 			cwd: opts.session.cwd,
 			pid: process.pid,
 			startedAt: registry.self.startedAt,
