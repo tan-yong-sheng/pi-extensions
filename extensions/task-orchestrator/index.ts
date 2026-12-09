@@ -110,7 +110,8 @@ import {
 } from "./dispatch/worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
-import { flushPeerOutboxBestEffort, peerParamRefusal, replayedPeerNote, type PeerAction } from "./peer/peer-params.ts";
+import { peerParamRefusal, type PeerAction } from "./peer/peer-params.ts";
+import { flushPeerOutboxBestEffort, replayedPeerNote } from "./peer/peer-replay.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
