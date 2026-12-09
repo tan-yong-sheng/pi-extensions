@@ -126,7 +126,10 @@ export class PeerRows {
 		// a queued inbound never reaches the history ring, so without this
 		// the pane would look silent while the queue holds work.
 		for (const row of pendingMessageRows(messages)) {
-			if (row.direction === "in" && row.peer.endsWith(`[${peer.ref}]`)) withPeer.push(row);
+			// A queued inbound never reaches the history ring, so it is matched
+			// by the sender's instance id: the wire ref is only 8 characters
+			// and two peers can share that prefix.
+			if (row.direction === "in" && row.senderInstanceId === peer.instanceId) withPeer.push(row);
 		}
 		withPeer.sort((a, b) => b.at - a.at);
 		const notifies = (messages.inbox?.notifies ?? [])

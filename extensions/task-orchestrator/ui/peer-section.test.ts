@@ -237,16 +237,16 @@ describe("PeerRows cache and pane", () => {
 	});
 
 	test("the pane lists inbound traffic still waiting on admission", async () => {
-		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2" })]));
+		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("a1b2c3d4");
 		const lines = cache.detailLines(
 			{
 				inbox: {
-					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 					pending: {
 						count: 1,
-						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
+						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
 					},
 					admission: { senders: 0, seen: 0, outboundBudget: 0 },
 					recent: [],
@@ -261,6 +261,41 @@ describe("PeerRows cache and pane", () => {
 		expect(lines.join("\n")).toContain("queued work");
 	});
 
+	test("the pane does not show a queued message from a peer sharing the ref prefix", async () => {
+		// Two peers whose instance ids share their first 8 characters: the
+		// wire ref alone cannot tell them apart, so the pane must correlate
+		// the queued row by the full instance id.
+		const mine = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+		const other = "a1b2c3d4ffff00001111222233334444";
+		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: mine })]));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: {
+						count: 2,
+						rows: [
+							{ messageId: "q-1", from: { name: "beta", ref: "a1b2c3d4", instanceId: mine }, summary: "my queued work", text: "my queued work", createdAt: 1_700_000_000_000, held: false },
+							{ messageId: "q-2", from: { name: "gamma", ref: "a1b2c3d4", instanceId: other }, summary: "other queued work", text: "other queued work", createdAt: 1_700_000_000_001, held: false },
+						],
+					},
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).toContain("my queued work");
+		expect(text).not.toContain("other queued work");
+	});
+
 	test("the pane lists outbound traffic addressed by ref or id", async () => {
 		const cache = new PeerRows(async () => peerState([peer({ id: "peer-1", instanceId: "inst-1", name: "worker", ref: "a1b2" })]));
 		await cache.refresh();
@@ -268,7 +303,7 @@ describe("PeerRows cache and pane", () => {
 		const lines = cache.detailLines(
 			{
 				inbox: {
-					self: { name: "alpha", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 					pending: { count: 0, rows: [] },
 					admission: { senders: 0, seen: 0, outboundBudget: 0 },
 					recent: [],

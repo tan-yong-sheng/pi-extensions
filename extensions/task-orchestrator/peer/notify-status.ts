@@ -11,6 +11,7 @@ import {
 	validTimestamp,
 } from "./protocol.ts";
 import type { GitContext, NotifyFrame, Peer } from "./protocol.ts";
+import { formatTargetCandidate, type DisplayPeer } from "./display-identity.ts";
 
 /** A status is a single line, so the first line of the assistant's last text
  * is the whole of it. Returns undefined for an empty or whitespace-only one. */
@@ -81,23 +82,27 @@ export function notifySuffix(note: NotifyNote): string {
 	return ` lastNotify=${note.kind}@${stamp}${status}`;
 }
 
-function peerRef(instanceId: string): string {
-	return instanceId.replace(/-/g, "").slice(0, 8);
-}
-
-/** One candidate in an ambiguity error: name, ref, branch and cwd, so two
- * sessions that share a name can be told apart without opening each one. */
-export function peerCandidate(peer: Peer, git: GitContext | null | undefined): string {
+/** One candidate in an ambiguity error: the target-safe identity, branch and
+ * cwd, so two sessions that share a name can be told apart without opening
+ * each one. */
+export function peerCandidate(
+	peer: Peer,
+	git: GitContext | null | undefined,
+	participants: readonly DisplayPeer[] = [peer],
+): string {
 	const branch = git ? ` ${git.branch ?? "detached"}@${git.head.slice(0, 8)}` : "";
-	return `${peer.name} [${peerRef(peer.instanceId)}]${branch} cwd=${cleanLine(peer.cwd, 120)}`;
+	const identity = formatTargetCandidate(peer, participants);
+	return `${identity}${branch} cwd=${cleanLine(peer.cwd, 120)}`;
 }
 
 export function ambiguityError(
 	matches: Peer[],
 	gitContext: ((cwd: string) => GitContext | null) | undefined,
+	participants?: readonly DisplayPeer[],
 ): string {
+	const set = participants ?? matches;
 	const candidates = matches
-		.map((peer) => peerCandidate(peer, gitContext?.(peer.cwd)))
+		.map((peer) => peerCandidate(peer, gitContext?.(peer.cwd), set))
 		.join(", ");
 	return `Ambiguous session; use name [ref]: ${candidates}`;
 }

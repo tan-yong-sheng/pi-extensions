@@ -40,7 +40,7 @@ import {
 	type PeerStatus,
 	type PublicPeer,
 } from "./protocol.ts";
-import { createPeerRegistry, peerRef, processAlive, type PeerRegistry } from "./registry.ts";
+import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import {
 	ambiguityError,
 	notifyFrame,
@@ -53,12 +53,14 @@ import {
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
+import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
 
 /** What arrived for this session and what became of it. The peer
  * counterpart of the subagent control inbox. */
 export type PeerInbox = {
 	self: {
 		name: string;
+		instanceId: string;
 		ref: string;
 		phase: PeerStatus;
 		inbound: InboundMode;
@@ -69,7 +71,8 @@ export type PeerInbox = {
 		count: number;
 		rows: Array<{
 			messageId: string;
-			from: { name: string; ref: string };
+			/** The sender's full instance id: the 8-char ref can collide. */
+			from: { name: string; ref: string; instanceId: string };
 			summary: string;
 			/** Full body, so a held row is readable before it is delivered. */
 			text: string;
@@ -765,10 +768,11 @@ export function createPeerService(opts: {
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
 		if (matches.length === 0) {
-			return { error: notFoundRefusal(wanted, peers.map((peer) => peer.name)) };
+			// Self is a naming participant, never a listed live peer.
+			return { error: notFoundRefusal(wanted, peers, [...peers, selfPeer()]) };
 		}
 		if (matches.length > 1) {
-			return { error: ambiguityError(matches, host.gitContext) };
+			return { error: ambiguityError(matches, host.gitContext, [...peers, selfPeer()]) };
 		}
 		return { peer: matches[0] };
 	}
@@ -850,12 +854,19 @@ export function createPeerService(opts: {
 		}
 	}
 
-	function list(): PublicPeer[] {
+	/** This session as a display participant. */
+	function selfPeer(): DisplayPeer {
+		return { name: current?.name ?? host.name, instanceId: registry.self.instanceId, id: registry.self.id };
+	}
+
+	/** The live peers, without the git metadata `list()` attaches. */
+	function livePeers(): Peer[] {
 		registry.pruneDeadPeers(processAlive);
-		return registry
-			.registeredPeers()
-			.filter((peer) => peer.instanceId !== registry.self.instanceId)
-			.map((peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
+		return registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
+	}
+
+	function list(): PublicPeer[] {
+		return withSafeRefs(livePeers(), selfPeer(), (peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
@@ -865,12 +876,13 @@ export function createPeerService(opts: {
 	 * snapshots. */
 	function status(peers?: readonly PublicPeer[], annotations?: ReadonlyMap<string, string>): string {
 		const lines: string[] = [];
+		const rows = peers ?? list();
 		if (current) {
+			const selfRef = peerRefFor(selfPeer(), [...rows, selfPeer()]) ?? registry.self.instanceId;
 			lines.push(
-				`This session: ${cleanName(current.name)} [${peerRef(current.instanceId)}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
+				`This session: ${cleanName(current.name)} [${selfRef}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
 			);
 		}
-		const rows = peers ?? list();
 		if (rows.length === 0) lines.push("No other live Pi sessions in this namespace.");
 		for (const peer of rows) {
 			const git = peer.git ? ` ${peer.git.branch ?? "detached"}@${peer.git.head.slice(0, 8)}` : "";
@@ -887,10 +899,22 @@ export function createPeerService(opts: {
 
 	function inbox(limit = 10): PeerInbox {
 		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
+		// Refs are computed without the git metadata `list()` attaches: this
+		// read runs on every footer refresh and must stay cheap.
+		const peers = livePeers();
+		const self = selfPeer();
+		const senders = pending.map((row) => row.sender);
+		// One participant set for every ref in this payload, so the self
+		// ref and the pending senders' refs are computed against the same
+		// peers. A separate set for self could qualify a name the senders
+		// see as shared, or the reverse.
+		const participants = senders.length > 0 ? [...peers, self, ...senders] : [...peers, self];
+		const refs = targetSafeRefs(participants);
 		return {
 			self: {
 				name: current ? cleanName(current.name) : cleanName(host.name),
-				ref: peerRef(registry.self.instanceId),
+				instanceId: registry.self.instanceId,
+				ref: refs.get(registry.self.instanceId) ?? registry.self.instanceId,
 				phase,
 				inbound,
 				latched: stopped,
@@ -900,7 +924,9 @@ export function createPeerService(opts: {
 				count: pending.length,
 				rows: pending.slice(0, rows).map((row) => ({
 					messageId: row.frame.messageId,
-					from: { name: row.sender.name, ref: row.sender.ref },
+					// The sender's ref is target-safe among the live peers and
+					// the other pending senders, not the fixed 8-char slice.
+					from: { name: row.sender.name, ref: refs.get(row.sender.instanceId) ?? row.sender.ref, instanceId: row.sender.instanceId },
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,

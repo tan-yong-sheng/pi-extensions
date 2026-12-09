@@ -167,7 +167,7 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 		// sentence twice.
 		reason: isRunReference(wanted)
 			? `No live peer matches "${wanted}"`
-			: notFoundRefusal(wanted, sessions.map((session) => session.name)),
+			: notFoundRefusal(wanted, sessions, sessions),
 		candidates: [],
 	};
 }

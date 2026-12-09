@@ -5,6 +5,7 @@
 // teaches the accepted grammar instead of only the failure.
 
 import { cutByGrapheme } from "../../lib/output-limits.ts";
+import { formatPeerIdentityBounded, type DisplayPeer } from "./display-identity.ts";
 
 /** The accepted target forms, named once so every refusal teaches the
  * same grammar. */
@@ -57,17 +58,20 @@ function looksLikeGitObject(target: string): boolean {
  * and format characters are replaced, printable Unicode is kept (a session
  * name is allowed to contain it), each name is capped in length, and the
  * whole list is capped in count and trimmed to `budget`. */
-function livePeerSuffix(livePeers: readonly string[] | undefined, budget = MAX_REFUSAL_LENGTH): string {
+function livePeerSuffix(
+	livePeers: readonly DisplayPeer[] | undefined,
+	participants: readonly DisplayPeer[] | undefined,
+	budget = MAX_REFUSAL_LENGTH,
+): string {
 	if (!livePeers || livePeers.length === 0) return "";
-	const shown = livePeers.slice(0, MAX_LISTED_PEERS).map((name) => {
-		// Only control and format characters are removed. Printable Unicode
-		// is kept as-is: a session named "equipe" is a valid peer name
-		// (`cleanName` preserves it), and replacing it with "?" would list
-		// a name the reader cannot actually target.
-		const printable = name.replace(UNSAFE_ECHO_CHARS, "?");
-		const cut = cutByGrapheme(printable, MAX_PEER_NAME_LENGTH);
-		return cut === printable ? cut : `${cut}...`;
-	});
+	// Names are sanitized BEFORE the identity is computed, for every
+	// participant: shared-name detection compares names, so cleaning only
+	// the listed peer would hide a collision with an uncleaned one.
+	const clean = (p: DisplayPeer): DisplayPeer => ({ ...p, name: p.name.replace(UNSAFE_ECHO_CHARS, "?") });
+	const set = (participants ?? livePeers).map(clean);
+	const shown = livePeers.slice(0, MAX_LISTED_PEERS).map((peer) =>
+		formatPeerIdentityBounded(clean(peer), set, MAX_PEER_NAME_LENGTH),
+	);
 	const rest = livePeers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
 	// The list is a convenience; the accepted forms are the part that
@@ -81,11 +85,16 @@ function livePeerSuffix(livePeers: readonly string[] | undefined, budget = MAX_R
 /** A not-found refusal: names the refused target, the live peers when the
  * caller knows them, and the accepted forms.
  *
- * `livePeers` is the list of session names currently registered. It turns a
+ * `livePeers` is the list of sessions currently registered. It turns a
  * dead end into a next step: the reader sees who they could have meant.
+ * Each entry is printed as the identity a `peer` call accepts.
  *
  * The result is capped so it always fits the protocol's error limit. */
-export function notFoundRefusal(target: string, livePeers?: readonly string[]): string {
+export function notFoundRefusal(
+	target: string,
+	livePeers?: readonly DisplayPeer[],
+	participants?: readonly DisplayPeer[],
+): string {
 	const wanted = target.trim();
 	// The target is untrusted, caller-supplied text echoed into a refusal
 	// that other tooling renders, so control and format characters are
@@ -109,6 +118,6 @@ export function notFoundRefusal(target: string, livePeers?: readonly string[]): 
 	// The accepted forms always fit; the live-peer list is trimmed to the
 	// remaining budget so a long list never costs the grammar.
 	const budget = MAX_REFUSAL_LENGTH - head.length - note.length - TARGET_FORMS.length - 1;
-	const live = gitShaped ? livePeerSuffix(livePeers, budget) : "";
+	const live = gitShaped ? livePeerSuffix(livePeers, participants, budget) : "";
 	return `${head}${note}${live} ${TARGET_FORMS}`;
 }
