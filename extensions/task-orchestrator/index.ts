@@ -2416,7 +2416,19 @@ export default function (pi: ExtensionAPI) {
 				message: typeof params.message === "string" ? params.message : undefined,
 				id: typeof params.id === "string" ? params.id : undefined,
 			});
-			if (refusal) return errorResult(refusal, "peer");
+			if (refusal) {
+				// A malformed call must not withhold a queued message that
+				// another peer is waiting for, so the due rows are replayed
+				// first. The replay is best-effort: if the outbox is not
+				// running, the refusal is still the answer.
+				try {
+					const requestedId = typeof params.id === "string" ? params.id.trim() : "";
+					await peerOutboxFor().flush(requestedId || undefined);
+				} catch {
+					// The refusal below is the real answer.
+				}
+				return errorResult(refusal, "peer");
+			}
 			try {
 				const outbox = peerOutboxFor();
 				// The row the caller asked about is excluded from the sweep:

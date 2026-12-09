@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { peerParamRefusal } from "./peer-params.ts";
+import { peerParamRefusal, PEER_ACTIONS } from "./peer-params.ts";
 import { TARGET_FORMS } from "./refusal-text.ts";
 
 describe("peerParamRefusal", () => {
@@ -40,5 +40,19 @@ describe("peerParamRefusal", () => {
 		for (const action of ["peers", "outbox", "inbox", "resume"]) {
 			expect(peerParamRefusal({ action })).toBeUndefined();
 		}
+	});
+
+	test("an unknown action names the action and the accepted actions", () => {
+		const refusal = peerParamRefusal({ action: "sendd", target: "alpha", message: "hi" });
+		expect(refusal).toContain('unknown action "sendd"');
+		for (const action of PEER_ACTIONS) {
+			expect(refusal).toContain(action);
+		}
+	});
+
+	test("an unknown action is refused before the missing-parameter checks", () => {
+		// Otherwise the caller sees "send requires target" for an action
+		// that is not "send" at all.
+		expect(peerParamRefusal({ action: "retryy" })).toContain('unknown action "retryy"');
 	});
 });
