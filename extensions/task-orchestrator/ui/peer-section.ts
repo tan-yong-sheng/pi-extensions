@@ -92,8 +92,8 @@ export class PeerRows {
 	 *
 	 * A pane whose peer the cursor left is KEPT, not closed: the right pane
 	 * survives navigation to other sections until the user presses Esc or
-	 * opens another pane (Option A). `ref === undefined` means the cursor
-	 * left the Peers section, which is not a reason to drop the pane.
+	 * opens another pane (Option A). `instanceId === undefined` means the
+	 * cursor left the Peers section, which is not a reason to drop the pane.
 	 */
 	followPane(instanceId: string | undefined): void {
 		if (this.paneInstanceId === null) return;
@@ -230,6 +230,12 @@ function targetsPeer(target: string, peer: PeerRow, label: string): boolean {
 	const wanted = target.trim().replace(/^@/, "");
 	if (!wanted) return false;
 	if (wanted === label || wanted === peer.name || wanted === peer.ref) return true;
+	// A `name [ref]` target written before the ref grew still names this
+	// peer: the ref is a prefix of the instance id, so an older, shorter
+	// spelling stays a prefix of it. Without this an outbound row would
+	// vanish from the pane the moment a colliding peer joined.
+	const stamped = /^(.*\S)\s+\[([0-9a-f]{4,32})\]$/.exec(wanted);
+	if (stamped && stamped[1] === peer.name && peer.instanceId.startsWith(stamped[2]!)) return true;
 	// A full instance id or its prefix names the peer too.
 	if (peer.instanceId && (wanted === peer.instanceId || peer.instanceId.startsWith(wanted))) return true;
 	// The session uuid is the id the peer registers under.

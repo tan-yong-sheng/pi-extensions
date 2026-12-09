@@ -345,6 +345,37 @@ describe("PeerRows cache and pane", () => {
 		expect(text).not.toContain("sent to another peer");
 	});
 
+	test("outbound traffic addressed by an older, shorter ref stays in the pane", async () => {
+		// The ref grew from `a1b2` to `a1b2c3d4` when a colliding peer
+		// joined. The message was sent while the shorter spelling was the
+		// label, so the row must still be matched to this peer.
+		const rows = [peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "stale-label", target: "worker [a1b2]", summary: "sent before the ref grew" }),
+					outboxRow({ id: "stale-label-other", target: "someone [a1b2]", summary: "another peer, same ref" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).toContain("sent before the ref grew");
+		expect(text).not.toContain("another peer, same ref");
+	});
+
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
