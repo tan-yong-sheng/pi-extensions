@@ -110,7 +110,7 @@ import {
 } from "./dispatch/worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
-import { peerParamRefusal } from "./peer/peer-params.ts";
+import { flushPeerOutboxBestEffort, peerParamRefusal, replayedPeerNote, type PeerAction } from "./peer/peer-params.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
@@ -2406,7 +2406,7 @@ export default function (pi: ExtensionAPI) {
 			limit: Type.Optional(Type.Number({ minimum: 1, maximum: 50, description: "Rows to show (outbox, inbox); default 10" })),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const action = params.action as "send" | "peers" | "outbox" | "inbox" | "retry" | "cancel" | "resume";
+			const action = params.action as PeerAction;
 			const sessionId = ctx.sessionManager.getSessionId();
 			// Parameter checks are pure (peer/peer-params.ts); the body keeps
 			// only the dispatch and the SDK wiring.
@@ -2416,35 +2416,27 @@ export default function (pi: ExtensionAPI) {
 				message: typeof params.message === "string" ? params.message : undefined,
 				id: typeof params.id === "string" ? params.id : undefined,
 			});
+			const requestedId = typeof params.id === "string" ? params.id.trim() : "";
 			if (refusal) {
-				// A malformed call must not withhold a queued message that
-				// another peer is waiting for, so the due rows are replayed
-				// first. The replay is best-effort: if the outbox is not
-				// running, the refusal is still the answer.
-				try {
-					const requestedId = typeof params.id === "string" ? params.id.trim() : "";
-					await peerOutboxFor().flush(requestedId || undefined);
-				} catch {
-					// The refusal below is the real answer.
-				}
-				return errorResult(refusal, "peer");
+				// A malformed call must not withhold a queued message owed
+				// to another peer; the replay is best-effort and its note
+				// rides along with the refusal.
+				const replayedNote = await flushPeerOutboxBestEffort(
+					(id) => peerOutboxFor().flush(id),
+					requestedId,
+				);
+				return errorResult(replayedNote + refusal, "peer");
 			}
 			try {
 				const outbox = peerOutboxFor();
 				// The row the caller asked about is excluded from the sweep:
 				// a retry must send it exactly once, not once from the
 				// sweep and once from the explicit attempt.
-				const requestedId = typeof params.id === "string" ? params.id.trim() : "";
 				// Replay whatever is due before acting: a refusal from an
 				// earlier session is retried here, so the peer that came
 				// back finally receives the message body.
 				const replayed = await outbox.flush(requestedId || undefined);
-				const replayedNote =
-					replayed.length > 0
-						? `Replayed ${replayed.length} pending peer message(s): ${replayed
-								.map((entry) => `${entry.row.id} ${entry.row.state}`)
-								.join(", ")}. `
-						: "";
+				const replayedNote = replayedPeerNote(replayed);
 				if (action === "send") {
 					const target = typeof params.target === "string" ? params.target.trim() : "";
 					const message = typeof params.message === "string" ? params.message : "";
