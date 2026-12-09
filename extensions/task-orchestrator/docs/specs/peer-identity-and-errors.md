@@ -193,8 +193,9 @@ Six changes, all at the boundary, none touching the transport:
     silently.
 29. As an agent writing a 200-code-point `summary`, including astral
     characters, the schema accepts it and the wire carries its normalized
-    form, so the value I sent is the value that arrives up to whitespace
-    cleanup.
+    form: `cleanLine` replaces control and format characters with spaces,
+    collapses and trims whitespace, then clamps by code points. A ZWJ emoji
+    sequence is therefore changed during normalization.
 30. As an agent writing a 250-code-point summary after this change, the
     refusal is a schema error, not a wire failure or a silent truncation.
 31. As a maintainer, the schema, `messageSummary`, wire validation and the
@@ -289,18 +290,20 @@ wire count Unicode code points, including astral characters: the repo's
 TypeBox `maxLength` guard counts code points (`CodePointCount` in
 `node_modules/typebox/build/guard/unicode/unicode.mjs`), and `isMessage`
 already counts code points, so 200 astral characters pass and 201 code
-points fail. The wire value is still produced by `messageSummary` at send
-time (`service.ts`), which now never truncates model input because the
-schema rejects anything over the cap. `PeerOutbox` normalizes a summary with
-`messageSummary` and `cleanLine` when a row is submitted and when a
-persisted row is read back, so a row written by an older build cannot
-carry an over-cap or blank summary into a retry; an empty cleaned result
-falls back to the first line of that row's message. The inbound pending
-queue (`loadPending`) already rejects a blank, ill-formed or over-cap
-summary before replay and keeps doing so - it rejects rather than
-normalizes, because a queued row is a received message, not a request. Over-cap
-model input is a schema error in this change. The description says the
-field is a one-line preview.
+points fail. At send time, `messageSummary` calls `cleanLine`, which replaces
+Unicode control and format characters (`Cc` and `Cf`, including ZWJ) with
+spaces, collapses whitespace, trims it, and clamps by code points. Thus the
+wire summary is normalized, and a ZWJ emoji sequence can change. The schema
+rejects model input over the cap before send, so this normalization does not
+silently truncate an over-cap model summary. `PeerOutbox` normalizes a
+provided summary with `cleanLine` at submission and persisted-row read,
+using the same 200-code-point cap. If the cleaned value is empty, derive the
+fallback summary from the first message line with `messageSummary`. The
+inbound pending queue (`loadPending`) already rejects a blank, ill-formed or
+over-cap summary before replay and keeps doing so - it rejects rather than
+normalizes, because a queued row is a received message, not a request.
+Over-cap model input is a schema error in this change. The description says
+the field is a one-line preview.
 
 **Matching core.** One exported session-matching function in the shared
 resolver handles exact names, full UUIDs, full instance ids, `name [ref]`,
@@ -341,7 +344,9 @@ the boundary (20-21).
 **Seam C - the tool schema.** Import the default export with a fake `pi`,
 capture registered tools, and `Value.Check` the peer parameters, following
 `docs-rendering.test.ts`. Check the shared cap at 200 code points with ASCII
-and astral input, accept 200 astral characters and reject 201 code points
+and astral input, accept 200 astral characters and reject 201 code points.
+Check `messageSummary` normalization for control characters, format
+characters such as ZWJ, repeated whitespace, trimming, and output clamping
 (28-32).
 
 The peer error helper is covered in Seam B. A registration race is not
