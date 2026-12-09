@@ -31,37 +31,44 @@ function fakeGh(): { dir: string; bin: string } {
 	return { dir, bin };
 }
 
+/** Remove the temp dir and restore PI_PR_GUARD_GH to whatever it was. */
+function restore(saved: string | undefined, dir: string): void {
+	if (saved === undefined) delete process.env.PI_PR_GUARD_GH;
+	else process.env.PI_PR_GUARD_GH = saved;
+	rmSync(dir, { recursive: true, force: true });
+}
+
 describe("advisory gh defaults forward env", () => {
 	it("pr-body-check's default forwards env to gh", async () => {
+		const saved = process.env.PI_PR_GUARD_GH;
 		const { dir } = fakeGh();
 		try {
 			const result = await prBodyRunGh(["--version"], "/tmp", { [PROBE_VAR]: "body" });
 			expect(result.stdout).toBe("body");
 		} finally {
-			delete process.env.PI_PR_GUARD_GH;
-			rmSync(dir, { recursive: true, force: true });
+			restore(saved, dir);
 		}
 	});
 
 	it("pr-ci-notice's default forwards env to gh", async () => {
+		const saved = process.env.PI_PR_GUARD_GH;
 		const { dir } = fakeGh();
 		try {
 			const result = await prCiRunGh(["--version"], "/tmp", { [PROBE_VAR]: "ci" });
 			expect(result.stdout).toBe("ci");
 		} finally {
-			delete process.env.PI_PR_GUARD_GH;
-			rmSync(dir, { recursive: true, force: true });
+			restore(saved, dir);
 		}
 	});
 
 	it("issue-template-gate's default forwards env to gh", async () => {
+		const saved = process.env.PI_PR_GUARD_GH;
 		const { dir } = fakeGh();
 		try {
 			const result = await issueTemplateRunGh(["--version"], "/tmp", { [PROBE_VAR]: "issue" });
 			expect(result.stdout).toBe("issue");
 		} finally {
-			delete process.env.PI_PR_GUARD_GH;
-			rmSync(dir, { recursive: true, force: true });
+			restore(saved, dir);
 		}
 	});
 });
