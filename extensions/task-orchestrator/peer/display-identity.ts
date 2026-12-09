@@ -54,17 +54,20 @@ const DIGITS_ONLY = /^[0-9]+$/;
  * A prefix is rejected when another peer's instance id starts with it
  * (the prefix would match the wrong peer), when it equals another
  * peer's exact name (the name would win the match), or when it is all
- * digits (it would read as a task id). The full instance id is exempt
- * from the digits rule: it is an exact session identity, and exact
- * identities are matched before task ids.
+ * digits (it would read as a task id). Both rules are exempt at full
+ * length: the full instance id is an exact session identity, and exact
+ * identities are matched before names and before task ids, so a full-id
+ * ref is a usable target even when it spells another peer's name or is
+ * all digits.
  */
 function isUsableRef(candidate: string, peer: DisplayPeer, others: readonly DisplayPeer[]): boolean {
+	const fullLength = candidate.length === peer.instanceId.length;
 	for (const other of others) {
 		if (other.instanceId === peer.instanceId) continue;
 		if (other.instanceId.startsWith(candidate)) return false;
-		if (other.name === candidate) return false;
+		if (!fullLength && other.name === candidate) return false;
 	}
-	if (candidate.length < peer.instanceId.length && DIGITS_ONLY.test(candidate)) return false;
+	if (!fullLength && DIGITS_ONLY.test(candidate)) return false;
 	return true;
 }
 

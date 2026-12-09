@@ -904,12 +904,17 @@ export function createPeerService(opts: {
 		const peers = livePeers();
 		const self = selfPeer();
 		const senders = pending.map((row) => row.sender);
-		const refs = senders.length > 0 ? targetSafeRefs([...peers, self, ...senders]) : null;
+		// One participant set for every ref in this payload, so the self
+		// ref and the pending senders' refs are computed against the same
+		// peers. A separate set for self could qualify a name the senders
+		// see as shared, or the reverse.
+		const participants = senders.length > 0 ? [...peers, self, ...senders] : [...peers, self];
+		const refs = targetSafeRefs(participants);
 		return {
 			self: {
 				name: current ? cleanName(current.name) : cleanName(host.name),
 				instanceId: registry.self.instanceId,
-				ref: peerRefFor(self, [...peers, self]) ?? registry.self.instanceId,
+				ref: refs.get(registry.self.instanceId) ?? registry.self.instanceId,
 				phase,
 				inbound,
 				latched: stopped,
@@ -921,7 +926,7 @@ export function createPeerService(opts: {
 					messageId: row.frame.messageId,
 					// The sender's ref is target-safe among the live peers and
 					// the other pending senders, not the fixed 8-char slice.
-					from: { name: row.sender.name, ref: refs?.get(row.sender.instanceId) ?? row.sender.ref, instanceId: row.sender.instanceId },
+					from: { name: row.sender.name, ref: refs.get(row.sender.instanceId) ?? row.sender.ref, instanceId: row.sender.instanceId },
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,

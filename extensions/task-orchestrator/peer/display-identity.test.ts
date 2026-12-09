@@ -58,6 +58,15 @@ describe("peerRefFor", () => {
 		const digits = peer("digits", "12345678901234567890123456789012");
 		expect(peerRefFor(digits, [digits])).toBe("12345678901234567890123456789012");
 	});
+
+	test("a full instance id is allowed even when it spells another peer's name", () => {
+		// Every shorter prefix is all digits, so only the full id is left;
+		// the name check must not reject it, because exact identities are
+		// matched before names.
+		const a = peer("alpha", "12345678901234567890123456789012");
+		const named = peer(a.instanceId, "ffff9999eeee8888dddd7777cccc6666");
+		expect(peerRefFor(a, [a, named])).toBe(a.instanceId);
+	});
 });
 
 describe("formatPeerIdentity", () => {
@@ -90,8 +99,11 @@ describe("formatPeerIdentity", () => {
 	test("the participant set includes the departing peer, so a shared name stays shared", () => {
 		const a = peer("same", "aaaa1111bbbb2222cccc3333dddd4444");
 		const b = peer("same", "bbbb2222cccc3333dddd4444eeee5555");
-		// A leave event lists the departing peer with the remaining ones.
-		expect(formatPeerIdentity(a, [a, b])).toContain("[");
+		// With only the remaining peer the name is unique and prints bare.
+		expect(formatPeerIdentity(a, [a])).toBe("same");
+		// A leave event lists the departing peer with the remaining ones,
+		// and that membership is what keeps the name qualified.
+		expect(formatPeerIdentity(a, [a, b])).toBe(`same [${a.instanceId.slice(0, 8)}]`);
 	});
 });
 
