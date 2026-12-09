@@ -90,9 +90,9 @@ Six changes, all at the boundary, none touching the transport:
    preview.
 5. **One session-matching core.** The matching predicate that answers "which
    session is this target?" moves into the shared resolver module; the
-   route resolver and the delivery service both call it. The peer-send and
-   control-channel routes keep caller-specific subagent participants and
-   eligibility, while the delivery service only resolves peer sessions.
+   route resolver and the delivery service both call it. Bare `pueue:`
+   targets remain reserved for subagent runs, while explicit peer identities
+   and caller-specific subagent eligibility stay distinct.
 6. **The authority text says peer mail can be stale.** One sentence added to
    the text appended to every inbound peer message.
 
@@ -262,6 +262,12 @@ Six changes, all at the boundary, none touching the transport:
     permission-laundering warning, and the two read as one authority
     paragraph.
 
+### Reserved task target namespace
+
+50. As an agent targeting a peer whose exact name is `pueue:42`, the bare
+    `pueue:42` form stays reserved for a task and does not match that peer;
+    I use `pueue:42 [ref]`, its full UUID or its full instance id instead.
+
 ## Implementation Decisions
 
 **Fallback name derivation.** Inside peer registration, when
@@ -338,22 +344,27 @@ the field is a one-line preview.
 in the shared resolver handles exact names, full UUIDs, full instance ids,
 `name [ref]`, instance-id prefixes, and exact-identifier precedence. Both
 the peer delivery service and the route resolver use it for session
-identities. The delivery service only matches peer sessions; it never
-resolves numeric task ids or unprefixed subagent name stems. The peer-send
-and control-channel routes supply their own subagent participants and
-availability to the shared target resolver, which applies this order: (1)
-exact session name, UUID, full instance id or qualified `name [ref]`; (2) a
-`pueue:`-qualified subagent target; (3) an unprefixed numeric task id; (4) a
-matching session instance-id prefix; (5) an unprefixed subagent name stem.
-Thus exact session identities win over task ids, numeric task ids win over
-session prefixes, and session prefixes win over agent-name stems. If a
-prefix matches multiple sessions, return the session ambiguity rather than
-falling through to a stem. Session participants carry cwd and Git context
-when available. The ambiguity formatter always prints session candidates
-as `name [ref]` with branch context when available and cwd (ADR-0011); the
-route may include subagent candidates when its own participant set matches.
-The routes keep their own task snapshots, subagent eligibility, pruning and
-not-found behavior; delivery keeps its registry read.
+identities. An explicit full UUID, full instance id or qualified
+`name [ref]` is an exact session identity; an unqualified target beginning
+with `pueue:` is reserved for a subagent and cannot match an exact bare
+session name. The peer-send and control-channel routes supply their own
+subagent participants and availability to the shared target resolver,
+which applies this order: (1) explicit exact session identity; (2) an
+unqualified `pueue:` subagent target, with no fallback to a peer name; (3)
+an exact bare session name outside the reserved `pueue:` namespace; (4) an
+unprefixed numeric task id; (5) a matching session instance-id prefix; (6)
+an unprefixed subagent name stem. Thus exact session identities win over
+task ids, numeric task ids win over session prefixes, and session prefixes
+win over agent-name stems. If a prefix matches multiple sessions, return the
+session ambiguity rather than falling through to a stem. The delivery
+service only matches peer sessions; it never resolves task ids or
+unprefixed subagent name stems, and it rejects bare `pueue:` targets as
+peer names. Session participants carry cwd and Git context when available.
+The ambiguity formatter always prints session candidates as `name [ref]`
+with branch context when available and cwd (ADR-0011); a route may include
+subagent candidates when its own participant set matches. The routes keep
+their own task snapshots, subagent eligibility, pruning and not-found
+behavior; delivery keeps its registry read.
 
 **Staleness sentence.** Keep `PEER_AUTHORITY` as an exported constant in
 `peer/inbound-peer.ts` and pass it through the existing `index.ts` binding.
@@ -370,19 +381,20 @@ Three seams, all existing. No new harness.
 plus `createPeerRegistry` for cases without sockets. Covers fallback-name
 selection and suffix growth, including the self-exclusion rule (stories
 1-8), listing and header rendering with target-safe refs (9-10), collision
-warnings (14), not-found lists (15), peer-delivery session matching
-(33-37), route and control-channel precedence including session-prefix
-versus subagent-stem overlap (38-40, 44-45), child-task annotations using
-the extended ref (43), and outbox rows read back from disk with an over-cap
-or blank summary normalized (31).
+warnings (14), not-found lists (15), peer-delivery session matching and
+reserved bare `pueue:` handling (33-37, 50), route and control-channel
+precedence including session-prefix versus subagent-stem overlap (38-40,
+44-45), child-task annotations using the extended ref (43), and outbox rows
+read back from disk with an over-cap or blank summary normalized (31).
 
 **Seam B - presence, grammar, text and tool boundary.** `presence.test.ts`
 covers shared names on joins, snapshots, and leaves, including the local
 session and the departing peer in the comparison set (11-13, 19). Direct
 tests following `target-resolver.test.ts` cover matching precedence,
-including exact identity versus task id and session-prefix versus
-subagent-stem overlap in both route and control-channel paths (33-40,
-44-46), route-only subagent matching from caller-specific task participants,
+including exact identity versus task id, session-prefix versus
+subagent-stem overlap, and the reserved `pueue:` namespace in both route
+and control-channel paths (33-40, 44-46, 50), route-only subagent matching
+from caller-specific task participants,
 the shared ambiguity prefix and always-qualified candidate form with branch
 context and cwd (16, 37), safe refs when names collide with target syntax
 or a task id (41-42, 46), and pure peer parameter validation (22-26). The
