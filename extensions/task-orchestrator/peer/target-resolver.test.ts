@@ -216,11 +216,15 @@ describe("one target grammar precedence", () => {
 	});
 
 	test("a prefix matching two sessions is an ambiguity, never a stem", () => {
+		// The two sessions share their first eight instance-id characters,
+		// so the printed refs must grow past that or the two candidates
+		// would read as the same `name [ref]` target.
 		const twin = session({
 			name: "twin",
 			id: "twin-1111-2222-3333-444455556666",
-			instanceId: `${alice.instanceId.slice(0, 12)}ffffffffffffffffffffffff`,
+			instanceId: `${alice.instanceId.slice(0, 8)}ffffffffffffffffffffffff`,
 		});
+		expect(twin.instanceId).toHaveLength(32);
 		// The stem would match this run if the prefix ambiguity fell
 		// through to it; it must not.
 		const hexStem = subagent({ taskId: 99, agentName: "8915bd41-deep" });
@@ -229,6 +233,10 @@ describe("one target grammar precedence", () => {
 		if (resolved.kind !== "unknown") return;
 		expect(resolved.reason).toContain("Ambiguous session");
 		expect(resolved.candidates.length).toBe(2);
+		const refs = resolved.candidates.map((candidate) => (candidate.kind === "session" ? candidate.ref : ""));
+		expect(new Set(refs).size).toBe(2);
+		expect(resolved.reason).toContain(`[${refs[0]}]`);
+		expect(resolved.reason).toContain(`[${refs[1]}]`);
 	});
 });
 

@@ -14,6 +14,7 @@
 // failed in the other. The grammar now lives here, once
 // (docs/specs/peer-subagent-addressing.md).
 
+import { targetSafeRefs } from "./display-identity.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
 import { cleanLine, type GitContext } from "./protocol.ts";
 
@@ -146,25 +147,37 @@ export function matchSession(target: string, sessions: readonly SessionParticipa
 	return { kind: "none" };
 }
 
-function sessionCandidate(session: SessionParticipant): TargetCandidate {
-	return sessionCandidates([session])[0]!;
+function sessionCandidate(
+	session: SessionParticipant,
+	participants: readonly SessionParticipant[],
+): TargetCandidate {
+	return sessionCandidates([session], undefined, participants)[0]!;
 }
 
 /**
  * Build the ambiguity candidates for sessions. `gitFor` is asked only for
  * the sessions that are actually ambiguous, so an exact match never pays
  * for a git probe; a session that already carries `git` keeps it.
+ *
+ * `participants` is the set the refs are made safe against, and defaults to
+ * the sessions being rendered. Two sessions that share a name can also
+ * share the first eight instance-id characters, and a ref computed in
+ * isolation would then print the same `name [ref]` twice - a candidate the
+ * reader cannot use. Passing the whole live set keeps each printed ref
+ * addressable (display-identity.ts grows the ref until it is unique).
  */
 export function sessionCandidates(
 	sessions: readonly SessionParticipant[],
 	gitFor?: (cwd: string | undefined) => GitContext | null,
+	participants: readonly SessionParticipant[] = sessions,
 ): TargetCandidate[] {
+	const refs = targetSafeRefs(participants);
 	return sessions.map((session) => {
 		const git = session.git ?? (session.cwd ? (gitFor?.(session.cwd) ?? null) : null);
 		return {
 			kind: "session",
 			name: session.name,
-			ref: targetRef(session.instanceId),
+			ref: refs.get(session.instanceId) ?? targetRef(session.instanceId),
 			...(session.cwd ? { cwd: session.cwd } : {}),
 			...(git ? { branch: git.branch, head: git.head } : {}),
 		};
@@ -286,7 +299,8 @@ export function resolveTarget(target: string, participants: ParticipantSet, opti
 
 	// (1) Explicit exact session identity.
 	if (tiers.explicit.length === 1) return { kind: "session", session: tiers.explicit[0]! };
-	if (tiers.explicit.length > 1) return ambiguous(tiers.explicit.map(sessionCandidate));
+	if (tiers.explicit.length > 1)
+		return ambiguous(tiers.explicit.map((session) => sessionCandidate(session, sessions)));
 
 	// (2) An unqualified `pueue:` subagent target. It never falls back to
 	// a peer name, so a peer literally named `pueue:42` is reached by
@@ -299,7 +313,8 @@ export function resolveTarget(target: string, participants: ParticipantSet, opti
 
 	// (3) An exact bare session name.
 	if (tiers.named.length === 1) return { kind: "session", session: tiers.named[0]! };
-	if (tiers.named.length > 1) return ambiguous(tiers.named.map(sessionCandidate));
+	if (tiers.named.length > 1)
+		return ambiguous(tiers.named.map((session) => sessionCandidate(session, sessions)));
 
 	// (4) An unprefixed numeric task id.
 	if (/^\d+$/.test(wanted) && Number.isSafeInteger(Number(wanted))) {
@@ -310,7 +325,8 @@ export function resolveTarget(target: string, participants: ParticipantSet, opti
 	// (5) A session instance-id prefix. Several matches are an ambiguity,
 	// never a fall-through to a stem.
 	if (prefixes.length === 1) return { kind: "session", session: prefixes[0]! };
-	if (prefixes.length > 1) return ambiguous(prefixes.map(sessionCandidate));
+	if (prefixes.length > 1)
+		return ambiguous(prefixes.map((session) => sessionCandidate(session, sessions)));
 
 	// (6) An unprefixed subagent name stem.
 	const stem = wanted.toLowerCase();
