@@ -3,7 +3,8 @@
 Status: accepted (2026-11-28)
 Scope: `task-orchestrator` extension — the peer transport
 (`peer/protocol.ts`, `peer/service.ts`, `peer/notify-status.ts`,
-`peer/assistant-status.ts`, `peer/git-context.ts`) and the session
+`peer/assistant-status.ts`, `peer/git-context.ts`,
+`peer/target-resolver.ts`) and the session
 lifecycle wiring in `index.ts`
 
 ## Context
@@ -46,11 +47,13 @@ delegates to `ambiguousSessionReason` in `peer/target-resolver.ts`, the
 one formatter both the route resolver and the delivery service share. It
 renders each candidate as `name [ref] branch@head cwd=...`. The branch
 comes from the host's `gitContext` seam (`peer/git-context.ts`), a
-cached synchronous `git rev-parse` probe with a 30s TTL. The delivery
-service asks for it only once a target is already ambiguous, so an
-exact match never pays for a git process per registered peer. When the
-cwd is not a repository the branch is simply absent and the cwd still
-distinguishes the candidates.
+cached synchronous `git rev-parse` probe with a 30s TTL. When the
+delivery service matches a target it asks for the branch only once the
+target is already ambiguous, so target matching spawns no git process
+per registered peer. Other callers of `gitContext` — the peer listing,
+inbound sender metadata and successful-send metadata — still use it.
+When the cwd is not a repository the branch is simply absent and the
+cwd still distinguishes the candidates.
 
 ## Consequences
 
