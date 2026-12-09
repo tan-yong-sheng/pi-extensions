@@ -23,7 +23,11 @@ export class PeerRows {
 	private rows: readonly PeerRow[] = [];
 	private snapshot: PueueState | undefined;
 	private rendered = 0;
-	private paneRef: string | null = null;
+	/** The peer whose pane is open, by its stable instance id. The display
+	 * ref is mutable: a colliding peer joining grows it, and the peer
+	 * leaving shrinks it, so a pane keyed by the ref would close on a
+	 * rename that did not touch the session. */
+	private paneInstanceId: string | null = null;
 	private readonly source: PeerRowsFn | undefined;
 
 	constructor(source?: PeerRowsFn) {
@@ -42,8 +46,8 @@ export class PeerRows {
 			this.snapshot = state.snapshot;
 			// A pane whose peer is gone would render an empty right slot, so
 			// it closes with the peer.
-			if (this.paneRef !== null && !this.rows.some((row) => row.ref === this.paneRef)) {
-				this.paneRef = null;
+			if (this.paneInstanceId !== null && !this.rows.some((row) => row.instanceId === this.paneInstanceId)) {
+				this.paneInstanceId = null;
 			}
 		} catch {
 			/* keep last known rows */
@@ -70,16 +74,16 @@ export class PeerRows {
 	}
 
 	get paneOpen(): boolean {
-		return this.paneRef !== null;
+		return this.paneInstanceId !== null;
 	}
 
 	/** Enter on a peer row: open its pane, or close it when already open. */
-	togglePane(ref: string): void {
-		this.paneRef = this.paneRef === ref ? null : ref;
+	togglePane(instanceId: string): void {
+		this.paneInstanceId = this.paneInstanceId === instanceId ? null : instanceId;
 	}
 
 	closePane(): void {
-		this.paneRef = null;
+		this.paneInstanceId = null;
 	}
 
 	/** Move an open pane onto another peer. A closed pane stays closed:
@@ -91,10 +95,10 @@ export class PeerRows {
 	 * opens another pane (Option A). `ref === undefined` means the cursor
 	 * left the Peers section, which is not a reason to drop the pane.
 	 */
-	followPane(ref: string | undefined): void {
-		if (this.paneRef === null) return;
-		if (ref === undefined) return;
-		this.paneRef = ref;
+	followPane(instanceId: string | undefined): void {
+		if (this.paneInstanceId === null) return;
+		if (instanceId === undefined) return;
+		this.paneInstanceId = instanceId;
 	}
 
 	/** Drop the render count when the caller discarded the section rows
@@ -105,7 +109,7 @@ export class PeerRows {
 	}
 
 	private panePeer(): PeerRow | undefined {
-		return this.paneRef === null ? undefined : this.rows.find((p) => p.ref === this.paneRef);
+		return this.paneInstanceId === null ? undefined : this.rows.find((p) => p.instanceId === this.paneInstanceId);
 	}
 
 	/** Detail pane content for the open peer: identity, its managed tasks
@@ -190,7 +194,7 @@ export class PeerRows {
 		const lines = peerSectionLines(this.rows, maxRows - (padTop ? 1 : 0), width, theme, focusedIndex);
 		this.rendered = peerSectionVisible(this.rows, maxRows - (padTop ? 1 : 0));
 		if (lines.length === 0) {
-			this.paneRef = null;
+			this.paneInstanceId = null;
 			return false;
 		}
 		if (padTop) out.push("");
@@ -256,13 +260,15 @@ export function peerDocRows(
 	rows: readonly PeerRow[],
 	width: number,
 	theme: Theme,
-	focusedRef?: string,
+	focusedInstanceId?: string,
 ): DocRowInput[] {
 	return rows.map((row) => ({
 		kind: "peer" as const,
-		id: `peer:${row.ref}`,
-		peerRef: row.ref,
-		text: peerLine(row, width, theme, row.ref === focusedRef),
+		// The row id carries the stable instance id, so the cursor keeps
+		// pointing at the same peer when the display ref changes.
+		id: `peer:${row.instanceId}`,
+		peerInstanceId: row.instanceId,
+		text: peerLine(row, width, theme, row.instanceId === focusedInstanceId),
 	}));
 }
 

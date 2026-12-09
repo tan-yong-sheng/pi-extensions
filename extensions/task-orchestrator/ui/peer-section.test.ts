@@ -191,29 +191,29 @@ describe("PeerRows cache and pane", () => {
 		expect(cache.paneOpen).toBe(false);
 	});
 
-	test("togglePane opens and closes on the same ref; panePeer drives detailLines", async () => {
+	test("togglePane opens and closes on the same peer; panePeer drives detailLines", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(true);
 		const lines = cache.detailLines({}, 100, theme);
 		expect(lines[0]).toContain("Peer worker");
 		expect(lines[0]).toContain("[a1b2]");
 		expect(lines.join("\n")).toContain("Active tasks");
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(false);
 		expect(cache.detailLines({}, 100, theme)).toEqual([]);
 	});
 
 	test("followPane moves an open pane but never opens a closed one", async () => {
-		const cache = new PeerRows(async () => peerState([peer({ name: "first", ref: "f111" }), peer({ name: "second", ref: "s222" })]));
+		const cache = new PeerRows(async () => peerState([peer({ name: "first", ref: "f111", instanceId: "inst-first" }), peer({ name: "second", ref: "s222", instanceId: "inst-second" })]));
 		await cache.refresh();
 		// Cursor movement alone must not open a pane: Enter is the opener.
-		cache.followPane("f111");
+		cache.followPane("inst-first");
 		expect(cache.paneOpen).toBe(false);
-		cache.togglePane("f111");
+		cache.togglePane("inst-first");
 		expect(cache.paneOpen).toBe(true);
-		cache.followPane("s222");
+		cache.followPane("inst-second");
 		expect(cache.paneOpen).toBe(true);
 		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
 		// Leaving the peer rows KEEPS the pane: the right pane survives
@@ -223,11 +223,27 @@ describe("PeerRows cache and pane", () => {
 		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
 	});
 
+	test("the pane survives a change of the peer's display ref", async () => {
+		// The display ref is mutable: a colliding peer joining grows it and
+		// the peer leaving shrinks it. The pane is keyed by the instance
+		// id, so it stays open and keeps showing the same peer.
+		let rows = [peer({ instanceId: "inst-1", ref: "a1b2" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("inst-1");
+		expect(cache.paneOpen).toBe(true);
+		// Another peer joins whose name collides: the ref grows.
+		rows = [peer({ instanceId: "inst-1", ref: "a1b2c3d4" })];
+		await cache.refresh();
+		expect(cache.paneOpen).toBe(true);
+		expect(cache.detailLines({}, 100, theme)[0]).toContain("[a1b2c3d4]");
+	});
+
 	test("a pane whose peer vanishes closes with the peer", async () => {
 		let rows = [peer()];
 		const cache = new PeerRows(async () => peerState(rows));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(true);
 		// The peer leaves on the next poll: the pane must not keep an empty
 		// right slot open.
@@ -239,7 +255,7 @@ describe("PeerRows cache and pane", () => {
 	test("the pane lists inbound traffic still waiting on admission", async () => {
 		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2c3d4");
+		cache.togglePane("a1b2c3d4e5f60718293a4b5c6d7e8f90");
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -269,7 +285,7 @@ describe("PeerRows cache and pane", () => {
 		const other = "a1b2c3d4ffff00001111222233334444";
 		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: mine })]));
 		await cache.refresh();
-		cache.togglePane("a1b2c3d4");
+		cache.togglePane(mine);
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -299,7 +315,7 @@ describe("PeerRows cache and pane", () => {
 	test("the pane lists outbound traffic addressed by ref or id", async () => {
 		const cache = new PeerRows(async () => peerState([peer({ id: "peer-1", instanceId: "inst-1", name: "worker", ref: "a1b2" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -332,7 +348,7 @@ describe("PeerRows cache and pane", () => {
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		const out: string[] = [];
 		cache.appendPeers(out, 4, 100, theme);
 		expect(cache.paneOpen).toBe(true);
