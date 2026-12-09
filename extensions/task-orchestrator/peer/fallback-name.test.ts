@@ -151,11 +151,22 @@ describe("registration names", () => {
 			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", nameExplicit: true },
 			host: host("0192abcd", received),
 		});
+		const b = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd", received),
+		});
 		cleanups.push(async () => {
 			await a.stop();
+			await b.stop();
 		});
 		await a.start();
+		await b.start();
+		// The chosen name wins; only the derived peer yields to it.
 		expect(a.registration?.name).toBe("0192abcd");
+		expect(b.registration?.name).not.toBe("0192abcd");
+		expect(b.registration?.name.startsWith("0192abcd-")).toBe(true);
 	});
 
 	test("a reload does not collide with its own earlier registration", async () => {
@@ -163,7 +174,7 @@ describe("registration names", () => {
 		const registry = createPeerRegistry({
 			agentDir: dir,
 			tmpRoot: dir,
-			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid },
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid, nameExplicit: false },
 		});
 		// The session registers under the base name.
 		expect(registry.registrationName()).toBe("0192abcd");
@@ -187,7 +198,7 @@ describe("registration names", () => {
 		const again = createPeerRegistry({
 			agentDir: dir,
 			tmpRoot: dir,
-			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid },
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid, nameExplicit: false },
 		});
 		expect(again.registrationName()).toBe("0192abcd");
 	});
@@ -199,7 +210,7 @@ describe("registration names with dead peers", () => {
 		const registry = createPeerRegistry({
 			agentDir: dir,
 			tmpRoot: dir,
-			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid },
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid, nameExplicit: false },
 		});
 		registry.writeRegistration({
 			version: 2,

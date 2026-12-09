@@ -17,8 +17,8 @@
 //
 // The check is best-effort under concurrent registration: two sessions
 // that register at the same instant can still land on one name, and the
-// shared-name rendering (peer/display-identity.ts) is what keeps such a
-// pair distinguishable.
+// disambiguated rendering of peer names is what keeps such a pair
+// distinguishable.
 
 /** Characters of the session id kept as the base of a fallback name. */
 export const FALLBACK_BASE_LENGTH = 8;
