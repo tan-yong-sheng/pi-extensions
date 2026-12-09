@@ -53,7 +53,7 @@ import {
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
-import { peerRefFor, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
+import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
 
 /** What arrived for this session and what became of it. The peer
  * counterpart of the subagent control inbox. */
@@ -71,9 +71,7 @@ export type PeerInbox = {
 		count: number;
 		rows: Array<{
 			messageId: string;
-			/** The sender's instance id: the ref alone is only 8 characters
-			 * and two peers can share that prefix, so a viewer correlates
-			 * the row by the full id. */
+			/** The sender's full instance id: the 8-char ref can collide. */
 			from: { name: string; ref: string; instanceId: string };
 			summary: string;
 			/** Full body, so a held row is readable before it is delivered. */
@@ -770,9 +768,7 @@ export function createPeerService(opts: {
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
 		if (matches.length === 0) {
-			// `peers` excludes this session, which `resolveTarget` cannot
-			// address either: it is a participant for naming only, never a
-			// listed live peer.
+			// Self is a naming participant, never a listed live peer.
 			return { error: notFoundRefusal(wanted, peers, [...peers, selfPeer()]) };
 		}
 		if (matches.length > 1) {
@@ -863,10 +859,14 @@ export function createPeerService(opts: {
 		return { name: current?.name ?? host.name, instanceId: registry.self.instanceId, id: registry.self.id };
 	}
 
-	function list(): PublicPeer[] {
+	/** The live peers, without the git metadata `list()` attaches. */
+	function livePeers(): Peer[] {
 		registry.pruneDeadPeers(processAlive);
-		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
-		return withSafeRefs(peers, selfPeer(), (peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
+		return registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
+	}
+
+	function list(): PublicPeer[] {
+		return withSafeRefs(livePeers(), selfPeer(), (peer) => publicPeer(peer, host.gitContext?.(peer.cwd) ?? null))
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
@@ -899,14 +899,17 @@ export function createPeerService(opts: {
 
 	function inbox(limit = 10): PeerInbox {
 		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
-		// The self ref is shown as `you: <ref>` and must be a usable target,
-		// so it is computed against the same live set `list()` publishes.
-		const live = list();
+		// Refs are computed without the git metadata `list()` attaches: this
+		// read runs on every footer refresh and must stay cheap.
+		const peers = livePeers();
+		const self = selfPeer();
+		const senders = pending.map((row) => row.sender);
+		const refs = senders.length > 0 ? targetSafeRefs([...peers, self, ...senders]) : null;
 		return {
 			self: {
 				name: current ? cleanName(current.name) : cleanName(host.name),
 				instanceId: registry.self.instanceId,
-				ref: peerRefFor(selfPeer(), [...live, selfPeer()]) ?? registry.self.instanceId,
+				ref: peerRefFor(self, [...peers, self]) ?? registry.self.instanceId,
 				phase,
 				inbound,
 				latched: stopped,
@@ -916,7 +919,9 @@ export function createPeerService(opts: {
 				count: pending.length,
 				rows: pending.slice(0, rows).map((row) => ({
 					messageId: row.frame.messageId,
-					from: { name: row.sender.name, ref: row.sender.ref, instanceId: row.sender.instanceId },
+					// The sender's ref is target-safe among the live peers and
+					// the other pending senders, not the fixed 8-char slice.
+					from: { name: row.sender.name, ref: refs?.get(row.sender.instanceId) ?? row.sender.ref, instanceId: row.sender.instanceId },
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,

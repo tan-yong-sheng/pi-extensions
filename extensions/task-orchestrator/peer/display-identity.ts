@@ -26,8 +26,6 @@
 // lists only the other peers does not get a different answer than a
 // surface that lists everything.
 
-import { cutByGrapheme } from "../../lib/output-limits.ts";
-
 /** A peer as the identity helpers see it. */
 export type DisplayPeer = {
 	/** The registered name. */
@@ -143,12 +141,13 @@ export function formatPeerIdentity(peer: DisplayPeer, participants: readonly Dis
 }
 
 /**
- * `formatPeerIdentity` with the name bounded to `maxChars`, keeping the
- * ref whole.
+ * `formatPeerIdentity` bounded to `maxChars`, always as a usable target.
  *
- * A qualified identity is `name [ref]`, and the ref is the part that makes
- * the name addressable. Bounding the whole string can cut the ref off, so
- * this bounds the name and leaves the ref intact.
+ * The full identity is `name` or `name [ref]`. When it fits, it is
+ * returned as-is. When it does not, the NAME is dropped and the bare ref
+ * is returned: a truncated `name... [ref]` is not a target (the resolver
+ * needs the whole registered name), and two long names can truncate to the
+ * same text, so the ref is the only form that still resolves.
  */
 export function formatPeerIdentityBounded(
 	peer: DisplayPeer,
@@ -157,15 +156,12 @@ export function formatPeerIdentityBounded(
 ): string {
 	const others = participants.filter((other) => other.instanceId !== peer.instanceId);
 	const shared = others.some((other) => other.name === peer.name);
-	if (!shared && !RESERVED_NAME.test(peer.name)) return boundName(peer.name, maxChars);
 	const ref = peerRefFor(peer, others) ?? peer.instanceId;
-	return `${boundName(peer.name, maxChars - ` [${ref}]`.length)} [${ref}]`;
-}
-
-/** A name cut to `maxChars`, with an ellipsis when it was cut. */
-function boundName(name: string, maxChars: number): string {
-	if (name.length <= maxChars) return name;
-	return `${cutByGrapheme(name, Math.max(1, maxChars - 3))}...`;
+	if (!shared && !RESERVED_NAME.test(peer.name)) {
+		return peer.name.length <= maxChars ? peer.name : ref;
+	}
+	const identity = `${peer.name} [${ref}]`;
+	return identity.length <= maxChars ? identity : ref;
 }
 
 /**

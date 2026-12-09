@@ -114,34 +114,44 @@ describe("formatTargetCandidate", () => {
 });
 
 describe("formatPeerIdentityBounded", () => {
-	test("a long shared name keeps its ref when the name is bounded", () => {
+	test("a shared name that fits keeps its qualified identity", () => {
 		const a = peer("same", "aaaa1111bbbb2222cccc3333dddd4444");
 		const b = peer("same", "bbbb2222cccc3333dddd4444eeee5555");
-		const name = "x".repeat(120);
-		const long = peer(name, a.instanceId);
-		const other = peer(name, b.instanceId);
-		const bounded = formatPeerIdentityBounded(long, [long, other], 64);
-		expect(bounded.length).toBeLessThanOrEqual(64);
-		expect(bounded).toContain(`[${long.instanceId.slice(0, 8)}]`);
+		expect(formatPeerIdentityBounded(a, [a, b], 64)).toBe(`same [${a.instanceId.slice(0, 8)}]`);
 	});
 
-	test("a unique name is bounded without a ref", () => {
+	test("a long shared name falls back to the bare ref, which is a usable target", () => {
+		const name = "x".repeat(120);
+		const long = peer(name, "aaaa1111bbbb2222cccc3333dddd4444");
+		const other = peer(name, "bbbb2222cccc3333dddd4444eeee5555");
+		const bounded = formatPeerIdentityBounded(long, [long, other], 64);
+		// `name... [ref]` would not resolve (the resolver needs the whole
+		// registered name), and two long names can truncate to the same
+		// text, so the ref is the only form that still targets the peer.
+		expect(bounded).toBe("aaaa1111");
+	});
+
+	test("a unique name that fits is printed bare", () => {
+		const a = peer("alpha", "aaaa1111bbbb2222cccc3333dddd4444");
+		expect(formatPeerIdentityBounded(a, [a], 64)).toBe("alpha");
+	});
+
+	test("a unique name that does not fit falls back to the bare ref", () => {
 		const long = peer("y".repeat(120), "aaaa1111bbbb2222cccc3333dddd4444");
-		const bounded = formatPeerIdentityBounded(long, [long], 64);
-		expect(bounded.length).toBeLessThanOrEqual(64);
-		expect(bounded).not.toContain("[");
+		expect(formatPeerIdentityBounded(long, [long], 64)).toBe("aaaa1111");
 	});
 });
 
 describe("targetSafeRefs", () => {
 	test("a peer with no safe prefix falls back to its full instance id", () => {
-		// Every prefix of `a` is a prefix of `b`'s instance id, so no prefix
-		// of `a` is a usable ref; the full id is the only target left.
-		const a = peer("alpha", "0123456789");
-		const b = peer("beta", "0123456789abcdef");
+		// Two valid 32-character ids sharing their first 31 characters:
+		// every prefix of `a` is a prefix of `b`'s id, and `b` is NAMED
+		// with `a`'s full id, so no prefix of `a` is a usable ref.
+		const a = peer("alpha", "a".repeat(31) + "0");
+		const b = peer(a.instanceId, "a".repeat(31) + "1");
 		const refs = targetSafeRefs([a, b]);
 		expect(refs.get(a.instanceId)).toBe(a.instanceId);
-		expect(refs.get(b.instanceId)).toBe("0123456789a");
+		expect(refs.get(b.instanceId)).toBe(b.instanceId);
 	});
 });
 

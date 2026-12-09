@@ -14,8 +14,8 @@
 // never has to remember to ask. Both read the same registry, but only
 // one of them decides what the model is told.
 
-import { boundedText } from "../../lib/output-limits.ts";
-import { formatPeerIdentity } from "./display-identity.ts";
+import { boundedText, cutByGrapheme } from "../../lib/output-limits.ts";
+import { formatPeerIdentityBounded } from "./display-identity.ts";
 
 /**
  * The minimum this module needs to know about a peer.
@@ -101,9 +101,17 @@ function clean(text: string): string {
  * qualified with the ref a `peer` call would accept.
  */
 function describePeer(peer: PresencePeer, participants: readonly PresencePeer[]): string {
-	const name = clean(formatPeerIdentity(peer, participants)) || peer.id.slice(0, 8);
-	return `${name} (${clean(peer.cwd)})`;
+	// The identity and the path are bounded BEFORE the line is: a
+	// line-level cut can land inside `name [ref]` and drop the ref that
+	// makes the name a usable target.
+	const name = clean(formatPeerIdentityBounded(peer, participants, MAX_IDENTITY_CHARS)) || peer.id.slice(0, 8);
+	return `${name} (${clean(cutByGrapheme(peer.cwd, MAX_CWD_CHARS))})`;
 }
+
+/** How long one peer's identity may be before the ref is printed alone. */
+const MAX_IDENTITY_CHARS = 64;
+/** How much of a peer's directory is shown. */
+const MAX_CWD_CHARS = 40;
 
 /** How long a presence line may be before it is cut. */
 const MAX_LINE_CHARS = 600;
@@ -324,7 +332,10 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 			pending.delete(id);
 			lastEventAt.set(id, at);
 			announced.set(id, change.kind);
-			if (change.kind === "joined") reportJoined.push(change.peer);
+			// Report the peer as it is NOW, not as it was when the change was
+			// first seen: a name or cwd may have changed during the settle
+			// window, and the line must describe the live peer.
+			if (change.kind === "joined") reportJoined.push(seen.get(change.peer.id) ?? change.peer);
 			else reportLeft.push(change.peer);
 		}
 		if (reportJoined.length === 0 && reportLeft.length === 0) return;

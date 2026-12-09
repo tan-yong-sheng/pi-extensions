@@ -64,19 +64,14 @@ function livePeerSuffix(
 	budget = MAX_REFUSAL_LENGTH,
 ): string {
 	if (!livePeers || livePeers.length === 0) return "";
-	const set = participants ?? livePeers;
-	const shown = livePeers.slice(0, MAX_LISTED_PEERS).map((peer) => {
-		// Only control and format characters are removed. Printable Unicode
-		// is kept as-is: a session named "equipe" is a valid peer name
-		// (`cleanName` preserves it), and replacing it with "?" would list
-		// a name the reader cannot actually target.
-		//
-		// The bound applies to the NAME, never to the whole identity: a
-		// qualified name carries a ref, and cutting the string can drop the
-		// ref that makes the entry a usable target.
-		const cleaned = { ...peer, name: peer.name.replace(UNSAFE_ECHO_CHARS, "?") };
-		return formatPeerIdentityBounded(cleaned, set, MAX_PEER_NAME_LENGTH);
-	});
+	// Names are sanitized BEFORE the identity is computed, for every
+	// participant: shared-name detection compares names, so cleaning only
+	// the listed peer would hide a collision with an uncleaned one.
+	const clean = (p: DisplayPeer): DisplayPeer => ({ ...p, name: p.name.replace(UNSAFE_ECHO_CHARS, "?") });
+	const set = (participants ?? livePeers).map(clean);
+	const shown = livePeers.slice(0, MAX_LISTED_PEERS).map((peer) =>
+		formatPeerIdentityBounded(clean(peer), set, MAX_PEER_NAME_LENGTH),
+	);
 	const rest = livePeers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";
 	// The list is a convenience; the accepted forms are the part that
