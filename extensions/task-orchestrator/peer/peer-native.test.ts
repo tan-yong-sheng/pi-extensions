@@ -15,6 +15,7 @@ import {
 	MAX_FRAME_BYTES,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	codePointLength,
 	encodeFrame,
 	frameReader,
 	isHello,
@@ -92,6 +93,25 @@ describe("protocol", () => {
 		expect(isMessage({ v: 1, type: "message", requestId: "r1", messageId: "m1", text: "", summary: "", sentAt: 1 })).toBe(false);
 		expect(isResponse({ v: 1, type: "response", requestId: "r1", ok: true, status: "accepted" })).toBe(true);
 		expect(isResponse({ v: 1, type: "response", requestId: "r1", ok: "yes", status: "accepted" })).toBe(false);
+	});
+
+	test("the summary cap is counted in code points, not UTF-16 units", () => {
+		const frame = (summary: string) => ({
+			v: 1,
+			type: "message",
+			requestId: "r1",
+			messageId: "m1",
+			text: "hi",
+			summary,
+			sentAt: 1,
+		});
+		// 200 astral characters are 200 code points but 400 UTF-16 units.
+		expect(isMessage(frame("😀".repeat(200)))).toBe(true);
+		expect(isMessage(frame("😀".repeat(201)))).toBe(false);
+		// A requested summary over the cap is clamped by code point, so an
+		// astral pair is never cut in half.
+		expect(messageSummary("body", "😀".repeat(250))).toHaveLength(400);
+		expect(codePointLength(messageSummary("body", "😀".repeat(250)))).toBe(200);
 	});
 
 	test("wire v2: hello accepts v1 and v2, notify is v2-only", () => {

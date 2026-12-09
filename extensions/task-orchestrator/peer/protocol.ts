@@ -59,6 +59,11 @@ export const HEARTBEAT_MS = 30_000;
 
 /** Longest one-line status a notify frame may carry (ADR-0011). */
 export const NOTIFY_STATUS_MAX_CHARS = 200;
+
+/** Longest summary a message may carry, in Unicode code points. The schema,
+ * `messageSummary`, the wire validator and the persisted-row read all use
+ * this one value, so their cap cannot drift. */
+export const MAX_SUMMARY_CODE_POINTS = 200;
 /** Largest timestamp a Date can hold: anything past it throws in
  * toISOString() and would take the peer listing down. */
 export const MAX_TIMESTAMP_MS = 8_640_000_000_000_000;
@@ -226,7 +231,7 @@ export function cleanName(value?: string) {
 }
 
 export function messageSummary(text: string, requested?: string) {
-	return cleanLine(requested || text.split(/\r?\n/, 1)[0] || "message", 200) || "message";
+	return cleanLine(requested || text.split(/\r?\n/, 1)[0] || "message", MAX_SUMMARY_CODE_POINTS) || "message";
 }
 
 export function short(value: string, length = 8) {
@@ -368,7 +373,7 @@ export function isMessage(value: unknown): value is MessageFrame {
 		typeof frame.summary === "string" &&
 		isWellFormedText(frame.summary) &&
 		!!frame.summary.trim() &&
-		codePointLength(frame.summary) <= 200 &&
+		codePointLength(frame.summary) <= MAX_SUMMARY_CODE_POINTS &&
 		typeof frame.sentAt === "number" &&
 		Number.isSafeInteger(frame.sentAt)
 	);

@@ -127,6 +127,7 @@ import {
 	type TransportFilter,
 } from "./peer/unified-inbox.ts";
 import type { IncomingDetails } from "./peer/protocol.ts";
+import { MAX_SUMMARY_CODE_POINTS } from "./peer/protocol.ts";
 import { loadPeerRows } from "./peer/peer-rows.ts";
 import { firstLineSummary } from "./ui/overlay-layout.ts";
 import {
@@ -2390,7 +2391,7 @@ export default function (pi: ExtensionAPI) {
 				}),
 			),
 			message: Type.Optional(Type.String({ minLength: 1, description: "Plain-text message" })),
-			summary: Type.Optional(Type.String({ minLength: 1, maxLength: 400, description: "Optional one-line preview" })),
+			summary: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_SUMMARY_CODE_POINTS, description: "Optional one-line preview of the message, not a second message field" })),
 			id: Type.Optional(Type.String({ minLength: 1, description: "Outbox row id (outbox, retry, cancel)" })),
 			limit: Type.Optional(Type.Number({ minimum: 1, maximum: 50, description: "Rows to show (outbox, inbox); default 10" })),
 		}),
