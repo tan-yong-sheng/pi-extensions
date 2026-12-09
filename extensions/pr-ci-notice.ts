@@ -39,7 +39,7 @@ export type RunGh = AdvisoryGhRunner;
 
 /** Advisory `gh` runner on a short leash. Binary resolution and
  * PI_PR_GUARD_GH live in lib/gh-runner.ts. */
-export const defaultRunGh: RunGh = (args, cwd) => runAdvisoryGh(args, cwd);
+export const defaultRunGh: RunGh = (args, cwd, env) => runAdvisoryGh(args, cwd, env);
 
 /** The shell command a bash result came from. */
 export function bashCommand(event: { input?: unknown }): string | undefined {

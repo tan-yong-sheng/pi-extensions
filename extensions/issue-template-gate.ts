@@ -44,7 +44,7 @@ const CREATE_VALUE_FLAGS = new Set([
 	"-p", "--project", "-T", "--template", "-t", "--title", "--type",
 ]);
 
-async function defaultRunGh(
+export async function defaultRunGh(
 	args: string[],
 	cwd: string,
 	env?: Record<string, string>,

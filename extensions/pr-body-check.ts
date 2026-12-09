@@ -111,7 +111,7 @@ export type RunGh = AdvisoryGhRunner;
 /** Advisory `gh` runner on a short leash: a slow network must not delay the
  * create result. Binary resolution and PI_PR_GUARD_GH live in
  * lib/gh-runner.ts. */
-export const defaultRunGh: RunGh = (args, cwd) => runAdvisoryGh(args, cwd);
+export const defaultRunGh: RunGh = (args, cwd, env) => runAdvisoryGh(args, cwd, env);
 
 /** `gh pr create` prints the new PR's URL on stdout. */
 export function prFromCreateOutput(output: string): { number: number; slug: string; host: string } | undefined {
