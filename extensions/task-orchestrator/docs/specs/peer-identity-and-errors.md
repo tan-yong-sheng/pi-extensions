@@ -130,16 +130,15 @@ Six changes, all at the boundary, none touching the transport:
 
 ### Disambiguated rendering
 
-9. As an agent reading the `peer` listing, every row keeps the `name [ref]`
-   form it has today, so a ref stays discoverable for uniquely named peers
-   too, and the ref is long enough to distinguish peers whose first 8
-   instance-id characters also collide.
+9. As an agent reading the `peer` listing, every row keeps its existing
+   `name [ref]` form, with a ref long enough to distinguish it from every
+   live peer and any exact-name or task-id match that would intercept a bare
+   ref.
 10. As an agent reading the status header, the "This session:" line keeps
-    its `name [ref]` form, so my own ref is visible in the same place it is
-    today.
+    its existing `name [ref]` form and uses the same target-safe ref.
 11. As an agent reading a presence join line, a shared name arrives as
-    `name [ref]` and a unique name stays bare, so three sessions joining
-    together under one name are three distinct names in one line.
+    `name [ref]` and a unique, target-safe name stays bare, so sessions
+    joining together under one name remain distinct.
 12. As an agent reading a presence leave line, the departing peer is counted
     in the name set together with the remaining live peers and this
     session, so I can tell which same-named peer left.
@@ -147,24 +146,25 @@ Six changes, all at the boundary, none touching the transport:
     disambiguated against the other live peers and this session, so the
     snapshot is a usable address list.
 14. As an agent receiving a `peer-collision` write warning, the named
-    session carries a ref long enough to distinguish it when its name is
-    shared, so a session that did not write the file is never named as if it
-    had.
-15. As an agent reading a not-found refusal, the live-peer name list is
-    disambiguated the same way, so a name printed there is directly usable
-    as a target.
+    session carries a target-safe ref when needed, so a session that did not
+    write the file is never named as if it had.
+15. As an agent reading a not-found refusal, the live-peer name list uses
+    the same safe formatting rule, so a printed name remains a usable
+    target even when it resembles target syntax.
 16. As an agent reading an ambiguity refusal, every session candidate uses
-    `name [ref]` with a ref long enough to distinguish it, branch context
-    when available, and cwd, following ADR-0011.
+    `name [ref]`, even when its name is unique, with a ref that distinguishes
+    all candidates and branch context when available plus cwd, following
+    ADR-0011.
 17. As an agent receiving an inbound peer message, the header keeps the
     sender's name, session id and runtime ref it already carries, so a
     shared name is resolvable from the message itself.
-18. As a maintainer, the disambiguation rule lives in one function, so a new
+18. As a maintainer, one helper computes target-safe refs and identity
+    labels, while the ambiguity formatter always appends a ref, so a new
     surface cannot invent its own formatting.
-19. As a maintainer, whether a name is shared is computed from a participant
-    set that includes this session, listed peers, and the event peer where
-    relevant (such as a peer leaving), so disambiguation does not depend on
-    whether a surface's listing excludes self.
+19. As a maintainer, whether a name needs disambiguation is computed from a
+    participant set that includes this session, listed peers, and the event
+    peer where relevant (such as a peer leaving), so the result does not
+    depend on whether a surface's listing excludes self.
 
 ### Peer error surface
 
@@ -225,15 +225,38 @@ Six changes, all at the boundary, none touching the transport:
 40. As a maintainer, the delivery resolver keeps its own registry read and
     the route resolver keeps its own participant snapshot, so the
     consolidation does not merge two different facts into one.
+### Target-format edge cases
+
+41. As an agent whose peer name is `team [abcdef12]`, the name-only display
+    adds my ref, producing `team [abcdef12] [my-ref]`, so the resolver parses
+    the final suffix as my ref and preserves the full name.
+42. As an agent whose short ref collides with another peer's exact name or a
+    live numeric task id, my ref grows until it is a unique bare target; if
+    no such prefix exists by 32 characters, the full `name [ref]` form is
+    the required target and the bare ref is not advertised as usable.
+43. As an agent reading a child-task peer annotation, I see the same
+    target-safe ref as in the peer listing, so a ref collision cannot make
+    the child annotation route to another session.
+44. As an agent with an instance-id prefix `123abcde` when a live subagent's
+    name starts with `123abcde`, both the peer route and delivery resolver
+    choose the session prefix; an ambiguous session prefix stays an
+    ambiguity refusal rather than falling through to that subagent.
+45. As an agent targeting a bare numeric task id, the task id keeps its
+    existing precedence after exact session identities; adding an explicit
+    session `name [ref]` still targets that session.
+46. As an agent targeting a session name that itself resembles the
+    `name [ref]` form, the formatter appends one final ref and the shared
+    parser treats everything before that final ref as the exact session
+    name.
 
 ### Stale mail
 
-41. As an agent receiving a queued peer message, the appended authority text
+47. As an agent receiving a queued peer message, the appended authority text
     says the message may be stale and should be checked against current
     state before acting on it.
-42. As an agent receiving a fresh peer message, the same authority text
+48. As an agent receiving a fresh peer message, the same authority text
     applies, so there is one wording and no delivery-time branch.
-43. As a maintainer, the staleness sentence does not weaken the existing
+49. As a maintainer, the staleness sentence does not weaken the existing
     permission-laundering warning, and the two read as one authority
     paragraph.
 
@@ -254,26 +277,30 @@ leave the same fallback name on two peers, which the display rule handles.
 Explicit session names stay verbatim. Names remain fixed for the life of a
 registration; there is no rename path.
 
-**Display identity.** One exported helper takes a peer identity and the
-complete live participant set, including self, and returns the bare name
-when the name is unique in that set and `name [ref]` when it is shared. For
-a leave event the departing peer is part of the set even though it is no
-longer live. The ref is the shortest prefix of `instanceId`, starting at
-`peerRef`'s 8 characters, that distinguishes the peer from every other
-peer in the set that shares its name, extended one character at a time up
-to the full 32-character id; if the full id still collides, that is an
-integrity failure and the surface says so rather than printing two
-identical rows. Surfaces that print names without a guaranteed ref -
-presence join/leave/snapshot lines, `peer-collision` warnings, names in
-not-found refusals, and ambiguity candidates - use this helper. The `peer`
-listing and the "This session:" header keep their existing `name [ref]`
-form for every peer, but print the ref produced by the same
-shortest-distinguishing-prefix rule, so a ref stays discoverable for
-uniquely named peers and two same-name peers never print the same row.
-Structured `peer` results retain the full `instanceId` and the same usable
-ref. Ambiguity candidates use one formatter with branch context when
-available and cwd (ADR-0011); the route resolver may also list matching
-subagents.
+**Display identity and refs.** One exported `peerRefFor` helper takes a
+session and the complete participant set and computes the shortest
+instance-id prefix starting at 8 characters that uniquely identifies that
+session under the shared resolver's precedence. It extends one character
+at a time to avoid another live session's prefix, exact name, UUID or
+instance id, and a live bare numeric task id taking precedence. A full
+instance id is the last candidate; if even that is shadowed by an exact
+peer name or task id, the structured ref remains available for the qualified
+`name [ref]` form, and bare-ref use is explicitly unsafe. Every renderer
+uses this helper, including child-task annotations.
+
+The peer listing and "This session:" header keep their current
+`name [ref]` form for every peer. For presence, collision warnings and
+not-found lists, `formatPeerIdentity` prints a bare name only when it is
+unique in the participant set and does not match the reserved
+`name [hex-ref]` syntax; otherwise it appends the target-safe ref. A leave
+event includes the departing peer in that set even though it is no longer
+live. Ambiguity candidates use a separate `formatTargetCandidate` that
+always prints `name [ref]`, even for a unique name, and chooses refs that
+distinguish every session candidate. It adds branch context when available
+and cwd (ADR-0011); a route may also list matching subagents. The qualified
+parser consumes the final ` [ref]` suffix, preserving a literal name such
+as `team [abcdef12]` before it. Structured `peer` results retain the full
+`instanceId` and the target-safe ref.
 
 **Error surface.** The shared error helper takes the tool name, so `bg_task`
 keeps `bg_task error: ` and `peer` produces `peer error: `. Parameter
@@ -305,14 +332,22 @@ normalizes, because a queued row is a received message, not a request.
 Over-cap model input is a schema error in this change. The description says
 the field is a one-line preview.
 
-**Matching core.** One exported session-matching function in the shared
-resolver handles exact names, full UUIDs, full instance ids, `name [ref]`,
-instance-id prefixes, and exact-identifier precedence. Session participants
-carry cwd and Git context when available. Both route and delivery
-ambiguities use one formatter and the same `name [ref]`, branch-context,
-and cwd candidate form (ADR-0011); a route may also list matching
-subagents. Each resolver keeps its participant source, subagent matching,
-pruning, and not-found behavior.
+**Matching core and precedence.** One exported session-matching function
+in the shared resolver handles exact names, full UUIDs, full instance ids,
+`name [ref]`, instance-id prefixes, and exact-identifier precedence. Apply
+this order in both route and delivery paths: (1) exact session name, UUID,
+full instance id or qualified `name [ref]`; (2) an unprefixed numeric task
+id; (3) a matching session instance-id prefix; (4) an unprefixed subagent
+name stem. The `pueue:`-qualified task form is a subagent target after exact
+session identity matching. Thus a session prefix such as `123abcde` wins
+over a subagent stem such as `123abcde-agent`; if multiple sessions match,
+return the session ambiguity instead of falling through to the stem. An
+exact session name still beats a numeric task id. Session participants
+carry cwd and Git context when available. The session ambiguity formatter
+always prints each session candidate as `name [ref]` with branch context
+when available and cwd (ADR-0011); a route may also list matching
+subagents when the shared matcher finds no session target. Each resolver
+keeps its participant source, pruning, and not-found behavior.
 
 **Staleness sentence.** Added to `PEER_AUTHORITY`, so it rides on every
 inbound peer message through the existing single-append path. No new
@@ -322,21 +357,25 @@ delivery state, no timestamp arithmetic, no per-message branch.
 
 Three seams, all existing. No new harness.
 
-**Seam A - service and registry on a temp agent dir.** The
+**Seam A - service, registry and child ids on temp inputs.** The
 `peer-native.test.ts` pattern: two real services against a temp agent dir,
 plus `createPeerRegistry` for cases without sockets. Covers fallback-name
 selection and suffix growth, including the self-exclusion rule (stories
-1-8), listing and header rendering with discoverable refs (9-10), collision
-warnings (14), not-found lists (15), delivery matching (33-37, 40), and
-outbox rows read back from disk with an over-cap or blank summary
-normalized (31).
+1-8), listing and header rendering with target-safe refs (9-10), collision
+warnings (14), not-found lists (15), delivery matching and session-prefix
+versus subagent-stem precedence (33-40, 44-45), child-task annotations
+using the extended ref (43), and outbox rows read back from disk with an
+over-cap or blank summary normalized (31).
 
 **Seam B - presence, grammar, text and tool boundary.** `presence.test.ts`
 covers shared names on joins, snapshots, and leaves, including the local
 session and the departing peer in the comparison set (11-13, 19). Direct
-tests following `target-resolver.test.ts` cover matching precedence
-(33-40), the shared ambiguity prefix and candidate form with branch context
-and cwd (16, 37), and pure peer parameter validation (22-26). One test per
+tests following `target-resolver.test.ts` cover matching precedence,
+including session-prefix versus subagent-stem overlap in both route and
+control-channel paths (33-40, 44-46), the shared ambiguity prefix and
+always-qualified candidate form with branch context and cwd (16, 37), safe
+refs when names collide with target syntax or a task id (41-42, 46), and
+pure peer parameter validation (22-26). One test per
 registered tool (`bg_task` and `peer`) drives a failing call through the
 captured tool and asserts the error prefix, so the label cannot regress at
 the boundary (20-21).
