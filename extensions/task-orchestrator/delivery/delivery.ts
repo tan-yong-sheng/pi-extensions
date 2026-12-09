@@ -23,15 +23,12 @@
 // Tests drive the interface with scripted snapshots plus a scripted waiter;
 // no live daemon required.
 
-import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import {
-	GROUP,
-	bgTasksTmpDir,
 	isActiveState,
 	isActiveTask,
 	isFailedTask,
+	scopedStatePath,
 	taskState,
 	type PueueTask,
 } from "../model/task-state.ts";
@@ -175,13 +172,7 @@ export function fileRowStore<Row>(
 }
 
 function pendingFilePath(): string {
-	return join(
-		bgTasksTmpDir(),
-		`pending-${createHash("sha256")
-			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
-			.digest("hex")
-			.slice(0, 16)}.json`,
-	);
+	return scopedStatePath("pending");
 }
 
 /** The process singleton's stores: every durable side of delivery on disk.
@@ -245,13 +236,7 @@ export interface VanishTombstoneStore {
 }
 
 function vanishTombstonePath(): string {
-	return join(
-		bgTasksTmpDir(),
-		`vanished-${createHash("sha256")
-			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
-			.digest("hex")
-			.slice(0, 16)}.json`,
-	);
+	return scopedStatePath("vanished");
 }
 
 export function fileVanishTombstones(path: string = vanishTombstonePath()): VanishTombstoneStore {
@@ -298,13 +283,7 @@ function settledOutboxPath(): string {
 	// Explicit construction next to pendingFilePath (not a string-replace
 	// derivation): if the pending name ever changes, a replace-based path
 	// could silently collide and overwrite pending blobs on outbox save.
-	return join(
-		bgTasksTmpDir(),
-		`settled-${createHash("sha256")
-			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
-			.digest("hex")
-			.slice(0, 16)}.json`,
-	);
+	return scopedStatePath("settled");
 }
 export function fileSettledOutbox(path: string = settledOutboxPath()): RowStore<SettledOutboxEntry> {
 	return fileRowStore<SettledOutboxEntry>(
