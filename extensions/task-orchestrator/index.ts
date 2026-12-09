@@ -821,6 +821,8 @@ const peerControlBridge: PeerControlBridge = {
 			name: peer.name,
 			id: peer.id,
 			instanceId: peer.instanceId,
+			cwd: peer.cwd,
+			git: peer.git ?? null,
 		})),
 	send: async (target, message, sessionId) => {
 		const outbox = peerOutboxFor();
@@ -915,6 +917,8 @@ async function peerSendSubagentResult(
 		name: peer.name,
 		id: peer.id,
 		instanceId: peer.instanceId,
+		cwd: peer.cwd,
+		git: peer.git ?? null,
 	}));
 	// Agent names come from the registry, not from Pueue, so they still
 	// recognise a run's stem while the subagent list is down.

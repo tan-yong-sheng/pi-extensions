@@ -994,6 +994,32 @@ describe("peer service end to end", () => {
 		await expect(attempt).rejects.toThrow(/Valid targets/);
 	});
 
+	test("a peer named pueue:42 is not reachable by the bare reserved target", async () => {
+		const dir = tempDir("peer-e2e-reserved-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const named = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "pueue:42", cwd: "/tmp" }, host: host("pueue:42", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await named.stop();
+		});
+		await a.start();
+		await named.start();
+
+		// The bare form is reserved for a subagent run, so the delivery
+		// service refuses it as a peer name (spec story 50).
+		await expect(a.send({ target: "pueue:42", text: "hi" })).rejects.toThrow(/No live peer matches/);
+		expect(received).toHaveLength(0);
+
+		// The qualified form still reaches the peer.
+		const peer = a.list().find((candidate) => candidate.name === "pueue:42")!;
+		const receipt = await a.send({ target: `pueue:42 [${peer.instanceId.slice(0, 8)}]`, text: "hello by ref" });
+		expect(["accepted", "submitted", "queued"]).toContain(receipt.status);
+		await Bun.sleep(50);
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("hello by ref");
+	});
+
 	test("inbound refuse drops messages with a receipt", async () => {
 		const dir = tempDir("peer-e2e-refuse-");
 		const received: IncomingDetails[] = [];

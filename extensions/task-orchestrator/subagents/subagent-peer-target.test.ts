@@ -85,6 +85,18 @@ describe("routePeerControlTarget", () => {
 		expect(route).toEqual({ kind: "subagent", taskId: 42 });
 	});
 
+	test("a peer named pueue:42 is not matched by the bare reserved target", () => {
+		const named = { name: "pueue:42", id: "pueue-42-id", instanceId: "e".repeat(32) };
+		const route = routePeerControlTarget("pueue:42", participants({ tasks: [], sessions: [...SESSIONS, named] }));
+		expect(route.kind).toBe("unknown");
+	});
+
+	test("the qualified name [ref] form still routes a pueue:-named peer", () => {
+		const named = { name: "pueue:42", id: "pueue-42-id", instanceId: "e".repeat(32) };
+		const route = routePeerControlTarget(`pueue:42 [${"e".repeat(8)}]`, participants({ tasks: [], sessions: [...SESSIONS, named] }));
+		expect(route).toEqual({ kind: "session", session: named });
+	});
+
 	test("an unknown target returns unknown with a reason", () => {
 		const route = routePeerControlTarget("nothing-here", participants());
 		expect(route.kind).toBe("unknown");

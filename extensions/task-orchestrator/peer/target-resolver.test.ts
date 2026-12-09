@@ -178,6 +178,77 @@ describe("subagent targets", () => {
 	});
 });
 
+describe("one target grammar precedence", () => {
+	test("a numeric task id wins over a session instance-id prefix", () => {
+		// alice's instance id starts with digits, so "8915bd41" is both a
+		// session prefix and could be read as a task id. The task id is
+		// checked first only when the target is all digits; a hex prefix is
+		// not numeric, so the prefix still resolves to the session.
+		const resolved = resolveTarget(alice.instanceId.slice(0, 8), participants());
+		expect(resolved.kind).toBe("session");
+	});
+
+	test("an all-digit task id beats a session prefix that is not a name", () => {
+		const numeric = subagent({ taskId: 7 });
+		const resolved = resolveTarget("7", participants({ subagents: [subagent(), numeric] }));
+		expect(resolved.kind).toBe("subagent");
+		if (resolved.kind !== "subagent") return;
+		expect(resolved.subagent.taskId).toBe(7);
+	});
+
+	test("a session prefix wins over a subagent stem", () => {
+		// "01a22246" is alice's instance-id prefix and also a prefix of no
+		// agent name here; the point is the prefix tier runs before the
+		// stem tier, so a stem that happens to be hex resolves to the
+		// session, not the run.
+		const hexStem = subagent({ taskId: 99, agentName: "01a22246-deep" });
+		const resolved = resolveTarget("01a22246", participants({ subagents: [subagent(), hexStem] }));
+		expect(resolved.kind).toBe("session");
+	});
+
+	test("a prefix matching two sessions is an ambiguity, never a stem", () => {
+		const twin = session({
+			name: "twin",
+			id: "twin-1111-2222-3333-444455556666",
+			instanceId: `${alice.instanceId.slice(0, 12)}ffffffffffffffffffffffff`,
+		});
+		const hexStem = subagent({ taskId: 99, agentName: "01a22246" });
+		const resolved = resolveTarget(alice.instanceId.slice(0, 8), participants({ sessions: [alice, twin], subagents: [subagent(), hexStem] }));
+		expect(resolved.kind).toBe("unknown");
+		if (resolved.kind !== "unknown") return;
+		expect(resolved.reason).toContain("Ambiguous session");
+		expect(resolved.candidates.length).toBe(2);
+	});
+});
+
+describe("reserved pueue: namespace", () => {
+	const namedPeer = session({ name: "pueue:42", id: "pueue-42-1111-2222-3333-444455556666", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" });
+
+	test("a bare pueue: target never matches a peer of that name", () => {
+		const resolved = resolveTarget("pueue:42", participants({ sessions: [namedPeer], subagents: [] }));
+		expect(resolved.kind).toBe("unknown");
+	});
+
+	test("a pueue: task id still resolves to the subagent", () => {
+		const resolved = resolveTarget("pueue:42", participants({ sessions: [namedPeer] }));
+		expect(resolved.kind).toBe("subagent");
+		if (resolved.kind !== "subagent") return;
+		expect(resolved.subagent.taskId).toBe(42);
+	});
+
+	test("the qualified name [ref] form still reaches the peer", () => {
+		const resolved = resolveTarget(`pueue:42 [${namedPeer.instanceId.slice(0, 8)}]`, participants({ sessions: [namedPeer], subagents: [] }));
+		expect(resolved.kind).toBe("session");
+		if (resolved.kind !== "session") return;
+		expect(resolved.session.name).toBe("pueue:42");
+	});
+
+	test("the full instance id still reaches the peer", () => {
+		const resolved = resolveTarget(namedPeer.instanceId, participants({ sessions: [namedPeer], subagents: [] }));
+		expect(resolved.kind).toBe("session");
+	});
+});
+
 describe("helpers", () => {
 	test("targetRef is the first eight characters of the instance id", () => {
 		expect(targetRef(alice.instanceId)).toBe(alice.instanceId.slice(0, 8));

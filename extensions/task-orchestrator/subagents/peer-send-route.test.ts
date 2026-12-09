@@ -100,4 +100,18 @@ describe("routePeerSendTarget", () => {
 	test("an agent-name stem with the list available keeps the peer path when nothing matches", () => {
 		expect(routePeerSendTarget("sco", participants({ subagents: [], agentNames: ["scout"] }))).toEqual({ kind: "peer" });
 	});
+
+	test("a peer named pueue:42 is not matched by the bare reserved target", () => {
+		const named = [{ name: "pueue:42", id: "pueue-42-0000-0000-0000-000000000000", instanceId: "d".repeat(32) }];
+		const route = routePeerSendTarget("pueue:42", participants({ sessions: named, subagents: [] }));
+		// Reserved for a run: with no matching subagent it is refused, not
+		// delivered to the peer that happens to carry the name.
+		expect(route.kind).toBe("refused");
+	});
+
+	test("the qualified name [ref] form still routes a pueue:-named peer to the peer path", () => {
+		const named = [{ name: "pueue:42", id: "pueue-42-0000-0000-0000-000000000000", instanceId: "d".repeat(32) }];
+		const route = routePeerSendTarget(`pueue:42 [${"d".repeat(8)}]`, participants({ sessions: named, subagents: [] }));
+		expect(route).toEqual({ kind: "peer" });
+	});
 });

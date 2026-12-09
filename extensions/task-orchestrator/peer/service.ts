@@ -42,7 +42,6 @@ import {
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import {
-	ambiguityError,
 	notifyFrame,
 	notifyInboxRow,
 	notifyNote,
@@ -54,6 +53,7 @@ import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
 import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
+import { ambiguousSessionReason, matchSession, sessionCandidates } from "./target-resolver.ts";
 
 /** What arrived for this session and what became of it. The peer
  * counterpart of the subagent control inbox. */
@@ -756,25 +756,32 @@ export function createPeerService(opts: {
 		// reader chases a peer that is gone.
 		registry.pruneDeadPeers(processAlive);
 		const peers = registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
-		const named = /^(.*\S)\s+\[([0-9a-f]{6,32})\]$/.exec(wanted);
-		// Exact identifiers win over prefixes: session names and short refs are both hex,
-		// so a bare 8-char name must not be mistaken for an instanceId prefix.
-		const exact = peers.filter((peer) => {
-			if (named) return peer.name === named[1] && peer.instanceId.startsWith(named[2]);
-			return peer.name === wanted || peer.id === wanted || peer.instanceId === wanted;
-		});
-		const matches =
-			exact.length > 0
-				? exact
-				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
-		if (matches.length === 0) {
-			// Self is a naming participant, never a listed live peer.
-			return { error: notFoundRefusal(wanted, peers, [...peers, selfPeer()]) };
+		// Session matching is the shared core (peer/target-resolver.ts), so
+		// the delivery path and the route resolver agree on every target
+		// form. The delivery service matches sessions only: it never
+		// resolves task ids or subagent stems, and a bare `pueue:` target
+		// never matches a peer name.
+		// The git probe is deferred to an ambiguity: it runs a git process
+		// per registered peer, and an exact target never needs the branch.
+		const sessions = peers.map((peer) => ({
+			name: peer.name,
+			id: peer.id,
+			instanceId: peer.instanceId,
+			cwd: peer.cwd,
+		}));
+		// Self is a naming participant, never a listed live peer.
+		const participants = [...peers, selfPeer()];
+		const match = matchSession(wanted, sessions);
+		if (match.kind === "one") {
+			const peer = peers.find((candidate) => candidate.instanceId === match.session.instanceId);
+			return peer ? { peer } : { error: notFoundRefusal(wanted, peers, participants) };
 		}
-		if (matches.length > 1) {
-			return { error: ambiguityError(matches, host.gitContext, [...peers, selfPeer()]) };
+		if (match.kind === "many") {
+			// The git probe runs only here, for the ambiguous candidates.
+			const candidates = sessionCandidates(match.sessions, (cwd) => (cwd ? (host.gitContext?.(cwd) ?? null) : null));
+			return { error: ambiguousSessionReason(candidates) };
 		}
-		return { peer: matches[0] };
+		return { error: notFoundRefusal(wanted, peers, participants) };
 	}
 
 	async function send(options: SendOptions): Promise<SendReceipt> {
