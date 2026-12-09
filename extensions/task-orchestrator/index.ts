@@ -2014,7 +2014,12 @@ export default function (pi: ExtensionAPI) {
 			}
 		};
 		bindInboundPeer();
-		const peerName = ctx.sessionManager.getSessionName() ?? (sessionId ? sessionId.slice(0, 8) : "pi");
+		// A name the user set is theirs: it is never rewritten to make it
+		// unique. The session-id prefix stands in for a name when there is
+		// none, and it is derived - the registry adds a discriminator when
+		// another live peer already holds it (peer/fallback-name.ts).
+		const chosenName = ctx.sessionManager.getSessionName();
+		const peerName = chosenName ?? (sessionId ? sessionId.slice(0, 8) : "pi");
 		const previousPeer = peerService;
 		peerService = createPeerService({
 			agentDir: getAgentDir(),
@@ -2022,6 +2027,7 @@ export default function (pi: ExtensionAPI) {
 				id: sessionId ?? `pi-${Date.now().toString(36)}`,
 				name: peerName,
 				cwd: process.cwd(),
+				nameExplicit: chosenName !== null && chosenName !== undefined,
 			},
 			host: {
 				name: peerName,

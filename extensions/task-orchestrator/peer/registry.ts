@@ -27,6 +27,7 @@ import {
 	validInstance,
 	validId,
 } from "./protocol.ts";
+import { deriveFallbackName } from "./fallback-name.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -137,6 +138,13 @@ export type PeerRegistry = {
 	newToken(): string;
 	readPeer(instanceId: string): Peer | null;
 	registeredPeers(): Peer[];
+	/** The name this session registers under.
+	 *
+	 * A name the user chose is kept verbatim. A derived name (the
+	 * session-id prefix) gets a discriminator when another live peer
+	 * already holds it, so two sessions started in the same uuidv7 bucket
+	 * do not register the same name. */
+	registrationName(): string;
 	writeRegistration(peer: Peer): void;
 	removePeer(peer: Pick<Peer, "instanceId">): void;
 	pruneDeadPeers(isAlive: (pid: number) => boolean): void;
@@ -153,22 +161,37 @@ export function createPeerRegistry(opts: {
 	uid?: number;
 	/** Root for ephemeral runtime state; defaults to <tmp>/pi-bg-tasks. */
 	tmpRoot?: string;
-	session: { id: string; instanceId?: string; name: string; cwd: string; pid: number };
+	session: {
+		id: string;
+		instanceId?: string;
+		name: string;
+		cwd: string;
+		pid: number;
+		/** False when `name` is a session-id prefix rather than a name the
+		 * user chose. A derived name gets a discriminator when another
+		 * live peer already holds it; a chosen name is never rewritten. */
+		nameExplicit?: boolean;
+	};
 }): PeerRegistry {
 	const platform = opts.platform ?? process.platform;
 	const uid = opts.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
 	const paths = peerPaths(opts.agentDir, platform, uid, opts.tmpRoot ?? bgTasksTmpDir());
+	const instanceId = opts.session.instanceId ?? randomUUID().replaceAll("-", "");
+	if (!validInstance(instanceId)) {
+		throw new DeliveryError("invalid_instance", `session instanceId must be 32 lowercase hex chars`);
+	}
 	const self = {
 		id: opts.session.id,
-		instanceId: opts.session.instanceId ?? randomUUID().replaceAll("-", ""),
+		instanceId,
 		name: opts.session.name,
 		cwd: opts.session.cwd,
 		pid: opts.session.pid,
 		startedAt: Date.now(),
 	};
-	if (!validInstance(self.instanceId)) {
-		throw new DeliveryError("invalid_instance", `session instanceId must be 32 lowercase hex chars`);
-	}
+	// The registered name may differ from the requested one: a derived name
+	// gains a discriminator when another live peer already holds it. The
+	// registry owns the derivation, so `self.name` is the requested name and
+	// `registrationName()` is the name actually published.
 
 	return {
 		paths,
@@ -220,6 +243,24 @@ export function createPeerRegistry(opts: {
 				if (peer) peers.push(peer);
 			}
 			return peers;
+		},
+
+		registrationName(): string {
+			// A chosen name is the user's choice and is never rewritten.
+			if (opts.session.nameExplicit !== false) return opts.session.name;
+			// A derived name is checked against live peers only: a dead
+			// session's name is reusable, and this session's own earlier
+			// registration never counts as a collision.
+			this.pruneDeadPeers(processAlive);
+			const taken = (name: string): boolean =>
+				this.registeredPeers().some(
+					(peer) => peer.name === name && peer.instanceId !== self.instanceId && peer.id !== self.id,
+				);
+			return deriveFallbackName({
+				base: opts.session.name,
+				instanceId: self.instanceId,
+				isTaken: taken,
+			});
 		},
 
 		writeRegistration(peer: Peer): void {
