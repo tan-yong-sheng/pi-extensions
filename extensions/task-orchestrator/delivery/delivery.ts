@@ -125,6 +125,55 @@ export interface PendingStore {
 	save(entries: PendingEntry[]): void;
 }
 
+/**
+ * A JSON-file store of rows, with one shape for every owned file.
+ *
+ * All three durable stores (pending, settled outbox, vanish tombstones)
+ * read a JSON array and write it back, and all three are best-effort: a
+ * read that fails yields no rows, and a write that fails is swallowed
+ * because the poll fallback still covers delivery. Sharing one
+ * implementation keeps that behaviour identical across the three, and
+ * leaves one place to change if the on-disk format ever moves.
+ */
+export interface RowStore<Row> {
+	load(): Row[];
+	save(entries: Row[]): void;
+}
+
+/**
+ * Build a file-backed row store.
+ *
+ * `validate` decides which parsed rows are usable; a row that fails it is
+ * dropped rather than trusted, because these files are written by a
+ * process that may have been killed mid-write. `beforeSave` runs on each
+ * row before it is written.
+ */
+export function fileRowStore<Row>(
+	path: string,
+	validate: (row: unknown) => row is Row,
+	beforeSave?: (row: Row) => void,
+): RowStore<Row> {
+	return {
+		load(): Row[] {
+			try {
+				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+				if (!Array.isArray(parsed)) return [];
+				return parsed.filter(validate);
+			} catch {
+				return [];
+			}
+		},
+		save(entries: Row[]): void {
+			try {
+				if (beforeSave) for (const entry of entries) beforeSave(entry);
+				writeFileSync(path, JSON.stringify(entries), "utf8");
+			} catch {
+				// Best-effort: the poll fallback still covers delivery.
+			}
+		},
+	};
+}
+
 function pendingFilePath(): string {
 	return join(
 		bgTasksTmpDir(),
@@ -150,28 +199,12 @@ export function processDelivery(options: Omit<DeliveryOptions, "store" | "outbox
 }
 
 export function filePendingStore(path: string = pendingFilePath()): PendingStore {
-	return {
-		load(): PendingEntry[] {
-			try {
-				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-				if (!Array.isArray(parsed)) return [];
-				return parsed.filter(
-					(e): e is PendingEntry =>
-						!!e && typeof e === "object" && Number.isSafeInteger((e as PendingEntry).id),
-				);
-			} catch {
-				return [];
-			}
-		},
-		save(entries: PendingEntry[]): void {
-			try {
-				for (const entry of entries) stripDormant(entry as Record<string, unknown>);
-				writeFileSync(path, JSON.stringify(entries), "utf8");
-			} catch {
-				// Pending is best-effort; the poll fallback still covers delivery.
-			}
-		},
-	};
+	return fileRowStore<PendingEntry>(
+		path,
+		(e): e is PendingEntry =>
+			!!e && typeof e === "object" && Number.isSafeInteger((e as PendingEntry).id),
+		(entry) => stripDormant(entry as Record<string, unknown>),
+	);
 }
 
 export function memoryPendingStore(seed: PendingEntry[] = []): PendingStore {
@@ -222,34 +255,14 @@ function vanishTombstonePath(): string {
 }
 
 export function fileVanishTombstones(path: string = vanishTombstonePath()): VanishTombstoneStore {
-	return {
-		load(): VanishTombstone[] {
-			try {
-				const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-				if (!Array.isArray(parsed)) return [];
-				return parsed.filter(
-					(e): e is VanishTombstone => {
-						if (!e || typeof e !== "object") return false;
-						const row = e as VanishTombstone;
-						if (typeof row.sessionId !== "string" || !Number.isSafeInteger(row.numericId)) return false;
-						if (!Number.isSafeInteger(row.runSeq) || !Number.isFinite(row.at)) return false;
-						if (row.vanishedSeq !== undefined && !Number.isSafeInteger(row.vanishedSeq)) return false;
-						return true;
-					},
-				);
-			} catch {
-				return [];
-			}
-		},
-		save(entries: VanishTombstone[]): void {
-			try {
-				writeFileSync(path, JSON.stringify(entries), "utf8");
-			} catch {
-				// Tombstones are best-effort; without them the old
-				// single-process vanish→Success path still applies.
-			}
-		},
-	};
+	return fileRowStore<VanishTombstone>(path, (e): e is VanishTombstone => {
+		if (!e || typeof e !== "object") return false;
+		const row = e as VanishTombstone;
+		if (typeof row.sessionId !== "string" || !Number.isSafeInteger(row.numericId)) return false;
+		if (!Number.isSafeInteger(row.runSeq) || !Number.isFinite(row.at)) return false;
+		if (row.vanishedSeq !== undefined && !Number.isSafeInteger(row.vanishedSeq)) return false;
+		return true;
+	});
 }
 
 export function memoryVanishTombstones(seed: VanishTombstone[] = []): VanishTombstoneStore {
@@ -293,31 +306,12 @@ function settledOutboxPath(): string {
 			.slice(0, 16)}.json`,
 	);
 }
-export function fileSettledOutbox(path: string = settledOutboxPath()): {
-	load(): SettledOutboxEntry[];
-	save(entries: SettledOutboxEntry[]): void;
-} {
-	return {
-		load(): SettledOutboxEntry[] {
-			try {
-				const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-				if (!Array.isArray(parsed)) return [];
-				return parsed.filter(
-					(e): e is SettledOutboxEntry =>
-						!!e && typeof e === 'object' && Number.isSafeInteger((e as SettledOutboxEntry).numericId),
-				);
-			} catch {
-				return [];
-			}
-		},
-		save(entries: SettledOutboxEntry[]): void {
-			try {
-				writeFileSync(path, JSON.stringify(entries), 'utf8');
-			} catch {
-				// Outbox is best-effort; the poll fallback still covers delivery.
-			}
-		},
-	};
+export function fileSettledOutbox(path: string = settledOutboxPath()): RowStore<SettledOutboxEntry> {
+	return fileRowStore<SettledOutboxEntry>(
+		path,
+		(e): e is SettledOutboxEntry =>
+			!!e && typeof e === "object" && Number.isSafeInteger((e as SettledOutboxEntry).numericId),
+	);
 }
 export function memorySettledOutbox(seed: SettledOutboxEntry[] = []): {
 	load(): SettledOutboxEntry[];

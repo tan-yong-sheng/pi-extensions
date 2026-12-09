@@ -13,14 +13,14 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { onBashCommand } from "./lib/bash-tool-call.ts";
-import { runGh } from "./lib/gh-runner.ts";
+import {
+  runAdvisoryGh,
+  runGh,
+  type AdvisoryGhResult,
+} from "./lib/gh-runner.ts";
 import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 
-export interface GhResult {
-	ok: boolean;
-	stdout: string;
-	stderr: string;
-}
+export type GhResult = AdvisoryGhResult;
 
 export type GhRunner = (
 	args: string[],
@@ -51,12 +51,7 @@ async function defaultRunGh(
 ): Promise<GhResult> {
 	// Shared runner keeps PATH-first binary resolution and the
 	// PI_PR_GUARD_GH override in one place (lib/gh-runner.ts).
-	const result = await runGh(args, cwd, {
-		timeoutMs: 5000,
-		maxBuffer: 1024 * 1024,
-		env,
-	});
-	return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
+	return runAdvisoryGh(args, cwd, env);
 }
 
 function isPrefixCommand(token: string): boolean {

@@ -14,11 +14,10 @@
 // write races between two dispatches of the same session are tolerable — a
 // lost name only degrades a refusal to "unknown target", never a delivery.
 
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
-import { GROUP, bgTasksTmpDir } from "../model/task-state.ts";
+import { scopedStatePath } from "../model/task-state.ts";
 
 /** Names kept per session: far above any real fan-out, bounds the file. */
 const MAX_NAMES_PER_SESSION = 256;
@@ -29,13 +28,7 @@ type SessionNames = { names: string[]; at: number };
 type RunNamesFile = Record<string, SessionNames>;
 
 function runNamesPath(): string {
-	return join(
-		bgTasksTmpDir(),
-		`runnames-${createHash("sha256")
-			.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
-			.digest("hex")
-			.slice(0, 16)}.json`,
-	);
+	return scopedStatePath("runnames");
 }
 
 function loadAll(path: string): RunNamesFile {
