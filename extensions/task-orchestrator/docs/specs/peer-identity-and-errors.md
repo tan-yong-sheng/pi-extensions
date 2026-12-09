@@ -19,10 +19,10 @@ smaller gap:
 1. **Fallback display names can collide.** An unnamed session registers
    `sessionId.slice(0, 8)`. Pi session ids are uuidv7, so the first 8 hex
    characters are the top 32 timestamp bits; sessions in the same aligned
-   65.536-second bucket get the same fallback name. 34 fallback names
-   collided across 30 days of session files, all within one uuidv7 bucket.
-   Multi-agent bursts can therefore start several sessions with the same
-   name.
+   65.536-second bucket get the same fallback name. Across the last 30 days
+   of session files, 34 fallback names each collided, covering 73 sessions
+   in 34 distinct uuidv7 buckets. Multi-agent bursts can therefore start
+   several sessions with the same name.
 
 2. **Peer identity is rendered inconsistently.** The `peer` listing already
    includes a ref on every row. Presence join/leave/snapshot lines and
