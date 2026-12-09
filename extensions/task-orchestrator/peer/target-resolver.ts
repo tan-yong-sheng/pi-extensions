@@ -147,13 +147,28 @@ export function matchSession(target: string, sessions: readonly SessionParticipa
 }
 
 function sessionCandidate(session: SessionParticipant): TargetCandidate {
-	return {
-		kind: "session",
-		name: session.name,
-		ref: targetRef(session.instanceId),
-		...(session.cwd ? { cwd: session.cwd } : {}),
-		...(session.git ? { branch: session.git.branch, head: session.git.head } : {}),
-	};
+	return sessionCandidates([session])[0]!;
+}
+
+/**
+ * Build the ambiguity candidates for sessions. `gitFor` is asked only for
+ * the sessions that are actually ambiguous, so an exact match never pays
+ * for a git probe; a session that already carries `git` keeps it.
+ */
+export function sessionCandidates(
+	sessions: readonly SessionParticipant[],
+	gitFor?: (cwd: string | undefined) => GitContext | null,
+): TargetCandidate[] {
+	return sessions.map((session) => {
+		const git = session.git ?? (session.cwd ? (gitFor?.(session.cwd) ?? null) : null);
+		return {
+			kind: "session",
+			name: session.name,
+			ref: targetRef(session.instanceId),
+			...(session.cwd ? { cwd: session.cwd } : {}),
+			...(git ? { branch: git.branch, head: git.head } : {}),
+		};
+	});
 }
 
 function subagentCandidate(subagent: SubagentParticipant): TargetCandidate {
@@ -169,9 +184,9 @@ function subagentCandidate(subagent: SubagentParticipant): TargetCandidate {
  * apart without opening each one. */
 export function formatTargetCandidate(candidate: TargetCandidate): string {
 	if (candidate.kind === "subagent") return `subagent ${candidate.taskId}`;
-	const branch = candidate.branch !== undefined ? ` ${candidate.branch ?? "detached"}@${(candidate.head ?? "").slice(0, 8)}` : "";
+	const branch = candidate.branch !== undefined ? ` ${cleanLine(candidate.branch ?? "detached", 80)}@${(candidate.head ?? "").slice(0, 8)}` : "";
 	const cwd = candidate.cwd ? ` cwd=${cleanLine(candidate.cwd, 120)}` : "";
-	return `${candidate.name} [${candidate.ref}]${branch}${cwd}`;
+	return `${cleanLine(candidate.name, 64)} [${candidate.ref}]${branch}${cwd}`;
 }
 
 /** The ambiguity refusal both surfaces share (spec story 37). */
@@ -250,13 +265,24 @@ function resolveSubagent(rest: string, subagents: readonly SubagentParticipant[]
  * Exact session identities win over task ids, numeric task ids win over
  * session prefixes, and session prefixes win over agent-name stems.
  */
-export function resolveTarget(target: string, participants: ParticipantSet): ResolvedTarget {
+export type ResolveTargetOptions = {
+	/**
+	 * Which session forms may match. "all" (default) is the full grammar;
+	 * "exact" keeps only the explicit exact identities and the exact bare
+	 * name, so a caller that has not loaded its task list cannot be
+	 * answered by an instance-id prefix that a task id outranks.
+	 */
+	sessionForms?: "all" | "exact";
+};
+
+export function resolveTarget(target: string, participants: ParticipantSet, options: ResolveTargetOptions = {}): ResolvedTarget {
 	const wanted = target.trim().replace(/^@/, "");
 	if (!wanted) return unknown("Target is required");
 
 	const sessions = participants.sessions;
 	const subagents = participants.subagents ?? [];
 	const tiers = sessionTiers(wanted, sessions);
+	const prefixes = options.sessionForms === "exact" ? [] : tiers.prefix;
 
 	// (1) Explicit exact session identity.
 	if (tiers.explicit.length === 1) return { kind: "session", session: tiers.explicit[0]! };
@@ -283,8 +309,8 @@ export function resolveTarget(target: string, participants: ParticipantSet): Res
 
 	// (5) A session instance-id prefix. Several matches are an ambiguity,
 	// never a fall-through to a stem.
-	if (tiers.prefix.length === 1) return { kind: "session", session: tiers.prefix[0]! };
-	if (tiers.prefix.length > 1) return ambiguous(tiers.prefix.map(sessionCandidate));
+	if (prefixes.length === 1) return { kind: "session", session: prefixes[0]! };
+	if (prefixes.length > 1) return ambiguous(prefixes.map(sessionCandidate));
 
 	// (6) An unprefixed subagent name stem.
 	const stem = wanted.toLowerCase();

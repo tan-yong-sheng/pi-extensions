@@ -49,6 +49,21 @@ describe("routePeerControlTarget", () => {
 		expect(route).toEqual({ kind: "subagent", taskId: 42 });
 	});
 
+	test("a numeric session prefix yields to a task id with the same digits", () => {
+		// The control channel resolves sessions before it reads the task
+		// list, so the session pass must not answer an instance-id prefix:
+		// the full pass applies task-id-before-prefix.
+		const numeric = { name: "numeric", id: "numeric-id", instanceId: "12345678aaaabbbbccccddddeeeeffff" };
+		const route = routePeerControlTarget("12345678", participants({ tasks: [task(12345678, "scout")], sessions: [...SESSIONS, numeric] }));
+		expect(route).toEqual({ kind: "subagent", taskId: 12345678 });
+	});
+
+	test("a numeric session prefix still resolves when no task claims it", () => {
+		const numeric = { name: "numeric", id: "numeric-id", instanceId: "12345678aaaabbbbccccddddeeeeffff" };
+		const route = routePeerControlTarget("12345678", participants({ sessions: [...SESSIONS, numeric] }));
+		expect(route).toEqual({ kind: "session", session: numeric });
+	});
+
 	test("an agent-name stem with the task list unavailable is unlisted, not unknown", () => {
 		const route = routePeerControlTarget("sco", participants({ tasksUnavailable: true, agentNames: ["scout", "reviewer"] }));
 		expect(route.kind).toBe("unlisted");

@@ -42,12 +42,15 @@ normalization, the frame construction and the rendering; `service.ts`
 only stores and forwards.
 
 **Ambiguity names branch and cwd.** `resolveTarget`'s ambiguous branch
-delegates to `ambiguityError`, which renders each candidate as
-`name [ref] branch@head cwd=...`. The branch comes from the host's
-`gitContext` seam (`peer/git-context.ts`), a cached synchronous
-`git rev-parse` probe with a 30s TTL, so a listing never spawns one git
-per peer per row. When the cwd is not a repository the branch is simply
-absent and the cwd still distinguishes the candidates.
+delegates to `ambiguousSessionReason` in `peer/target-resolver.ts`, the
+one formatter both the route resolver and the delivery service share. It
+renders each candidate as `name [ref] branch@head cwd=...`. The branch
+comes from the host's `gitContext` seam (`peer/git-context.ts`), a
+cached synchronous `git rev-parse` probe with a 30s TTL. The delivery
+service asks for it only once a target is already ambiguous, so an
+exact match never pays for a git process per registered peer. When the
+cwd is not a repository the branch is simply absent and the cwd still
+distinguishes the candidates.
 
 ## Consequences
 
