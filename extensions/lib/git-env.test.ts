@@ -110,11 +110,14 @@ describe("runGitIn", () => {
   it.skipIf(!hasGit)("reports a put-down child as a failure, not a success", async () => {
     // `close` hands back a null code when the child died on a signal. Reading
     // that as 0 would make a killed `git diff` look like a complete answer.
+    // The child ignores SIGTERM, so the SIGKILL escalation is what reaps it;
+    // killGraceMs shortens that grace so the test proves the escalation
+    // without waiting the production 5 s.
     const bin = mkdtempSync(join(tmpdir(), "ge-kill-"));
     dirs.push(bin);
     writeFileSync(join(bin, "git"), '#!/bin/sh\ntrap "" TERM\nexec sleep 30\n', { mode: 0o755 });
     const res = await withEnv({ GIT_BIN: join(bin, "git") }, () =>
-      runGitIn(tmpdir(), ["status"], { timeout: 100 }),
+      runGitIn(tmpdir(), ["status"], { timeout: 100, killGraceMs: 150 }),
     );
     expect(res.killed).toBe(true);
     expect(res.code).not.toBe(0);
