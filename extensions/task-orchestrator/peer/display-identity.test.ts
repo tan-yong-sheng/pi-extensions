@@ -9,9 +9,11 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	formatPeerIdentity,
+	formatPeerIdentityBounded,
 	formatTargetCandidate,
 	peerRefFor,
 	REF_BASE_LENGTH,
+	targetSafeRefs,
 	withSafeRefs,
 	type DisplayPeer,
 } from "./display-identity.ts";
@@ -99,11 +101,47 @@ describe("formatTargetCandidate", () => {
 	});
 
 	test("candidates stay distinguishable when their short refs collide", () => {
+		// Same name AND same 8-character prefix: only the refs can tell the
+		// candidates apart, so this fails if the ref stops growing.
 		const a = peer("alpha", "aaaa1111bbbb2222cccc3333dddd4444");
-		const b = peer("beta", "aaaa1111cccc2222dddd3333eeee5555");
+		const b = peer("alpha", "aaaa1111cccc2222dddd3333eeee5555");
 		const first = formatTargetCandidate(a, [a, b]);
 		const second = formatTargetCandidate(b, [a, b]);
 		expect(first).not.toBe(second);
+		expect(first).toBe("alpha [aaaa1111b]");
+		expect(second).toBe("alpha [aaaa1111c]");
+	});
+});
+
+describe("formatPeerIdentityBounded", () => {
+	test("a long shared name keeps its ref when the name is bounded", () => {
+		const a = peer("same", "aaaa1111bbbb2222cccc3333dddd4444");
+		const b = peer("same", "bbbb2222cccc3333dddd4444eeee5555");
+		const name = "x".repeat(120);
+		const long = peer(name, a.instanceId);
+		const other = peer(name, b.instanceId);
+		const bounded = formatPeerIdentityBounded(long, [long, other], 64);
+		expect(bounded.length).toBeLessThanOrEqual(64);
+		expect(bounded).toContain(`[${long.instanceId.slice(0, 8)}]`);
+	});
+
+	test("a unique name is bounded without a ref", () => {
+		const long = peer("y".repeat(120), "aaaa1111bbbb2222cccc3333dddd4444");
+		const bounded = formatPeerIdentityBounded(long, [long], 64);
+		expect(bounded.length).toBeLessThanOrEqual(64);
+		expect(bounded).not.toContain("[");
+	});
+});
+
+describe("targetSafeRefs", () => {
+	test("a peer with no safe prefix falls back to its full instance id", () => {
+		// Every prefix of `a` is a prefix of `b`'s instance id, so no prefix
+		// of `a` is a usable ref; the full id is the only target left.
+		const a = peer("alpha", "0123456789");
+		const b = peer("beta", "0123456789abcdef");
+		const refs = targetSafeRefs([a, b]);
+		expect(refs.get(a.instanceId)).toBe(a.instanceId);
+		expect(refs.get(b.instanceId)).toBe("0123456789a");
 	});
 });
 

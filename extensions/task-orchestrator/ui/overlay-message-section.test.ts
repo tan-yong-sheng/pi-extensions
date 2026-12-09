@@ -84,7 +84,7 @@ const queued = (count: number, rows = 2): PeerMessages => ({
 		count,
 		rows: Array.from({ length: rows }, (_, index) => ({
 			messageId: `q-${index}`,
-			from: { name: "beta", ref: "a1b2" },
+			from: { name: "beta", ref: "a1b2", instanceId: "inst-beta" },
 			summary: `queued ${index}`,
 			text: `queued ${index}`,
 			createdAt: 1_700_000_000_000 + index,

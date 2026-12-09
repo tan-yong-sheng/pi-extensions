@@ -34,7 +34,7 @@ import { basename, resolve } from "node:path";
 
 import { processAlive, type PeerRegistry } from "./registry.ts";
 import { boundedText } from "../../lib/output-limits.ts";
-import { formatPeerIdentity } from "./display-identity.ts";
+import { formatPeerIdentityBounded } from "./display-identity.ts";
 
 /** One published write. */
 export type WriteEntry = {
@@ -345,7 +345,10 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 				const minutes = Math.max(0, Math.round((at - hit.ts) / 60_000));
 				const age = minutes === 0 ? "just now" : `${minutes}min ago`;
 				options.warn(
-					`peer-collision: session "${displayPeerName(formatPeerIdentity(peer, participants))}" wrote ${displayPath(absolute)} ${age} — re-read before overwriting`,
+					// The bound applies to the name, not the whole identity: a
+					// qualified name carries the ref that makes it a target, and
+					// cutting the string can drop it.
+					`peer-collision: session "${displayPeerName(formatPeerIdentityBounded(peer, participants, 80))}" wrote ${displayPath(absolute)} ${age} — re-read before overwriting`,
 				);
 				const call = calls.get(toolCallId);
 				if (call) {

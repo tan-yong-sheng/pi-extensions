@@ -20,7 +20,7 @@ function snapshot(overrides: Partial<PeerInbox["pending"]> = {}): PeerInbox {
 		pending: {
 			count: 1,
 			rows: [
-				{ messageId: "m-1", from: { name: "beta", ref: "def456" }, summary: "hello from beta", text: "hello from beta", createdAt: 1_700_000_000_000, held: false },
+				{ messageId: "m-1", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "hello from beta", text: "hello from beta", createdAt: 1_700_000_000_000, held: false },
 			],
 			...overrides,
 		},

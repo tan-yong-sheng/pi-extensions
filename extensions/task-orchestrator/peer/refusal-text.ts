@@ -5,7 +5,7 @@
 // teaches the accepted grammar instead of only the failure.
 
 import { cutByGrapheme } from "../../lib/output-limits.ts";
-import { formatPeerIdentity, type DisplayPeer } from "./display-identity.ts";
+import { formatPeerIdentityBounded, type DisplayPeer } from "./display-identity.ts";
 
 /** The accepted target forms, named once so every refusal teaches the
  * same grammar. */
@@ -69,11 +69,13 @@ function livePeerSuffix(
 		// Only control and format characters are removed. Printable Unicode
 		// is kept as-is: a session named "equipe" is a valid peer name
 		// (`cleanName` preserves it), and replacing it with "?" would list
-		// a name the reader cannot actually target. The identity is the one
-		// a `peer` call accepts, so a shared name is qualified with its ref.
-		const printable = formatPeerIdentity(peer, set).replace(UNSAFE_ECHO_CHARS, "?");
-		const cut = cutByGrapheme(printable, MAX_PEER_NAME_LENGTH);
-		return cut === printable ? cut : `${cut}...`;
+		// a name the reader cannot actually target.
+		//
+		// The bound applies to the NAME, never to the whole identity: a
+		// qualified name carries a ref, and cutting the string can drop the
+		// ref that makes the entry a usable target.
+		const cleaned = { ...peer, name: peer.name.replace(UNSAFE_ECHO_CHARS, "?") };
+		return formatPeerIdentityBounded(cleaned, set, MAX_PEER_NAME_LENGTH);
 	});
 	const rest = livePeers.length - shown.length;
 	const tail = rest > 0 ? `, +${rest} more` : "";

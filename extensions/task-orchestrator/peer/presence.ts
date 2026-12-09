@@ -141,11 +141,13 @@ export function formatEvents(
 	left: readonly PresencePeer[],
 	maxInline = DEFAULT_MAX_INLINE,
 	self?: PresencePeer | null,
+	live: readonly PresencePeer[] = [],
 ): string {
 	const parts: string[] = [];
-	// A peer that left still participates: a name it shared with one that
-	// joined must be qualified on both lines.
-	const participants = [...joined, ...left, ...(self ? [self] : [])];
+	// A peer that left still participates, and so does every peer that
+	// stayed: a name shared with one of them must be qualified on both
+	// lines, or the event prints a bare name that is ambiguous.
+	const participants = [...live, ...joined, ...left, ...(self ? [self] : [])];
 	const name = (label: string, peers: readonly PresencePeer[]): void => {
 		if (peers.length === 0) return;
 		const shown = peers.slice(0, maxInline).map((peer) => describePeer(peer, participants));
@@ -326,7 +328,7 @@ export function createPeerPresence(options: PeerPresenceOptions): PeerPresence {
 			else reportLeft.push(change.peer);
 		}
 		if (reportJoined.length === 0 && reportLeft.length === 0) return;
-		await say(formatEvents(reportJoined, reportLeft, maxInline, currentSelf()));
+		await say(formatEvents(reportJoined, reportLeft, maxInline, currentSelf(), peers));
 	}
 
 	function stop(): void {

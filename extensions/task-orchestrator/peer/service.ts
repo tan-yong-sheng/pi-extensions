@@ -40,7 +40,7 @@ import {
 	type PeerStatus,
 	type PublicPeer,
 } from "./protocol.ts";
-import { createPeerRegistry, peerRef, processAlive, type PeerRegistry } from "./registry.ts";
+import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import {
 	ambiguityError,
 	notifyFrame,
@@ -71,7 +71,10 @@ export type PeerInbox = {
 		count: number;
 		rows: Array<{
 			messageId: string;
-			from: { name: string; ref: string };
+			/** The sender's instance id: the ref alone is only 8 characters
+			 * and two peers can share that prefix, so a viewer correlates
+			 * the row by the full id. */
+			from: { name: string; ref: string; instanceId: string };
 			summary: string;
 			/** Full body, so a held row is readable before it is delivered. */
 			text: string;
@@ -767,7 +770,10 @@ export function createPeerService(opts: {
 				? exact
 				: peers.filter((peer) => /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted));
 		if (matches.length === 0) {
-			return { error: notFoundRefusal(wanted, [...peers, selfPeer()]) };
+			// `peers` excludes this session, which `resolveTarget` cannot
+			// address either: it is a participant for naming only, never a
+			// listed live peer.
+			return { error: notFoundRefusal(wanted, peers, [...peers, selfPeer()]) };
 		}
 		if (matches.length > 1) {
 			return { error: ambiguityError(matches, host.gitContext, [...peers, selfPeer()]) };
@@ -872,7 +878,7 @@ export function createPeerService(opts: {
 		const lines: string[] = [];
 		const rows = peers ?? list();
 		if (current) {
-			const selfRef = peerRefFor(selfPeer(), [...rows, selfPeer()]) ?? peerRef(registry.self.instanceId);
+			const selfRef = peerRefFor(selfPeer(), [...rows, selfPeer()]) ?? registry.self.instanceId;
 			lines.push(
 				`This session: ${cleanName(current.name)} [${selfRef}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
 			);
@@ -893,11 +899,14 @@ export function createPeerService(opts: {
 
 	function inbox(limit = 10): PeerInbox {
 		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
+		// The self ref is shown as `you: <ref>` and must be a usable target,
+		// so it is computed against the same live set `list()` publishes.
+		const live = list();
 		return {
 			self: {
 				name: current ? cleanName(current.name) : cleanName(host.name),
 				instanceId: registry.self.instanceId,
-				ref: peerRef(registry.self.instanceId),
+				ref: peerRefFor(selfPeer(), [...live, selfPeer()]) ?? registry.self.instanceId,
 				phase,
 				inbound,
 				latched: stopped,
@@ -907,7 +916,7 @@ export function createPeerService(opts: {
 				count: pending.length,
 				rows: pending.slice(0, rows).map((row) => ({
 					messageId: row.frame.messageId,
-					from: { name: row.sender.name, ref: row.sender.ref },
+					from: { name: row.sender.name, ref: row.sender.ref, instanceId: row.sender.instanceId },
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,

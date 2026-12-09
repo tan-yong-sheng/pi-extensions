@@ -26,6 +26,8 @@
 // lists only the other peers does not get a different answer than a
 // surface that lists everything.
 
+import { cutByGrapheme } from "../../lib/output-limits.ts";
+
 /** A peer as the identity helpers see it. */
 export type DisplayPeer = {
 	/** The registered name. */
@@ -88,15 +90,16 @@ export function peerRefFor(peer: DisplayPeer, others: readonly DisplayPeer[]): s
  * The ref for every peer in a set, keyed by instance id.
  *
  * The set is the participant set: this session, the listed peers, and
- * where relevant the peer an event is about. A peer whose no prefix is
- * safe falls back to the base ref: the qualified `name [ref]` form stays
- * usable, and the bare ref is then a best effort rather than a promise.
+ * where relevant the peer an event is about.
+ *
+ * A peer whose no prefix is safe falls back to its full instance id: the
+ * base prefix was rejected for a reason, so printing it would name a ref
+ * that is not a usable target.
  */
 export function targetSafeRefs(participants: readonly DisplayPeer[]): Map<string, string> {
 	const refs = new Map<string, string>();
 	for (const peer of participants) {
-		const ref = peerRefFor(peer, participants);
-		refs.set(peer.instanceId, ref ?? peer.instanceId.slice(0, REF_BASE_LENGTH));
+		refs.set(peer.instanceId, peerRefFor(peer, participants) ?? peer.instanceId);
 	}
 	return refs;
 }
@@ -137,6 +140,32 @@ export function formatPeerIdentity(peer: DisplayPeer, participants: readonly Dis
 	const ref = peerRefFor(peer, others);
 	// No safe prefix: the full instance id still makes a usable target.
 	return `${peer.name} [${ref ?? peer.instanceId}]`;
+}
+
+/**
+ * `formatPeerIdentity` with the name bounded to `maxChars`, keeping the
+ * ref whole.
+ *
+ * A qualified identity is `name [ref]`, and the ref is the part that makes
+ * the name addressable. Bounding the whole string can cut the ref off, so
+ * this bounds the name and leaves the ref intact.
+ */
+export function formatPeerIdentityBounded(
+	peer: DisplayPeer,
+	participants: readonly DisplayPeer[],
+	maxChars: number,
+): string {
+	const others = participants.filter((other) => other.instanceId !== peer.instanceId);
+	const shared = others.some((other) => other.name === peer.name);
+	if (!shared && !RESERVED_NAME.test(peer.name)) return boundName(peer.name, maxChars);
+	const ref = peerRefFor(peer, others) ?? peer.instanceId;
+	return `${boundName(peer.name, maxChars - ` [${ref}]`.length)} [${ref}]`;
+}
+
+/** A name cut to `maxChars`, with an ellipsis when it was cut. */
+function boundName(name: string, maxChars: number): string {
+	if (name.length <= maxChars) return name;
+	return `${cutByGrapheme(name, Math.max(1, maxChars - 3))}...`;
 }
 
 /**

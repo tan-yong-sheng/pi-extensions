@@ -246,7 +246,7 @@ describe("PeerRows cache and pane", () => {
 					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
 					pending: {
 						count: 1,
-						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2c3d4" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
+						rows: [{ messageId: "q-1", from: { name: "beta", ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" }, summary: "queued work", text: "queued work", createdAt: 1_700_000_000_000, held: false }],
 					},
 					admission: { senders: 0, seen: 0, outboundBudget: 0 },
 					recent: [],

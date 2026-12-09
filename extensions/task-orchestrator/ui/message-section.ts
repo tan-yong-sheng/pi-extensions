@@ -37,6 +37,10 @@ export type MessageRow = {
 	text: string;
 	/** Delivery state, e.g. accepted, pending, dropped. */
 	state: string;
+	/** Inbound rows: the sender's instance id. The wire ref is only 8
+	 * characters and two peers can share that prefix, so a pane correlates
+	 * the row by the full id. */
+	senderInstanceId?: string;
 };
 
 /** How many durable outbox rows the pane renders. The outbox grows for
@@ -123,12 +127,13 @@ function buildMessageRows(messages: PeerMessages): MessageRow[] {
 	for (const row of inbox?.pending.rows ?? []) {
 		rows.push({
 			direction: "in",
-			id: `pending:${row.from.ref}:${row.messageId}`,
+			id: `pending:${row.from.instanceId}:${row.messageId}`,
 			at: row.createdAt,
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
 			state: row.held ? "held" : "queued",
+			senderInstanceId: row.from.instanceId,
 		});
 	}
 
@@ -213,12 +218,13 @@ export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
 	for (const row of messages.inbox?.pending.rows ?? []) {
 		rows.push({
 			direction: "in",
-			id: `pending:${row.from.ref}:${row.messageId}`,
+			id: `pending:${row.from.instanceId}:${row.messageId}`,
 			at: row.createdAt,
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
 			state: row.held ? "held" : "queued",
+			senderInstanceId: row.from.instanceId,
 		});
 	}
 	for (const row of messages.outbox ?? []) {
