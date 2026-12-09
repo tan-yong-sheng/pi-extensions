@@ -59,6 +59,8 @@ const GIT_NO_PROMPT_ENV: Record<string, string> = {
 
 const IDLE_GRACE_MS = 100;
 const EXIT_SETTLE_BOUND_MS = 1_000;
+/** How long a SIGTERM'd child gets before the SIGKILL escalation. */
+const KILL_GRACE_MS = 5_000;
 export const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 export interface BoundedExecResult extends ExecResult {
@@ -111,6 +113,10 @@ export function fixtureEnv(
 export interface GitRunOptions {
   signal?: AbortSignal;
   timeout?: number;
+  /** How long a SIGTERM'd child gets before SIGKILL, in ms. Defaults to
+   * KILL_GRACE_MS; the seam exists so a test can prove the escalation
+   * without paying the production grace in wall time. */
+  killGraceMs?: number;
 }
 
 export interface RunGitOptions extends GitRunOptions {
@@ -218,7 +224,7 @@ export function runIn(
         } catch {
           // Already gone.
         }
-      }, 5_000);
+      }, options.killGraceMs ?? KILL_GRACE_MS);
     };
 
     const done = (code: number | null): void => {
