@@ -340,8 +340,3 @@ export function processAlive(pid: number): boolean {
 		return (error as NodeJS.ErrnoException).code === "EPERM";
 	}
 }
-
-/** `basename`-style short ref shown to users: first 8 chars of instanceId. */
-export function peerRef(instanceId: string) {
-	return instanceId.slice(0, 8);
-}

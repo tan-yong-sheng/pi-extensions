@@ -15,7 +15,7 @@
 // one of them decides what the model is told.
 
 import { boundedText, cutByGrapheme } from "../../lib/output-limits.ts";
-import { formatPeerIdentityBounded } from "./display-identity.ts";
+import { formatPeerIdentityBounded, shortRef } from "./display-identity.ts";
 
 /**
  * The minimum this module needs to know about a peer.
@@ -104,7 +104,7 @@ function describePeer(peer: PresencePeer, participants: readonly PresencePeer[])
 	// The identity and the path are bounded BEFORE the line is: a
 	// line-level cut can land inside `name [ref]` and drop the ref that
 	// makes the name a usable target.
-	const name = clean(formatPeerIdentityBounded(peer, participants, MAX_IDENTITY_CHARS)) || peer.id.slice(0, 8);
+	const name = clean(formatPeerIdentityBounded(peer, participants, MAX_IDENTITY_CHARS)) || shortRef(peer.id);
 	return `${name} (${clean(cutByGrapheme(peer.cwd, MAX_CWD_CHARS))})`;
 }
 

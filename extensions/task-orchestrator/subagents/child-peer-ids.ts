@@ -6,6 +6,7 @@
 // child, and the task listing shows each child's peer id (#222).
 
 import { taskMetadata } from "../model/task-label.ts";
+import { shortRef } from "../peer/display-identity.ts";
 import type { PueueTask } from "../model/task-state.ts";
 import { readRunIdentity, type RunIdentity } from "./run-identity.ts";
 
@@ -53,7 +54,7 @@ export function collectChildPeerIds(options: {
 			taskId: task.id,
 			agentName,
 			peerName: identity.name,
-			peerRef: identity.instanceId.slice(0, 8),
+			peerRef: shortRef(identity.instanceId),
 			instanceId: identity.instanceId,
 		});
 	}
