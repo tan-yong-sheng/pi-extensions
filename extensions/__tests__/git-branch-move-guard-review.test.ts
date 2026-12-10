@@ -412,3 +412,18 @@ describe("an orphan creation", () => {
     );
   });
 });
+
+describe("a .exe command spelling must not bypass the guard", () => {
+  it("recognises git.exe as git", () => {
+    // The guard read `git.exe` as an unknown command, so `git.exe switch
+    // feat` matched no branch move and slipped past a guard that
+    // `git switch feat` does not.
+    expect(targetOf("git switch feat")).toBe("feat");
+    expect(targetOf("git.exe switch feat")).toBe("feat");
+  });
+
+  it("recognises a .exe path spelling too", () => {
+    expect(targetOf("/usr/bin/git switch feat")).toBe("feat");
+    expect(targetOf("/usr/bin/git.exe switch feat")).toBe("feat");
+  });
+});

@@ -5,6 +5,7 @@
 // feature extensions do not depend horizontally on each other.
 
 import { isAbsolute, resolve } from "node:path";
+import { base } from "./shell-command-name.ts";
 import { splitTokens } from "./shell-tokenize.ts";
 
 /**
@@ -92,11 +93,12 @@ export interface CwdState {
  * from exactly this answer, so a divergent second copy would make the tracked
  * cwd (and therefore which repo a guard looks up) disagree with the caller's
  * own gate. That gate is what decides whether a guarded command is blocked.
+ *
+ * Re-exported from `shell-command-name.ts`, which owns it: `rtk-command`
+ * needs the same answer, and it sits on the other side of an import chain
+ * that would otherwise close into a cycle through this module.
  */
-export function base(cmd: string): string {
-  const b = cmd.split("/").pop() ?? cmd;
-  return b.endsWith(".exe") ? b.slice(0, -4) : b;
-}
+export { base };
 
 /** True when a token carries shell syntax the scanner cannot resolve: a
  * substitution, glob, or expansion the shell fills in at run time. */

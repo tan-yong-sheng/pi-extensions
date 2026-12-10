@@ -1,4 +1,4 @@
-import { base } from "./git-command.ts";
+import { base } from "./shell-command-name.ts";
 
 /**
  * `rtk` is a token-saving proxy the Pi `rtk` extension prepends to a
