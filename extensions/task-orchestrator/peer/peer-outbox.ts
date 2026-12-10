@@ -60,6 +60,16 @@ export type PeerOutboundRow = {
 	/** When this session claimed the row for sending. A fresh claim blocks
 	 * other sessions from sending the same row. */
 	claimedAt?: number;
+	/** The instance id the transport resolved the target to, recorded on a
+	 * successful attempt. The target text is only a spelling the sender
+	 * typed; peers join and leave, so a name or a short ref that was unique
+	 * at send time can name two peers later. This is the identity the send
+	 * actually reached, and it is what a per-peer view must match on. */
+	resolvedInstanceId?: string;
+	/** The session id behind that instance. A peer restart keeps the session
+	 * id and changes the instance id, so a pane that only knew the instance
+	 * would lose every row it sent before the restart. */
+	resolvedPeerId?: string;
 	createdAt: number;
 	updatedAt: number;
 };
@@ -75,6 +85,10 @@ export type PeerSendResult = {
 	messageId?: string;
 	error?: string;
 	retryable: boolean;
+	/** The peer the target resolved to, when the transport knows it. */
+	resolvedInstanceId?: string;
+	/** The session id behind that instance (stable across a restart). */
+	resolvedPeerId?: string;
 };
 
 export interface PeerTransport {
@@ -215,6 +229,12 @@ function coerceRow(value: unknown): PeerOutboundRow | undefined {
 		nextAttemptAt: typeof value.nextAttemptAt === "number" ? value.nextAttemptAt : undefined,
 		claimedAt: typeof value.claimedAt === "number" ? value.claimedAt : undefined,
 		owner: typeof value.owner === "string" && value.owner ? value.owner : undefined,
+		resolvedInstanceId: typeof value.resolvedInstanceId === "string" && value.resolvedInstanceId
+			? value.resolvedInstanceId
+			: undefined,
+		resolvedPeerId: typeof value.resolvedPeerId === "string" && value.resolvedPeerId
+			? value.resolvedPeerId
+			: undefined,
 		createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
 		updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
 	};
@@ -473,6 +493,13 @@ export class PeerOutbox {
 			row.nextAttemptAt = outcome.nextAttemptAt;
 			row.lastError = outcome.reason;
 			row.messageId = result.messageId ?? row.messageId;
+			// Only a send the transport accepted names a peer. A refused or
+			// uncertain outcome reached nobody, so it must not claim an
+			// identity even if a transport reports one.
+			if (outcome.state === "sent" || outcome.state === "confirmed") {
+				row.resolvedInstanceId = result.resolvedInstanceId ?? row.resolvedInstanceId;
+				row.resolvedPeerId = result.resolvedPeerId ?? row.resolvedPeerId;
+			}
 			row.claimedAt = undefined;
 			row.updatedAt = this.now();
 			finalRow = { ...row };

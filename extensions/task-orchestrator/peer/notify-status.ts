@@ -94,15 +94,3 @@ export function peerCandidate(
 	const identity = formatTargetCandidate(peer, participants);
 	return `${identity}${branch} cwd=${cleanLine(peer.cwd, 120)}`;
 }
-
-export function ambiguityError(
-	matches: Peer[],
-	gitContext: ((cwd: string) => GitContext | null) | undefined,
-	participants?: readonly DisplayPeer[],
-): string {
-	const set = participants ?? matches;
-	const candidates = matches
-		.map((peer) => peerCandidate(peer, gitContext?.(peer.cwd), set))
-		.join(", ");
-	return `Ambiguous session; use name [ref]: ${candidates}`;
-}

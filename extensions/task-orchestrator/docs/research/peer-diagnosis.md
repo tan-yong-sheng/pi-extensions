@@ -135,17 +135,22 @@ session read the failure as a *git* lookup ("not on the remote, not in local ref
 as a valid object") — i.e. it fell back to `git rev-parse` because the peer refusal did
 not say "this is not a peer".
 
-There are also **two** resolvers: the private `resolveTarget` in `peer/service.ts:733`
-and the exported one in `peer/target-resolver.ts`. They have drifted; the tool path uses
-`target-resolver.ts`, the legacy private one is still reachable from `service.send`.
+There were also **two** resolvers: the private `resolveTarget` in `peer/service.ts` and
+the exported one in `peer/target-resolver.ts`. They had drifted; the tool path used
+`target-resolver.ts`, and the legacy private one was still reachable from `service.send`
+with its own exact-then-prefix matching. Both now go through `matchSession`.
 
-**Fix (shipped in this PR):**
+**Fix (shipped):**
 - `notFoundRefusal` now takes the live peer names when the caller knows them and, for
   a git-shaped target, says plainly that it was **not** interpreted as a git object,
   names what peer targets look like, and lists who the reader could have meant:
   "`d08bff32` is not a live peer (peers are session ids like `01a2324f` or instance refs
   like `a1b2c3d4`). Live peers: …".
-- Collapse the two resolvers into `target-resolver.ts` (still open).
+- The two resolvers are collapsed: `peer/service.ts` `resolveTarget` is a thin wrapper
+  over `matchSession` in `peer/target-resolver.ts`, so the delivery path and the route
+  resolver run the same tiers (`sessionTiers`) in the same order. A bare `pueue:` target
+  is reserved for a run and never falls back to a peer name, while `name [ref]`, the
+  full uuid and the full instance id still reach a peer literally named `pueue:42`.
 - The git-ish hint is applied **after** peer resolution fails, never as an
   up-front shape rejection: session names and instance refs are also hex, so
   rejecting 7-40 hex targets up front would refuse real peers.
@@ -298,7 +303,7 @@ TTL — a TTL would expire a long-running but healthy task.
 | 2 | peer rows `activity=none` on every row | TP bug — FIXED | S |
 | 3 | Down does not wrap to top | TP bug — FIXED (PR #327) | S |
 | 6 | `pi.appendUsage()` unused | FP on a 1.8.0 host; needs 1.8.0 SDK (`index.ts` guards 1.6.0) | — |
-| 4 | peer-target error text + dual resolvers | TP UX | S |
+| 4 | peer-target error text + dual resolvers | TP UX — FIXED (one grammar in `target-resolver.ts`) | S |
 | 1 | `peer wait` | TP gap | M |
 | 8 | stall *monitoring* (not auto-kill) | TP feature | M |
 | 7 | stdin fix for hung subagents | TP root cause, fixed in this revision | — |

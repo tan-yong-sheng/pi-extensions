@@ -47,11 +47,12 @@ function taskRow(task: PueueTask, input: ListDocumentInput): DocRowInput {
 
 function peerSection(input: ListDocumentInput): DocSection {
 	const { theme, width, peers } = input;
-	const focusedRef = input.cursorId === undefined ? undefined : peers.find((row) => `peer:${row.ref}` === input.cursorId)?.ref;
+	const focusedInstanceId =
+		input.cursorId === undefined ? undefined : peers.find((row) => `peer:${row.instanceId}` === input.cursorId)?.instanceId;
 	return {
 		id: "peers",
 		title: peerSectionTitle(peers.length, theme),
-		rows: peerDocRows(peers, width, theme, focusedRef),
+		rows: peerDocRows(peers, width, theme, focusedInstanceId),
 	};
 }
 

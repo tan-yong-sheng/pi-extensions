@@ -36,8 +36,9 @@ export interface DocRow {
 	text: string;
 	/** Task id (kind === "task"). */
 	taskId?: number;
-	/** Peer ref (kind === "peer"). */
-	peerRef?: string;
+	/** Peer instance id (kind === "peer"). Stable across display-ref
+	 * changes, so the cursor keeps pointing at the same peer. */
+	peerInstanceId?: string;
 	/** Message row id (kind === "message"). */
 	messageId?: string;
 }
@@ -48,7 +49,7 @@ export interface DocRowInput {
 	title?: string;
 	text: string;
 	taskId?: number;
-	peerRef?: string;
+	peerInstanceId?: string;
 	messageId?: string;
 }
 
@@ -319,7 +320,7 @@ export function reconcileDocumentCursor(
 export interface DocumentSelection {
 	selected: number;
 	peerIndex: number;
-	selectedPeerRef: string | undefined;
+	selectedPeerInstanceId: string | undefined;
 	messagesFocused: boolean;
 	messagesSelectedId: string | undefined;
 }
@@ -333,7 +334,7 @@ export function selectionAnchorId(
 	if (selection.messagesFocused) {
 		return selection.messagesSelectedId ? `msg:${selection.messagesSelectedId}` : undefined;
 	}
-	if (selection.selectedPeerRef !== undefined) return `peer:${selection.selectedPeerRef}`;
+	if (selection.selectedPeerInstanceId !== undefined) return `peer:${selection.selectedPeerInstanceId}`;
 	const task = tasks[selection.selected];
 	return task ? `task:${task.id}` : undefined;
 }
@@ -344,25 +345,25 @@ export function selectionAnchorId(
 export function selectionFromRow(
 	row: DocRow | undefined,
 	tasks: readonly { id: number }[],
-	peers: readonly { ref: string }[],
+	peers: readonly { instanceId: string }[],
 	current: DocumentSelection,
 ): DocumentSelection | null {
 	if (!row) return null;
 	if (row.kind === "task" && row.taskId !== undefined) {
 		const idx = tasks.findIndex((task) => task.id === row.taskId);
 		if (idx < 0) return null;
-		return { ...current, selected: idx, peerIndex: -1, selectedPeerRef: undefined, messagesFocused: false };
+		return { ...current, selected: idx, peerIndex: -1, selectedPeerInstanceId: undefined, messagesFocused: false };
 	}
-	if (row.kind === "peer" && row.peerRef !== undefined) {
-		const idx = peers.findIndex((peer) => peer.ref === row.peerRef);
+	if (row.kind === "peer" && row.peerInstanceId !== undefined) {
+		const idx = peers.findIndex((peer) => peer.instanceId === row.peerInstanceId);
 		if (idx < 0) return null;
-		return { ...current, peerIndex: idx, selectedPeerRef: row.peerRef, messagesFocused: false };
+		return { ...current, peerIndex: idx, selectedPeerInstanceId: row.peerInstanceId, messagesFocused: false };
 	}
 	if (row.kind === "message") {
 		return {
 			...current,
 			peerIndex: -1,
-			selectedPeerRef: undefined,
+			selectedPeerInstanceId: undefined,
 			messagesFocused: true,
 			messagesSelectedId: row.messageId ?? current.messagesSelectedId,
 		};
@@ -480,8 +481,8 @@ export function rowIndexOfTask(rows: readonly DocRow[], taskId: number): number 
 }
 
 /** The index of the row that shows the given peer, or -1. */
-export function rowIndexOfPeer(rows: readonly DocRow[], peerRef: string): number {
-	return rows.findIndex((row) => row.kind === "peer" && row.peerRef === peerRef);
+export function rowIndexOfPeer(rows: readonly DocRow[], peerInstanceId: string): number {
+	return rows.findIndex((row) => row.kind === "peer" && row.peerInstanceId === peerInstanceId);
 }
 
 /** The index of the row that shows the given message, or -1. */

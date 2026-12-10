@@ -110,6 +110,8 @@ import {
 } from "./dispatch/worktree-lifecycle.ts";
 import { bgTasksTmpDir } from "./model/task-state.ts";
 import { PeerOutbox, filePeerStore, type PeerOutboundRow, type PeerTransport } from "./peer/peer-outbox.ts";
+import { peerParamRefusal, type PeerAction } from "./peer/peer-params.ts";
+import { flushPeerOutboxBestEffort, refusalWithReplay, replayedPeerNote } from "./peer/peer-replay.ts";
 import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
@@ -819,6 +821,8 @@ const peerControlBridge: PeerControlBridge = {
 			name: peer.name,
 			id: peer.id,
 			instanceId: peer.instanceId,
+			cwd: peer.cwd,
+			git: peer.git ?? null,
 		})),
 	send: async (target, message, sessionId) => {
 		const outbox = peerOutboxFor();
@@ -913,6 +917,8 @@ async function peerSendSubagentResult(
 		name: peer.name,
 		id: peer.id,
 		instanceId: peer.instanceId,
+		cwd: peer.cwd,
+		git: peer.git ?? null,
 	}));
 	// Agent names come from the registry, not from Pueue, so they still
 	// recognise a run's stem while the subagent list is down.
@@ -922,11 +928,7 @@ async function peerSendSubagentResult(
 	const route = routePeerSendTarget(target, { sessions, subagents, subagentsUnavailable: subagentListUnavailable, agentNames });
 	if (route.kind === "peer") return null;
 	if (route.kind === "refused") {
-		return {
-			content: [{ type: "text", text: modelText(route.reason) }],
-			details: { error: route.reason },
-			isError: true,
-		};
+		return errorResult(route.reason, "peer");
 	}
 	const task = tasks.find((item) => item.id === route.taskId);
 	if (!task) return null; // unreachable: the resolver only returns own tasks
@@ -943,7 +945,7 @@ async function peerSendSubagentResult(
 	});
 	if (outcome.refused) {
 		return {
-			content: [{ type: "text", text: modelText(outcome.text) }],
+			content: [{ type: "text", text: modelText(`peer error: ${outcome.text}`) }],
 			details: { ...outcome.details, route: "subagent", error: outcome.text },
 			isError: true,
 		};
@@ -956,10 +958,10 @@ function resultText(text: string, details: unknown = {}): ToolResult {
 	return { content: [{ type: "text", text: modelText(text) }], details };
 }
 
-function errorResult(error: unknown): ToolResult {
+function errorResult(error: unknown, tool = "bg_task"): ToolResult {
 	const message = error instanceof Error ? error.message : String(error);
 	return {
-		content: [{ type: "text", text: modelText(`bg_task error: ${message}`) }],
+		content: [{ type: "text", text: modelText(`${tool} error: ${message}`) }],
 		details: { error: message },
 		isError: true,
 	};
@@ -2409,29 +2411,40 @@ export default function (pi: ExtensionAPI) {
 			limit: Type.Optional(Type.Number({ minimum: 1, maximum: 50, description: "Rows to show (outbox, inbox); default 10" })),
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			const action = params.action as "send" | "peers" | "outbox" | "inbox" | "retry" | "cancel" | "resume";
+			const action = params.action as PeerAction;
 			const sessionId = ctx.sessionManager.getSessionId();
+			// Parameter checks are pure (peer/peer-params.ts); the body keeps
+			// only the dispatch and the SDK wiring.
+			const refusal = peerParamRefusal({
+				action,
+				target: typeof params.target === "string" ? params.target : undefined,
+				message: typeof params.message === "string" ? params.message : undefined,
+				id: typeof params.id === "string" ? params.id : undefined,
+			});
+			const requestedId = typeof params.id === "string" ? params.id.trim() : "";
+			if (refusal) {
+				// A malformed call must not withhold a queued message owed
+				// to another peer; the replay is best-effort and its note
+				// rides along with the refusal.
+				const replayedNote = await flushPeerOutboxBestEffort(
+					(id) => peerOutboxFor().flush(id),
+					requestedId,
+				);
+				return errorResult(refusalWithReplay(refusal, replayedNote), "peer");
+			}
 			try {
 				const outbox = peerOutboxFor();
 				// The row the caller asked about is excluded from the sweep:
 				// a retry must send it exactly once, not once from the
 				// sweep and once from the explicit attempt.
-				const requestedId = typeof params.id === "string" ? params.id.trim() : "";
 				// Replay whatever is due before acting: a refusal from an
 				// earlier session is retried here, so the peer that came
 				// back finally receives the message body.
 				const replayed = await outbox.flush(requestedId || undefined);
-				const replayedNote =
-					replayed.length > 0
-						? `Replayed ${replayed.length} pending peer message(s): ${replayed
-								.map((entry) => `${entry.row.id} ${entry.row.state}`)
-								.join(", ")}. `
-						: "";
+				const replayedNote = replayedPeerNote(replayed);
 				if (action === "send") {
 					const target = typeof params.target === "string" ? params.target.trim() : "";
 					const message = typeof params.message === "string" ? params.message : "";
-					if (!target) return errorResult("send requires target");
-					if (!message) return errorResult("send requires message");
 					const routed = sessionId ? await peerSendSubagentResult(target, message, sessionId, _signal, ctx.sessionManager.getCwd()) : null;
 					if (routed) return routed;
 					const row = outbox.submit(target, message, typeof params.summary === "string" ? params.summary : undefined, sessionId);
@@ -2458,7 +2471,7 @@ export default function (pi: ExtensionAPI) {
 						wanted: typeof params.id === "string" ? params.id.trim() : "",
 						replayedNote,
 					});
-					return "error" in answer ? errorResult(answer.error) : resultText(answer.text, answer.data);
+					return "error" in answer ? errorResult(answer.error, "peer") : resultText(answer.text, answer.data);
 				}
 				if (action === "inbox") {
 					const snapshot = peerServiceFor().inbox(typeof params.limit === "number" ? params.limit : undefined);
@@ -2518,9 +2531,8 @@ export default function (pi: ExtensionAPI) {
 				}
 				if (action === "cancel") {
 					const id = typeof params.id === "string" ? params.id.trim() : "";
-					if (!id) return errorResult("cancel requires id");
 					const row = outbox.cancel(id, sessionId);
-					if (!row) return errorResult(`no peer outbox row "${id}"`);
+					if (!row) return errorResult(`no peer outbox row "${id}"`, "peer");
 					return resultText(`${replayedNote}Peer message cancelled: ${peerRowSummary(row)}`, { row });
 				}
 				if (action === "resume") {
@@ -2528,10 +2540,9 @@ export default function (pi: ExtensionAPI) {
 					return resultText(`${replayedNote}Peer inbound resumed; latched refusals cleared.`, { resumed: true });
 				}
 				// retry
-				const id = typeof params.id === "string" ? params.id : "";
-				if (!id) return errorResult("retry requires id");
+				const id = typeof params.id === "string" ? params.id.trim() : "";
 				const rearmed = outbox.retry(id, sessionId);
-				if (!rearmed) return errorResult(`no peer outbox row "${id}"`);
+				if (!rearmed) return errorResult(`no peer outbox row "${id}"`, "peer");
 				const result = await outbox.attempt(id);
 				const row = result?.row ?? rearmed;
 				const reason = result?.outcome.reason ? ` (${result.outcome.reason})` : "";
@@ -2542,7 +2553,7 @@ export default function (pi: ExtensionAPI) {
 					replayed: replayed.length,
 				});
 			} catch (error) {
-				return errorResult(error);
+				return errorResult(error, "peer");
 			}
 		},
 	});
