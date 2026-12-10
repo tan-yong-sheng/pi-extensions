@@ -101,13 +101,6 @@ export class PeerRows {
 		this.paneInstanceId = instanceId;
 	}
 
-	/** Drop the render count when the caller discarded the section rows
-	 * after appendPeers (the tiny-budget floor), so the cursor cannot land
-	 * on peers that were never shown. */
-	resetRender(): void {
-		this.rendered = 0;
-	}
-
 	private panePeer(): PeerRow | undefined {
 		return this.paneInstanceId === null ? undefined : this.rows.find((p) => p.instanceId === this.paneInstanceId);
 	}
