@@ -42,6 +42,15 @@ the tools that already exist.
 
 - Fix target resolution so an exact name, id, or instanceId always wins
   over a prefix guess. (Shipped in PR #217, commit `7289a82`; live-verified.)
+- One grammar owner. `peer/target-resolver.ts` holds the tiers
+  (`sessionTiers`) and their order (`resolveTarget`), and the delivery
+  service (`peer/service.ts`) and the control channel
+  (`subagents/subagent-peer-target.ts`) both call into it — `matchSession`
+  for a session-only match, `resolveTarget` with `sessionForms: "exact"`
+  where a task id must outrank a numeric instance-id prefix. A target that
+  works in one surface therefore works in the other. (Shipped in the
+  `peer-identity-and-errors` slices; see
+  `docs/specs/peer-identity-and-errors.md`, stories 33-40 and 50.)
 - Record the peer instanceId a dispatched subagent registers under, in the
   dispatch record the parent already keeps, so a parent can resolve
   `pueue:42` to that child's peer identity — and so a child can resolve
