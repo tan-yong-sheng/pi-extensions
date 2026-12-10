@@ -490,14 +490,17 @@ describe("PeerRows cache and pane", () => {
 
 	test("a row survives the peer's restart through its session id", async () => {
 		// The peer restarted: same session, new instance id. The row records
-		// both, and the session id is what still names it.
+		// both, and the session id is what still names it. A second worker
+		// makes the bare target `worker` ambiguous, so the row can only
+		// reach this pane through the recorded session id.
 		const restarted = peer({
 			id: "peer-1",
 			instanceId: "99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
 			name: "worker",
 			ref: "9999",
 		});
-		const rows = [restarted];
+		const other = peer({ id: "peer-2", instanceId: "88888888c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "8888" });
+		const rows = [restarted, other];
 		const cache = new PeerRows(async () => peerState(rows));
 		await cache.refresh();
 		cache.togglePane("99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
@@ -522,6 +525,48 @@ describe("PeerRows cache and pane", () => {
 			],
 		};
 		expect(cache.detailLines(messages, 100, theme).join("\n")).toContain("sent before the restart");
+		// ...and not in the other worker's pane.
+		const otherCache = new PeerRows(async () => peerState(rows));
+		await otherCache.refresh();
+		otherCache.togglePane("88888888c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		expect(otherCache.detailLines(messages, 100, theme).join("\n")).not.toContain("sent before the restart");
+	});
+
+	test("a row whose recorded peer is gone is not claimed by a same-named replacement", async () => {
+		// The original worker ended and a new session took its name. The row
+		// records who it actually reached, and that record is authoritative:
+		// the replacement must not inherit the send.
+		const replacement = peer({ id: "peer-9", instanceId: "77777777c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "7777" });
+		const rows = [replacement];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("77777777c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "gone-recipient",
+					target: "worker",
+					summary: "went to the worker that has gone",
+					state: "confirmed",
+					resolvedInstanceId: "66666666c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				}),
+				// Positive control: a row with no recorded identity still
+				// matches the replacement by its unique label.
+				outboxRow({ id: "legacy", target: "worker [7777]", summary: "legacy row for the replacement" }),
+			],
+		};
+		const text = cache.detailLines(messages, 100, theme).join("\n");
+		expect(text).not.toContain("went to the worker that has gone");
+		expect(text).toContain("legacy row for the replacement");
 	});
 
 	test("a stamped ref shorter than the resolver accepts is not a peer target", async () => {

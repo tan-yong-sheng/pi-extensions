@@ -123,12 +123,19 @@ export class PeerRows {
 		const label = peerLabel(peer.name, peer.ref);
 		const withPeer = messageRows(messages).filter((m) => {
 			if (m.direction === "in") return m.id.startsWith(`in:${peer.instanceId}:`);
-			// A row the transport resolved names its peer outright: the
-			// session id survives a restart, the instance id does not. Rows
-			// written before the outbox recorded either fall through to the
-			// target spelling.
-			if (m.resolvedPeerId && m.resolvedPeerId === peer.id) return true;
-			if (m.resolvedInstanceId && m.resolvedInstanceId === peer.instanceId) return true;
+			// A row the transport resolved names its peer outright, and that
+			// record is authoritative: the session id survives a restart, the
+			// instance id does not. A row whose recorded ids match NEITHER
+			// peer was addressed to somebody else - a replacement peer with
+			// the same name must not claim a send it never received. Only
+			// rows written before the outbox recorded either fall through to
+			// the target spelling.
+			if (m.resolvedPeerId || m.resolvedInstanceId) {
+				return (
+					(m.resolvedPeerId !== undefined && m.resolvedPeerId === peer.id) ||
+					(m.resolvedInstanceId !== undefined && m.resolvedInstanceId === peer.instanceId)
+				);
+			}
 			return targetsPeer(m.peer, peer, label, this.rows);
 		});
 		// Messages still waiting on admission are traffic with this peer too:
@@ -234,9 +241,13 @@ export const PEERS_MAX_ROWS = 5;
 function targetsPeer(target: string, peer: PeerRow, label: string, peers: readonly PeerRow[]): boolean {
 	const wanted = target.trim().replace(/^@/, "");
 	if (!wanted) return false;
-	// The label carries the ref, so it names one peer; the bare name does
-	// not, and a name that two peers share must not claim the row for both.
+	// Exact identities first: the label carries the ref and the session and
+	// instance ids are unique, so none of them can be claimed by a second
+	// peer. The bare name is NOT here - it is checked below with a
+	// uniqueness requirement.
 	if (wanted === label || wanted === peer.ref) return true;
+	if (peer.instanceId && wanted === peer.instanceId) return true;
+	if (peer.id && wanted === peer.id) return true;
 	if (wanted === peer.name) return peers.filter((other) => other.name === peer.name).length === 1;
 	// A `name [ref]` target written before the ref grew still names this
 	// peer: the ref is a prefix of the instance id, so an older, shorter
@@ -254,16 +265,14 @@ function targetsPeer(target: string, peer: PeerRow, label: string, peers: readon
 		);
 		if (matches.length === 1) return true;
 	}
-	// A full instance id names exactly one peer; a prefix can name several,
-	// and only a prefix that still identifies one peer may claim the row. The
-	// resolver only reads 6-32 hex as an instance-id prefix, so a shorter or
-	// non-hex spelling is not one here either.
-	if (peer.instanceId && wanted === peer.instanceId) return true;
+	// A full instance id or the session id already returned above; a prefix
+	// can name several, and only a prefix that still identifies one peer may
+	// claim the row. The resolver only reads 6-32 hex as an instance-id
+	// prefix, so a shorter or non-hex spelling is not one here either.
 	if (peer.instanceId && /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted) && uniqueInstancePrefix(wanted, peers)) {
 		return true;
 	}
-	// The session uuid is the id the peer registers under.
-	return !!peer.id && wanted === peer.id;
+	return false;
 }
 
 /** Whether `prefix` is a prefix of exactly one peer's instance id. */
