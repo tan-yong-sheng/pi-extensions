@@ -49,6 +49,11 @@ export type PeerControlCandidate =
  *
  * A `pueue:`-prefixed target never matches a session: that prefix names
  * a run.
+ *
+ * Only the exact session forms match here. An instance-id prefix is not
+ * one of them: it is resolved by the full pass, where a numeric task id
+ * outranks it, so a control-channel target such as `12345678` is not
+ * answered by a session before the task list is consulted.
  */
 export function resolvePeerSessionTarget(
 	target: string,
@@ -56,7 +61,7 @@ export function resolvePeerSessionTarget(
 ): SessionParticipant | null {
 	const wanted = target.trim().replace(/^@/, "");
 	if (/^pueue:/i.test(wanted)) return null;
-	const resolved = resolveTarget(wanted, { sessions: [...sessions] });
+	const resolved = resolveTarget(wanted, { sessions: [...sessions] }, { sessionForms: "exact" });
 	return resolved.kind === "session" ? resolved.session : null;
 }
 
