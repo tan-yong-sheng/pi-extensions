@@ -40,21 +40,23 @@ export type DisplayPeer = {
 export const REF_BASE_LENGTH = 8;
 
 /**
- * The plain short ref of an id: its first `REF_BASE_LENGTH` characters.
+ * The plain short ref of an instance id: its first `REF_BASE_LENGTH`
+ * characters.
  *
  * One owner for the rule (ADR-0006). A surface that prints a ref beside a
  * name is showing a human a handle, not handing it a target to type: the
  * target-safe ref in `peerRefFor` may grow past this length or be absent
  * entirely, and the two questions must not be answered by the same
- * function. Every place that printed `id.slice(0, 8)` directly came here
- * instead, so the length cannot drift between surfaces.
+ * function. Every place that printed `instanceId.slice(0, 8)` directly
+ * came here instead, so the length cannot drift between surfaces.
  *
- * The id is usually the instance id, but a surface that only knows a
- * session id may pass that instead: both are opaque hex-ish handles, and
- * the ref is a display handle either way.
+ * The id must be the instance id. A session id is a uuidv7, so its first
+ * `REF_BASE_LENGTH` characters are timestamp bits that collide for every
+ * session started in the same 65-second bucket, and the handle would not
+ * be addressable.
  */
-export function shortRef(id: string): string {
-	return id.slice(0, REF_BASE_LENGTH);
+export function shortRef(instanceId: string): string {
+	return instanceId.slice(0, REF_BASE_LENGTH);
 }
 
 /** The reserved `name [hex-ref]` syntax. A name that already looks like

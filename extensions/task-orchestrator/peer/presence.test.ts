@@ -79,6 +79,22 @@ describe("formatEvents", () => {
 		expect(line).toContain("joined: alice [aaaa1111f]");
 		expect(line).toContain("left: alice [bbbb2222]");
 	});
+
+	test("falls back to the instance id, not the session id, when a peer has no name", () => {
+		// The session id is a uuidv7: its first 8 characters are timestamp
+		// bits, so every session started in the same 65-second bucket shares
+		// them. A ref built from it would collide and would not be
+		// addressable, so the fallback must be the instance id.
+		const unnamed: PresencePeer = {
+			id: "0198f0c1-2b3c-7d4e-8f90-a1b2c3d4e5f6",
+			name: "",
+			instanceId: "c0ffee11deadbeef0000000012345678",
+			cwd: "/a",
+		};
+		const line = formatEvents([unnamed], [], 5);
+		expect(line).toContain("c0ffee11");
+		expect(line).not.toContain("0198f0c1");
+	});
 });
 
 describe("createPeerPresence", () => {

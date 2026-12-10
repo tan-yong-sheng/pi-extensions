@@ -104,7 +104,11 @@ function describePeer(peer: PresencePeer, participants: readonly PresencePeer[])
 	// The identity and the path are bounded BEFORE the line is: a
 	// line-level cut can land inside `name [ref]` and drop the ref that
 	// makes the name a usable target.
-	const name = clean(formatPeerIdentityBounded(peer, participants, MAX_IDENTITY_CHARS)) || shortRef(peer.id);
+	// The fallback ref must be the instance id, not the session id: a
+	// session id is a uuidv7, so its first 8 characters are timestamp
+	// bits that collide for every session started in the same 65-second
+	// bucket, and the printed handle would not be addressable.
+	const name = clean(formatPeerIdentityBounded(peer, participants, MAX_IDENTITY_CHARS)) || shortRef(peer.instanceId);
 	return `${name} (${clean(cutByGrapheme(peer.cwd, MAX_CWD_CHARS))})`;
 }
 
