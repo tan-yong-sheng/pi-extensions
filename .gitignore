@@ -27,6 +27,7 @@
 !/path-gate.sh
 !/install.sh
 !/.circleci/
+!/.github/
 
 # Ignore local state inside the tracked project trees.
 extensions/node_modules/
