@@ -34,7 +34,7 @@ one PR number, date, and the concrete reason.
 - 2026-12-09: Re-scanned the 200 most recent PRs (#125 through #365); no new
   non-owner submissions. No status changes. Next rescan should start at #366
   and cover 200 PRs from there.
-- 2026-12-10: Rescanned the 200 most recent PRs (#256 through #368); the only
+- 2026-12-10: Rescanned the 200 most recent PRs (#128 through #368); the only
   non-owner submission in the window is the already-recorded #256 by
   `app/kody-ai`. No new non-owner submissions. No status changes. Next rescan
   should start at #369 and cover 200 PRs from there.
