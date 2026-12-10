@@ -16,8 +16,8 @@ function task(id: number, text = `task ${id}`): DocRow {
 	return { kind: "task", id: `task:${id}`, text, taskId: id };
 }
 
-function peer(ref: string): DocRow {
-	return { kind: "peer", id: `peer:${ref}`, text: `peer ${ref}`, peerRef: ref };
+function peer(instanceId: string): DocRow {
+	return { kind: "peer", id: `peer:${instanceId}`, text: `peer ${instanceId}`, peerInstanceId: instanceId };
 }
 
 function message(id: string): DocRow {

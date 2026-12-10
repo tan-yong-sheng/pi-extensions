@@ -74,10 +74,11 @@ export class TaskInspector implements Component {
 	private readonly messages: MessagePane;
 	private expanded = false;
 	private peerIndex = -1;
-	/** The peer the cursor is on, by ref. `peerIndex` is its position in the
-	 * current row order, which a poll can reshuffle; the ref is what survives,
-	 * so refresh() re-derives the index from it. */
-	private selectedPeerRef: string | undefined;
+	/** The peer the cursor is on, by its stable instance id. `peerIndex` is
+	 * its position in the current row order, which a poll can reshuffle; the
+	 * instance id is what survives, so refresh() re-derives the index from
+	 * it. The display ref is mutable and must not carry the selection. */
+	private selectedPeerInstanceId: string | undefined;
 	private output = "";
 	// Control-inbox state for the SELECTED task, for the Details pane's
 	// `Inbox` row. Refreshed on the same poll tick as the log, so a steer
@@ -373,7 +374,7 @@ export class TaskInspector implements Component {
 			}
 			if (this.peerIndex >= 0) {
 				const peer = this.peerRows.all[this.peerIndex];
-				if (peer) this.peerRows.togglePane(peer.ref);
+				if (peer) this.peerRows.togglePane(peer.instanceId);
 				this.requestRender();
 				return;
 			}
@@ -574,7 +575,7 @@ export class TaskInspector implements Component {
 		return {
 			selected: this.selected,
 			peerIndex: this.peerIndex,
-			selectedPeerRef: this.selectedPeerRef,
+			selectedPeerInstanceId: this.selectedPeerInstanceId,
 			messagesFocused: this.messages.focused,
 			messagesSelectedId: this.messages.selectedId,
 		};
@@ -583,7 +584,7 @@ export class TaskInspector implements Component {
 	private applySelection(next: DocumentSelection): void {
 		this.selected = next.selected;
 		this.peerIndex = next.peerIndex;
-		this.selectedPeerRef = next.selectedPeerRef;
+		this.selectedPeerInstanceId = next.selectedPeerInstanceId;
 		this.messages.focused = next.messagesFocused;
 		this.messages.selectedId = next.messagesSelectedId;
 	}
@@ -643,7 +644,7 @@ export class TaskInspector implements Component {
 		// Peers section. Leaving the section keeps the pane on its peer: the
 		// right pane survives navigation to other sections until the user
 		// presses Esc or opens another pane (Option A).
-		this.peerRows.followPane(this.peerIndex < 0 ? undefined : this.peerRows.all[this.peerIndex]?.ref);
+		this.peerRows.followPane(this.peerIndex < 0 ? undefined : this.peerRows.all[this.peerIndex]?.instanceId);
 		this.docAnchor = this.anchorRowId();
 		this.resetSelection(true);
 	}
@@ -699,7 +700,7 @@ export class TaskInspector implements Component {
 		this.selected = idx;
 		this.messages.focused = false;
 		this.peerIndex = -1;
-		this.selectedPeerRef = undefined;
+		this.selectedPeerInstanceId = undefined;
 		this.modal = null;
 		this.stopFollow();
 		this.expanded = false;
@@ -736,13 +737,13 @@ export class TaskInspector implements Component {
 				// last known count.
 			}
 			if (this.peerRows.enabled) await this.peerRows.refresh();
-			// Peer rows re-sort on every poll; re-derive the index from the ref
-			// so the cursor stays on the same peer instead of sliding to
-			// whatever now occupies the old position.
-			if (this.selectedPeerRef !== undefined) {
-				const peerIndex = this.peerRows.all.findIndex((peer) => peer.ref === this.selectedPeerRef);
+			// Peer rows re-sort on every poll; re-derive the index from the
+			// instance id so the cursor stays on the same peer instead of
+			// sliding to whatever now occupies the old position.
+			if (this.selectedPeerInstanceId !== undefined) {
+				const peerIndex = this.peerRows.all.findIndex((peer) => peer.instanceId === this.selectedPeerInstanceId);
 				this.peerIndex = peerIndex;
-				if (peerIndex < 0) this.selectedPeerRef = undefined;
+				if (peerIndex < 0) this.selectedPeerInstanceId = undefined;
 			}
 			const ordered = this.orderedTasks();
 			if (selectedId !== undefined) {
@@ -1084,7 +1085,7 @@ export class TaskInspector implements Component {
 		// A peer row that stopped rendering cannot stay focused.
 		if (this.peerIndex >= this.peerRows.all.length) {
 			this.peerIndex = -1;
-			this.selectedPeerRef = undefined;
+			this.selectedPeerInstanceId = undefined;
 		}
 		const selectedTask = this.messages.focused || this.peerIndex >= 0 ? undefined : ordered[this.selected];
 		const hasDetails = this.expanded && !!selectedTask;

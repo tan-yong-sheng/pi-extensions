@@ -191,29 +191,29 @@ describe("PeerRows cache and pane", () => {
 		expect(cache.paneOpen).toBe(false);
 	});
 
-	test("togglePane opens and closes on the same ref; panePeer drives detailLines", async () => {
+	test("togglePane opens and closes on the same peer; panePeer drives detailLines", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(true);
 		const lines = cache.detailLines({}, 100, theme);
 		expect(lines[0]).toContain("Peer worker");
 		expect(lines[0]).toContain("[a1b2]");
 		expect(lines.join("\n")).toContain("Active tasks");
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(false);
 		expect(cache.detailLines({}, 100, theme)).toEqual([]);
 	});
 
 	test("followPane moves an open pane but never opens a closed one", async () => {
-		const cache = new PeerRows(async () => peerState([peer({ name: "first", ref: "f111" }), peer({ name: "second", ref: "s222" })]));
+		const cache = new PeerRows(async () => peerState([peer({ name: "first", ref: "f111", instanceId: "inst-first" }), peer({ name: "second", ref: "s222", instanceId: "inst-second" })]));
 		await cache.refresh();
 		// Cursor movement alone must not open a pane: Enter is the opener.
-		cache.followPane("f111");
+		cache.followPane("inst-first");
 		expect(cache.paneOpen).toBe(false);
-		cache.togglePane("f111");
+		cache.togglePane("inst-first");
 		expect(cache.paneOpen).toBe(true);
-		cache.followPane("s222");
+		cache.followPane("inst-second");
 		expect(cache.paneOpen).toBe(true);
 		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
 		// Leaving the peer rows KEEPS the pane: the right pane survives
@@ -223,11 +223,27 @@ describe("PeerRows cache and pane", () => {
 		expect(cache.detailLines({}, 100, theme)[0]).toContain("second");
 	});
 
+	test("the pane survives a change of the peer's display ref", async () => {
+		// The display ref is mutable: a colliding peer joining grows it and
+		// the peer leaving shrinks it. The pane is keyed by the instance
+		// id, so it stays open and keeps showing the same peer.
+		let rows = [peer({ instanceId: "inst-1", ref: "a1b2" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("inst-1");
+		expect(cache.paneOpen).toBe(true);
+		// Another peer joins whose name collides: the ref grows.
+		rows = [peer({ instanceId: "inst-1", ref: "a1b2c3d4" })];
+		await cache.refresh();
+		expect(cache.paneOpen).toBe(true);
+		expect(cache.detailLines({}, 100, theme)[0]).toContain("[a1b2c3d4]");
+	});
+
 	test("a pane whose peer vanishes closes with the peer", async () => {
 		let rows = [peer()];
 		const cache = new PeerRows(async () => peerState(rows));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		expect(cache.paneOpen).toBe(true);
 		// The peer leaves on the next poll: the pane must not keep an empty
 		// right slot open.
@@ -239,7 +255,7 @@ describe("PeerRows cache and pane", () => {
 	test("the pane lists inbound traffic still waiting on admission", async () => {
 		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: "a1b2c3d4e5f60718293a4b5c6d7e8f90" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2c3d4");
+		cache.togglePane("a1b2c3d4e5f60718293a4b5c6d7e8f90");
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -269,7 +285,7 @@ describe("PeerRows cache and pane", () => {
 		const other = "a1b2c3d4ffff00001111222233334444";
 		const cache = new PeerRows(async () => peerState([peer({ ref: "a1b2c3d4", instanceId: mine })]));
 		await cache.refresh();
-		cache.togglePane("a1b2c3d4");
+		cache.togglePane(mine);
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -299,7 +315,7 @@ describe("PeerRows cache and pane", () => {
 	test("the pane lists outbound traffic addressed by ref or id", async () => {
 		const cache = new PeerRows(async () => peerState([peer({ id: "peer-1", instanceId: "inst-1", name: "worker", ref: "a1b2" })]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		const lines = cache.detailLines(
 			{
 				inbox: {
@@ -329,10 +345,267 @@ describe("PeerRows cache and pane", () => {
 		expect(text).not.toContain("sent to another peer");
 	});
 
+	test("outbound traffic addressed by an older, shorter ref stays in the pane", async () => {
+		// The ref grew from `a1b2` to `a1b2c3d4` when a colliding peer
+		// joined. The message was sent while the shorter spelling was the
+		// label, so the row must still be matched to this peer.
+		const rows = [peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "stale-label", target: "worker [a1b2c3]", summary: "sent before the ref grew" }),
+					outboxRow({ id: "stale-label-other", target: "someone [a1b2c3]", summary: "another peer, same ref" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).toContain("sent before the ref grew");
+		expect(text).not.toContain("another peer, same ref");
+	});
+
+	test("a stamped ref that two same-named peers share is attributed to neither", async () => {
+		// The ref grew because a second peer's instance id begins with the
+		// same spelling. `worker [a1b2c3]` therefore names both, so the pane
+		// must not claim a send that may have gone to the other one.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" }),
+			peer({ id: "peer-2", instanceId: "a1b2c3ffffe5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3ff" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "ambiguous", target: "worker [a1b2c3]", summary: "could be either worker" }),
+					// The positive control: the same pane DOES claim a row whose
+					// target names this peer unambiguously, so the negative
+					// assertion above is not vacuous.
+					outboxRow({ id: "unique", target: "worker [a1b2c3d4]", summary: "names this worker alone" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).not.toContain("could be either worker");
+		expect(text).toContain("names this worker alone");
+	});
+
+	test("a bare name two peers share is attributed to neither", async () => {
+		// Legacy rows carry no resolved id, so the target text is all the
+		// pane has. `worker` names both peers, so neither may claim it.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "aaaa" }),
+			peer({ id: "peer-2", instanceId: "bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "bbbb" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "bare-name", target: "worker", summary: "sent to worker" }),
+					// Positive control: the same pane DOES claim a row whose
+					// target names this peer unambiguously.
+					outboxRow({ id: "unique", target: "worker [aaaa]", summary: "names this worker alone" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).not.toContain("sent to worker");
+		expect(text).toContain("names this worker alone");
+	});
+
+	test("the resolved instance id decides the pane, not the target spelling", async () => {
+		// Two workers share a name, so `worker` is ambiguous as text. The
+		// outbox recorded which peer the send resolved to, and that is the
+		// identity the pane must use.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "aaaa" }),
+			peer({ id: "peer-2", instanceId: "bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "bbbb" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "resolved",
+					target: "worker",
+					summary: "went to the first worker",
+					state: "confirmed",
+					resolvedInstanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				}),
+			],
+		};
+		expect(cache.detailLines(messages, 100, theme).join("\n")).toContain("went to the first worker");
+
+		// The same row must not appear in the OTHER worker's pane.
+		const other = new PeerRows(async () => peerState(rows));
+		await other.refresh();
+		other.togglePane("bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		expect(other.detailLines(messages, 100, theme).join("\n")).not.toContain("went to the first worker");
+	});
+
+	test("a row survives the peer's restart through its session id", async () => {
+		// The peer restarted: same session, new instance id. The row records
+		// both, and the session id is what still names it. A second worker
+		// makes the bare target `worker` ambiguous, so the row can only
+		// reach this pane through the recorded session id.
+		const restarted = peer({
+			id: "peer-1",
+			instanceId: "99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+			name: "worker",
+			ref: "9999",
+		});
+		const other = peer({ id: "peer-2", instanceId: "88888888c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "8888" });
+		const rows = [restarted, other];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "before-restart",
+					target: "worker",
+					summary: "sent before the restart",
+					state: "confirmed",
+					resolvedInstanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				}),
+			],
+		};
+		expect(cache.detailLines(messages, 100, theme).join("\n")).toContain("sent before the restart");
+		// ...and not in the other worker's pane.
+		const otherCache = new PeerRows(async () => peerState(rows));
+		await otherCache.refresh();
+		otherCache.togglePane("88888888c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		expect(otherCache.detailLines(messages, 100, theme).join("\n")).not.toContain("sent before the restart");
+	});
+
+	test("a row whose recorded peer is gone is not claimed by a same-named replacement", async () => {
+		// The original worker ended and a new session took its name. The row
+		// records who it actually reached, and that record is authoritative:
+		// the replacement must not inherit the send.
+		const replacement = peer({ id: "peer-9", instanceId: "77777777c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "7777" });
+		const rows = [replacement];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("77777777c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "gone-recipient",
+					target: "worker",
+					summary: "went to the worker that has gone",
+					state: "confirmed",
+					resolvedInstanceId: "66666666c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				}),
+				// Positive control: a row with no recorded identity still
+				// matches the replacement by its unique label.
+				outboxRow({ id: "legacy", target: "worker [7777]", summary: "legacy row for the replacement" }),
+			],
+		};
+		const text = cache.detailLines(messages, 100, theme).join("\n");
+		expect(text).not.toContain("went to the worker that has gone");
+		expect(text).toContain("legacy row for the replacement");
+	});
+
+	test("a stamped ref shorter than the resolver accepts is not a peer target", async () => {
+		// The resolver requires 6-32 hex in `name [ref]`; a 4-5 character
+		// bracket is not that form, so it must not be read as one.
+		const rows = [peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "short-ref", target: "worker [a1b2]", summary: "four hex is not a ref" }),
+					outboxRow({ id: "five-ref", target: "worker [a1b2c]", summary: "five hex is not a ref" }),
+					// Positive control.
+					outboxRow({ id: "valid-ref", target: "worker [a1b2c3d4]", summary: "eight hex is a ref" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).not.toContain("four hex is not a ref");
+		expect(text).not.toContain("five hex is not a ref");
+		expect(text).toContain("eight hex is a ref");
+	});
+
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
-		cache.togglePane("a1b2");
+		cache.togglePane("inst-1");
 		const out: string[] = [];
 		cache.appendPeers(out, 4, 100, theme);
 		expect(cache.paneOpen).toBe(true);

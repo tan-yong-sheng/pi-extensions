@@ -23,7 +23,11 @@ export class PeerRows {
 	private rows: readonly PeerRow[] = [];
 	private snapshot: PueueState | undefined;
 	private rendered = 0;
-	private paneRef: string | null = null;
+	/** The peer whose pane is open, by its stable instance id. The display
+	 * ref is mutable: a colliding peer joining grows it, and the peer
+	 * leaving shrinks it, so a pane keyed by the ref would close on a
+	 * rename that did not touch the session. */
+	private paneInstanceId: string | null = null;
 	private readonly source: PeerRowsFn | undefined;
 
 	constructor(source?: PeerRowsFn) {
@@ -42,8 +46,8 @@ export class PeerRows {
 			this.snapshot = state.snapshot;
 			// A pane whose peer is gone would render an empty right slot, so
 			// it closes with the peer.
-			if (this.paneRef !== null && !this.rows.some((row) => row.ref === this.paneRef)) {
-				this.paneRef = null;
+			if (this.paneInstanceId !== null && !this.rows.some((row) => row.instanceId === this.paneInstanceId)) {
+				this.paneInstanceId = null;
 			}
 		} catch {
 			/* keep last known rows */
@@ -70,16 +74,16 @@ export class PeerRows {
 	}
 
 	get paneOpen(): boolean {
-		return this.paneRef !== null;
+		return this.paneInstanceId !== null;
 	}
 
 	/** Enter on a peer row: open its pane, or close it when already open. */
-	togglePane(ref: string): void {
-		this.paneRef = this.paneRef === ref ? null : ref;
+	togglePane(instanceId: string): void {
+		this.paneInstanceId = this.paneInstanceId === instanceId ? null : instanceId;
 	}
 
 	closePane(): void {
-		this.paneRef = null;
+		this.paneInstanceId = null;
 	}
 
 	/** Move an open pane onto another peer. A closed pane stays closed:
@@ -88,13 +92,13 @@ export class PeerRows {
 	 *
 	 * A pane whose peer the cursor left is KEPT, not closed: the right pane
 	 * survives navigation to other sections until the user presses Esc or
-	 * opens another pane (Option A). `ref === undefined` means the cursor
-	 * left the Peers section, which is not a reason to drop the pane.
+	 * opens another pane (Option A). `instanceId === undefined` means the
+	 * cursor left the Peers section, which is not a reason to drop the pane.
 	 */
-	followPane(ref: string | undefined): void {
-		if (this.paneRef === null) return;
-		if (ref === undefined) return;
-		this.paneRef = ref;
+	followPane(instanceId: string | undefined): void {
+		if (this.paneInstanceId === null) return;
+		if (instanceId === undefined) return;
+		this.paneInstanceId = instanceId;
 	}
 
 	/** Drop the render count when the caller discarded the section rows
@@ -105,7 +109,7 @@ export class PeerRows {
 	}
 
 	private panePeer(): PeerRow | undefined {
-		return this.paneRef === null ? undefined : this.rows.find((p) => p.ref === this.paneRef);
+		return this.paneInstanceId === null ? undefined : this.rows.find((p) => p.instanceId === this.paneInstanceId);
 	}
 
 	/** Detail pane content for the open peer: identity, its managed tasks
@@ -117,11 +121,23 @@ export class PeerRows {
 		if (!peer) return [];
 		const tasks = peerTasks(peer, this.snapshot);
 		const label = peerLabel(peer.name, peer.ref);
-		const withPeer = messageRows(messages).filter((m) =>
-			m.direction === "in"
-				? m.id.startsWith(`in:${peer.instanceId}:`)
-				: targetsPeer(m.peer, peer, label),
-		);
+		const withPeer = messageRows(messages).filter((m) => {
+			if (m.direction === "in") return m.id.startsWith(`in:${peer.instanceId}:`);
+			// A row the transport resolved names its peer outright, and that
+			// record is authoritative: the session id survives a restart, the
+			// instance id does not. A row whose recorded ids match NEITHER
+			// peer was addressed to somebody else - a replacement peer with
+			// the same name must not claim a send it never received. Only
+			// rows written before the outbox recorded either fall through to
+			// the target spelling.
+			if (m.resolvedPeerId || m.resolvedInstanceId) {
+				return (
+					(m.resolvedPeerId !== undefined && m.resolvedPeerId === peer.id) ||
+					(m.resolvedInstanceId !== undefined && m.resolvedInstanceId === peer.instanceId)
+				);
+			}
+			return targetsPeer(m.peer, peer, label, this.rows);
+		});
 		// Messages still waiting on admission are traffic with this peer too:
 		// a queued inbound never reaches the history ring, so without this
 		// the pane would look silent while the queue holds work.
@@ -190,7 +206,7 @@ export class PeerRows {
 		const lines = peerSectionLines(this.rows, maxRows - (padTop ? 1 : 0), width, theme, focusedIndex);
 		this.rendered = peerSectionVisible(this.rows, maxRows - (padTop ? 1 : 0));
 		if (lines.length === 0) {
-			this.paneRef = null;
+			this.paneInstanceId = null;
 			return false;
 		}
 		if (padTop) out.push("");
@@ -222,14 +238,51 @@ export const PEERS_MAX_ROWS = 5;
  * instance id, instance-id prefix, or `name [ref]`), so the pane must accept
  * every form the resolver accepts - otherwise a send addressed by ref or id
  * never appears in that peer's messages. */
-function targetsPeer(target: string, peer: PeerRow, label: string): boolean {
+function targetsPeer(target: string, peer: PeerRow, label: string, peers: readonly PeerRow[]): boolean {
 	const wanted = target.trim().replace(/^@/, "");
 	if (!wanted) return false;
-	if (wanted === label || wanted === peer.name || wanted === peer.ref) return true;
-	// A full instance id or its prefix names the peer too.
-	if (peer.instanceId && (wanted === peer.instanceId || peer.instanceId.startsWith(wanted))) return true;
-	// The session uuid is the id the peer registers under.
-	return !!peer.id && wanted === peer.id;
+	// Exact identities first: the label carries the ref and the session and
+	// instance ids are unique, so none of them can be claimed by a second
+	// peer. The bare name is NOT here - it is checked below with a
+	// uniqueness requirement.
+	if (wanted === label || wanted === peer.ref) return true;
+	if (peer.instanceId && wanted === peer.instanceId) return true;
+	if (peer.id && wanted === peer.id) return true;
+	if (wanted === peer.name) return peers.filter((other) => other.name === peer.name).length === 1;
+	// A `name [ref]` target written before the ref grew still names this
+	// peer: the ref is a prefix of the instance id, so an older, shorter
+	// spelling stays a prefix of it. Without this an outbound row would
+	// vanish from the pane the moment a colliding peer joined.
+	//
+	// The stamped ref must still identify ONE peer. A ref grows precisely
+	// because another peer's instance id begins with it, so two peers can
+	// share a display name and both match a short spelling; attributing the
+	// row to both panes would show one send in two conversations.
+	const stamped = /^(.*\S)\s+\[([0-9a-f]{6,32})\]$/.exec(wanted);
+	if (stamped && stamped[1] === peer.name && peer.instanceId.startsWith(stamped[2]!)) {
+		const matches = peers.filter(
+			(other) => other.name === peer.name && other.instanceId.startsWith(stamped[2]!),
+		);
+		if (matches.length === 1) return true;
+	}
+	// A full instance id or the session id already returned above; a prefix
+	// can name several, and only a prefix that still identifies one peer may
+	// claim the row. The resolver only reads 6-32 hex as an instance-id
+	// prefix, so a shorter or non-hex spelling is not one here either.
+	if (peer.instanceId && /^[0-9a-f]{6,32}$/.test(wanted) && peer.instanceId.startsWith(wanted) && uniqueInstancePrefix(wanted, peers)) {
+		return true;
+	}
+	return false;
+}
+
+/** Whether `prefix` is a prefix of exactly one peer's instance id. */
+function uniqueInstancePrefix(prefix: string, peers: readonly PeerRow[]): boolean {
+	let count = 0;
+	for (const peer of peers) {
+		if (!peer.instanceId.startsWith(prefix)) continue;
+		if (++count > 1) return false;
+	}
+	return count === 1;
 }
 
 function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): string {
@@ -256,13 +309,15 @@ export function peerDocRows(
 	rows: readonly PeerRow[],
 	width: number,
 	theme: Theme,
-	focusedRef?: string,
+	focusedInstanceId?: string,
 ): DocRowInput[] {
 	return rows.map((row) => ({
 		kind: "peer" as const,
-		id: `peer:${row.ref}`,
-		peerRef: row.ref,
-		text: peerLine(row, width, theme, row.ref === focusedRef),
+		// The row id carries the stable instance id, so the cursor keeps
+		// pointing at the same peer when the display ref changes.
+		id: `peer:${row.instanceId}`,
+		peerInstanceId: row.instanceId,
+		text: peerLine(row, width, theme, row.instanceId === focusedInstanceId),
 	}));
 }
 
