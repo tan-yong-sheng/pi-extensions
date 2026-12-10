@@ -376,6 +376,35 @@ describe("PeerRows cache and pane", () => {
 		expect(text).not.toContain("another peer, same ref");
 	});
 
+	test("a stamped ref that two same-named peers share is attributed to neither", async () => {
+		// The ref grew because a second peer's instance id begins with the
+		// same spelling. `worker [a1b2]` therefore names both, so the pane
+		// must not claim a send that may have gone to the other one.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" }),
+			peer({ id: "peer-2", instanceId: "a1b2ffffe5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2ffff" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [outboxRow({ id: "ambiguous", target: "worker [a1b2]", summary: "could be either worker" })],
+			},
+			100,
+			theme,
+		);
+		expect(lines.join("\n")).not.toContain("could be either worker");
+	});
+
 	test("a peer that vanishes closes its pane on the next render", async () => {
 		const cache = new PeerRows(async () => peerState([peer()]));
 		await cache.refresh();
