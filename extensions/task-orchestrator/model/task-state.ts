@@ -13,6 +13,7 @@
 // narrow and documented).
 
 import { chmodSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { positiveLimit } from "../../lib/output-limits.ts";
@@ -84,6 +85,27 @@ export function bgTasksTmpDir(): string {
 		}
 	} catch { /* lstat raced deletion; callers fail on write */ }
 	return dir;
+}
+
+/**
+ * The path of a file this extension owns, scoped to the daemon it talks to.
+ *
+ * Two daemons can run on one machine (different PUEUE_PROFILE, or a
+ * different PUEUE_CONFIG_PATH), so a file name that does not name the
+ * daemon would let one daemon's blob be read as another's. The scope hash
+ * is the group name plus both daemon variables, and every owned file uses
+ * it - one owner, so a new daemon variable cannot be added to one file
+ * and missed by the others.
+ *
+ * `prefix` names the file: `pending`, `settled`, `vanished`, `runnames`.
+ * The prefixes are distinct, so no two files can collide.
+ */
+export function scopedStatePath(prefix: string, suffix = "json"): string {
+	const scope = createHash("sha256")
+		.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
+		.digest("hex")
+		.slice(0, 16);
+	return join(bgTasksTmpDir(), `${prefix}-${scope}.${suffix}`);
 }
 
 export type Scope = "session" | "directory" | "all";

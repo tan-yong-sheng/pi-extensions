@@ -45,7 +45,12 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
-import { runGh } from "./lib/gh-runner.ts";
+import {
+  runAdvisoryGh,
+  runGh,
+  type AdvisoryGhResult,
+  type AdvisoryGhRunner,
+} from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { boundedText } from "./lib/output-limits.ts";
 import { splitSegments, splitWords, type ShellWord } from "./lib/shell-tokenize.ts";
@@ -53,9 +58,6 @@ import { RTK_EXECUTORS, RTK_EXECUTOR_VALUE_FLAGS } from "./lib/rtk-command.ts";
 
 /** Ceiling on the appended note. The note is a section list plus the template. */
 const MAX_NOTE_CHARS = 1600;
-
-/** `gh pr view` runs on a short leash: a slow network must not delay the create result. */
-const GH_TIMEOUT_MS = 5000;
 
 /** The six template sections, in the order the note lists them. */
 export type PrBodySection =
@@ -103,24 +105,13 @@ const SECTION_ALIASES: Record<PrBodySection, readonly string[]> = {
   mergeDanger: ["merge danger", "merge risk", "blast radius"],
 };
 
-export interface GhResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-}
-
-export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
+export type GhResult = AdvisoryGhResult;
+export type RunGh = AdvisoryGhRunner;
 
 /** Advisory `gh` runner on a short leash: a slow network must not delay the
  * create result. Binary resolution and PI_PR_GUARD_GH live in
  * lib/gh-runner.ts. */
-export async function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
-  const result = await runGh(args, cwd, {
-    timeoutMs: GH_TIMEOUT_MS,
-    maxBuffer: 1024 * 1024,
-  });
-  return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
-}
+export const defaultRunGh: RunGh = (args, cwd, env) => runAdvisoryGh(args, cwd, env);
 
 /** `gh pr create` prints the new PR's URL on stdout. */
 export function prFromCreateOutput(output: string): { number: number; slug: string; host: string } | undefined {

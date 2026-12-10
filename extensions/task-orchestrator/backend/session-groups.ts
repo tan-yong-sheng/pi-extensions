@@ -29,20 +29,14 @@ import {
 	statusSnapshot,
 	type CliResult,
 } from "./pueue-process.ts";
-import { GROUP, PARALLEL, bgTasksTmpDir, groupTasks, taskSessionIdOf } from "../model/task-state.ts";
+import { GROUP, PARALLEL, groupTasks, scopedStatePath, taskSessionIdOf } from "../model/task-state.ts";
 
 const SESSION_GROUP_PREFIX = "pi-";
 const GROUP_LOCK_TIMEOUT_MS = 15_000;
 const GROUP_LOCK_STALE_MS = 60_000;
 const CLI_TIMEOUT_MS = 15_000;
 
-const GROUP_LOCK_PATH = join(
-	bgTasksTmpDir(),
-	`pi-bg-tasks-${createHash("sha256")
-		.update(`${GROUP}\0${process.env.PUEUE_CONFIG_PATH || ""}\0${process.env.PUEUE_PROFILE || ""}`)
-		.digest("hex")
-		.slice(0, 16)}.lock`,
-);
+const GROUP_LOCK_PATH = scopedStatePath("pi-bg-tasks", "lock");
 
 const resolvedSessionGroups = new Map<string, string[]>();
 

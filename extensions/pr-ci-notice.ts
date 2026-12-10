@@ -11,7 +11,12 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isBashToolResult } from "@earendil-works/pi-coding-agent";
-import { runGh } from "./lib/gh-runner.ts";
+import {
+  runAdvisoryGh,
+  runGh,
+  type AdvisoryGhResult,
+  type AdvisoryGhRunner,
+} from "./lib/gh-runner.ts";
 import { parsePrUrl } from "./lib/pr-snapshot.ts";
 import { bashExitCode, bashOutputText } from "./lib/bash-result.ts";
 import { boundedText } from "./lib/output-limits.ts";
@@ -19,9 +24,6 @@ import { prWaitCommand } from "./lib/pr-wait.ts";
 
 /** Ceiling on the appended note; the note is one fixed sentence per PR. */
 const MAX_NOTE_CHARS = 1200;
-
-/** `gh pr view` runs on a short leash: a slow network must not delay the push result. */
-const GH_TIMEOUT_MS = 5000;
 
 /** One PR the notice can name. */
 export interface NoticedPr {
@@ -32,23 +34,12 @@ export interface NoticedPr {
   host?: string;
 }
 
-export interface GhResult {
-  ok: boolean;
-  stdout: string;
-  stderr: string;
-}
-
-export type RunGh = (args: string[], cwd: string) => Promise<GhResult>;
+export type GhResult = AdvisoryGhResult;
+export type RunGh = AdvisoryGhRunner;
 
 /** Advisory `gh` runner on a short leash. Binary resolution and
  * PI_PR_GUARD_GH live in lib/gh-runner.ts. */
-export async function defaultRunGh(args: string[], cwd: string): Promise<GhResult> {
-  const result = await runGh(args, cwd, {
-    timeoutMs: GH_TIMEOUT_MS,
-    maxBuffer: 1024 * 1024,
-  });
-  return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
-}
+export const defaultRunGh: RunGh = (args, cwd, env) => runAdvisoryGh(args, cwd, env);
 
 /** The shell command a bash result came from. */
 export function bashCommand(event: { input?: unknown }): string | undefined {

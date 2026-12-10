@@ -132,13 +132,27 @@ interface InstallOutcome {
 	detail: string;
 }
 
-async function installGithubRelease(dep: BinaryDependency, asset: string): Promise<InstallOutcome> {
+/**
+ * Download an asset and check it against its sha256 pin.
+ *
+ * The pin is the whole trust boundary of an install: a release asset with
+ * no pin is never installed, and an asset whose digest does not match the
+ * pin is never installed. Every install path goes through here, so one
+ * download path cannot verify while another skips the check.
+ */
+async function downloadVerified(
+	dep: BinaryDependency,
+	asset: string,
+): Promise<{ ok: true; data: Uint8Array } | { ok: false; outcome: InstallOutcome }> {
 	const expected = dep.sha256?.[asset];
 	if (!expected) {
 		return {
-			name: dep.name,
-			status: "failed",
-			detail: `no sha256 pin for asset ${asset} — refusing to install unverified`,
+			ok: false,
+			outcome: {
+				name: dep.name,
+				status: "failed",
+				detail: `no sha256 pin for asset ${asset} — refusing to install unverified`,
+			},
 		};
 	}
 	const url = releaseUrl(dep, asset);
@@ -146,11 +160,21 @@ async function installGithubRelease(dep: BinaryDependency, asset: string): Promi
 	const actual = await sha256Hex(data);
 	if (actual !== expected) {
 		return {
-			name: dep.name,
-			status: "failed",
-			detail: `sha256 mismatch for ${asset}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`,
+			ok: false,
+			outcome: {
+				name: dep.name,
+				status: "failed",
+				detail: `sha256 mismatch for ${asset}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`,
+			},
 		};
 	}
+	return { ok: true, data };
+}
+
+async function installGithubRelease(dep: BinaryDependency, asset: string): Promise<InstallOutcome> {
+	const verified = await downloadVerified(dep, asset);
+	if (!verified.ok) return verified.outcome;
+	const data = verified.data;
 
 	// dcg ships a .tar.xz containing a single `dcg` binary; everything else in
 	// this contract ships the raw executable.
@@ -188,24 +212,9 @@ async function installGithubRelease(dep: BinaryDependency, asset: string): Promi
 }
 
 async function installGithubReleaseDeb(dep: BinaryDependency, asset: string): Promise<InstallOutcome> {
-	const expected = dep.sha256?.[asset];
-	if (!expected) {
-		return {
-			name: dep.name,
-			status: "failed",
-			detail: `no sha256 pin for asset ${asset} — refusing to install unverified`,
-		};
-	}
-	const url = releaseUrl(dep, asset);
-	const data = await download(url);
-	const actual = await sha256Hex(data);
-	if (actual !== expected) {
-		return {
-			name: dep.name,
-			status: "failed",
-			detail: `sha256 mismatch for ${asset}: expected ${expected.slice(0, 12)}, got ${actual.slice(0, 12)}`,
-		};
-	}
+	const verified = await downloadVerified(dep, asset);
+	if (!verified.ok) return verified.outcome;
+	const data = verified.data;
 
 	const tmpDir = mkdtempSync(join(tmpdir(), "install-deps-"));
 	const tmp = join(tmpDir, asset);

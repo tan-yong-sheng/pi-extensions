@@ -29,6 +29,52 @@ export interface GhRunOptions {
 	env?: Record<string, string>;
 }
 
+/** Timeout for an advisory `gh` call: a slow network must not delay the
+ * result the caller is about to hand back to the user. */
+export const ADVISORY_GH_TIMEOUT_MS = 5000;
+
+/** Buffer for an advisory `gh` call: the callers read one PR's metadata. */
+export const ADVISORY_GH_MAX_BUFFER = 1024 * 1024;
+
+/**
+ * The advisory result shape: what a caller needs to decide, without the
+ * exit code the merge guard reasons about.
+ */
+export interface AdvisoryGhResult {
+	ok: boolean;
+	stdout: string;
+	stderr: string;
+}
+
+/**
+ * An advisory `gh` runner: `gh` with a short leash, called with the
+ * arguments and the working directory, plus an optional per-call
+ * environment.
+ */
+export type AdvisoryGhRunner = (
+	args: string[],
+	cwd: string,
+	env?: Record<string, string>,
+) => Promise<AdvisoryGhResult>;
+
+/**
+ * Run `gh` on the advisory leash. Every hook that only needs to know
+ * whether the call worked shares this one runner, so the timeout, the
+ * buffer, and the binary resolution are stated once.
+ */
+export async function runAdvisoryGh(
+	args: string[],
+	cwd: string,
+	env?: Record<string, string>,
+): Promise<AdvisoryGhResult> {
+	const result = await runGh(args, cwd, {
+		timeoutMs: ADVISORY_GH_TIMEOUT_MS,
+		maxBuffer: ADVISORY_GH_MAX_BUFFER,
+		env,
+	});
+	return { ok: result.ok, stdout: result.stdout, stderr: result.stderr };
+}
+
 function ghPath(): string {
 	return process.env.PI_PR_GUARD_GH ?? "gh";
 }
