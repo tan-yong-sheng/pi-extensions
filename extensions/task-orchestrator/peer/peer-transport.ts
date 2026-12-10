@@ -34,6 +34,7 @@ export function createNativePeerTransport(service: () => Pick<PeerService, "send
 					status: receipt.status,
 					messageId: receipt.messageId,
 					retryable: receipt.retryable,
+					resolvedInstanceId: receipt.target?.instanceId,
 				};
 			} catch (error) {
 				if (error instanceof DeliveryError) {

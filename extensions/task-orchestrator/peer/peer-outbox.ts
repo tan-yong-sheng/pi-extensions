@@ -60,6 +60,12 @@ export type PeerOutboundRow = {
 	/** When this session claimed the row for sending. A fresh claim blocks
 	 * other sessions from sending the same row. */
 	claimedAt?: number;
+	/** The instance id the transport resolved the target to, recorded on a
+	 * successful attempt. The target text is only a spelling the sender
+	 * typed; peers join and leave, so a name or a short ref that was unique
+	 * at send time can name two peers later. This is the identity the send
+	 * actually reached, and it is what a per-peer view must match on. */
+	resolvedInstanceId?: string;
 	createdAt: number;
 	updatedAt: number;
 };
@@ -75,6 +81,8 @@ export type PeerSendResult = {
 	messageId?: string;
 	error?: string;
 	retryable: boolean;
+	/** The peer the target resolved to, when the transport knows it. */
+	resolvedInstanceId?: string;
 };
 
 export interface PeerTransport {
@@ -215,6 +223,9 @@ function coerceRow(value: unknown): PeerOutboundRow | undefined {
 		nextAttemptAt: typeof value.nextAttemptAt === "number" ? value.nextAttemptAt : undefined,
 		claimedAt: typeof value.claimedAt === "number" ? value.claimedAt : undefined,
 		owner: typeof value.owner === "string" && value.owner ? value.owner : undefined,
+		resolvedInstanceId: typeof value.resolvedInstanceId === "string" && value.resolvedInstanceId
+			? value.resolvedInstanceId
+			: undefined,
 		createdAt: typeof value.createdAt === "number" ? value.createdAt : 0,
 		updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
 	};
@@ -473,6 +484,7 @@ export class PeerOutbox {
 			row.nextAttemptAt = outcome.nextAttemptAt;
 			row.lastError = outcome.reason;
 			row.messageId = result.messageId ?? row.messageId;
+			row.resolvedInstanceId = result.resolvedInstanceId ?? row.resolvedInstanceId;
 			row.claimedAt = undefined;
 			row.updatedAt = this.now();
 			finalRow = { ...row };

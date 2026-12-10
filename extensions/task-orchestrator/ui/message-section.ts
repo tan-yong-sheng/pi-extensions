@@ -41,6 +41,11 @@ export type MessageRow = {
 	 * characters and two peers can share that prefix, so a pane correlates
 	 * the row by the full id. */
 	senderInstanceId?: string;
+	/** Outbound rows: the instance id the send resolved to. The target text
+	 * is a spelling the sender typed, and a short ref or name that was
+	 * unique at send time can name two peers later; this is the identity
+	 * the send actually reached. */
+	resolvedInstanceId?: string;
 };
 
 /** How many durable outbox rows the pane renders. The outbox grows for
@@ -157,6 +162,7 @@ function buildMessageRows(messages: PeerMessages): MessageRow[] {
 			summary: flat(bodyText(row.summary || row.message), 80),
 			text: bodyText(row.message),
 			state: row.state,
+			resolvedInstanceId: row.resolvedInstanceId,
 		});
 	}
 
@@ -237,6 +243,7 @@ export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
 			summary: flat(bodyText(row.summary || row.message), 80),
 			text: bodyText(row.message),
 			state: row.state,
+			resolvedInstanceId: row.resolvedInstanceId,
 		});
 	}
 	return rows.sort((a, b) => b.at - a.at);

@@ -41,6 +41,10 @@ function refused(code: string, message: string): PeerSendResult {
 	return { status: "refused", error: `${code}: ${message}`, retryable: false };
 }
 
+function acceptedTo(instanceId: string): PeerSendResult {
+	return { status: "accepted", messageId: "msg-1", retryable: false, resolvedInstanceId: instanceId };
+}
+
 describe("upstream outcome shapes", () => {
 	test("accepted is confirmed", () => {
 		const outcome = classifyOutcome(ok("accepted"), 1, 1000);
@@ -241,6 +245,40 @@ describe("durable outbox", () => {
 		expect(result?.row.auto).toBe(false);
 		expect(result?.row.lastError).toContain("socket closed");
 		expect(await outbox.flush()).toHaveLength(0);
+	});
+
+	test("a successful attempt records the instance id the target resolved to", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "peer-outbox-"));
+		try {
+			const path = join(dir, "peer-outbox.json");
+			const outbox = new PeerOutbox(filePeerStore(path), {
+				async send() {
+					return acceptedTo("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+				},
+			});
+			const row = outbox.submit("worker", "the finding");
+			const result = await outbox.attempt(row.id);
+			expect(result?.outcome.state).toBe("confirmed");
+			expect(result?.row.resolvedInstanceId).toBe("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+
+			// The identity survives a reload: it is the durable record of who
+			// the send reached, not a rendering detail.
+			const reloaded = new PeerOutbox(filePeerStore(path), { async send() { return ok("accepted"); } });
+			expect(reloaded.status(row.id)?.resolvedInstanceId).toBe("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a refused attempt records no resolved identity", async () => {
+		const outbox = new PeerOutbox(memoryPeerStore(), {
+			async send() {
+				return refused("not_found", "No live peer matches \"ghost\"");
+			},
+		});
+		const row = outbox.submit("ghost", "never delivered");
+		const result = await outbox.attempt(row.id);
+		expect(result?.row.resolvedInstanceId).toBeUndefined();
 	});
 });
 

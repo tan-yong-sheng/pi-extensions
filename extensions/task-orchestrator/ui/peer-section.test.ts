@@ -364,8 +364,8 @@ describe("PeerRows cache and pane", () => {
 					history: [],
 				},
 				outbox: [
-					outboxRow({ id: "stale-label", target: "worker [a1b2]", summary: "sent before the ref grew" }),
-					outboxRow({ id: "stale-label-other", target: "someone [a1b2]", summary: "another peer, same ref" }),
+					outboxRow({ id: "stale-label", target: "worker [a1b2c3]", summary: "sent before the ref grew" }),
+					outboxRow({ id: "stale-label-other", target: "someone [a1b2c3]", summary: "another peer, same ref" }),
 				],
 			},
 			100,
@@ -378,11 +378,11 @@ describe("PeerRows cache and pane", () => {
 
 	test("a stamped ref that two same-named peers share is attributed to neither", async () => {
 		// The ref grew because a second peer's instance id begins with the
-		// same spelling. `worker [a1b2]` therefore names both, so the pane
+		// same spelling. `worker [a1b2c3]` therefore names both, so the pane
 		// must not claim a send that may have gone to the other one.
 		const rows = [
 			peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" }),
-			peer({ id: "peer-2", instanceId: "a1b2ffffe5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2ffff" }),
+			peer({ id: "peer-2", instanceId: "a1b2c3ffffe5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3ff" }),
 		];
 		const cache = new PeerRows(async () => peerState(rows));
 		await cache.refresh();
@@ -397,12 +397,117 @@ describe("PeerRows cache and pane", () => {
 					notifies: [],
 					history: [],
 				},
-				outbox: [outboxRow({ id: "ambiguous", target: "worker [a1b2]", summary: "could be either worker" })],
+				outbox: [
+					outboxRow({ id: "ambiguous", target: "worker [a1b2c3]", summary: "could be either worker" }),
+					// The positive control: the same pane DOES claim a row whose
+					// target names this peer unambiguously, so the negative
+					// assertion above is not vacuous.
+					outboxRow({ id: "unique", target: "worker [a1b2c3d4]", summary: "names this worker alone" }),
+				],
 			},
 			100,
 			theme,
 		);
-		expect(lines.join("\n")).not.toContain("could be either worker");
+		const text = lines.join("\n");
+		expect(text).not.toContain("could be either worker");
+		expect(text).toContain("names this worker alone");
+	});
+
+	test("a bare name two peers share is attributed to neither", async () => {
+		// Legacy rows carry no resolved id, so the target text is all the
+		// pane has. `worker` names both peers, so neither may claim it.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "aaaa" }),
+			peer({ id: "peer-2", instanceId: "bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "bbbb" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [outboxRow({ id: "bare-name", target: "worker", summary: "sent to worker" })],
+			},
+			100,
+			theme,
+		);
+		expect(lines.join("\n")).not.toContain("sent to worker");
+	});
+
+	test("the resolved instance id decides the pane, not the target spelling", async () => {
+		// Two workers share a name, so `worker` is ambiguous as text. The
+		// outbox recorded which peer the send resolved to, and that is the
+		// identity the pane must use.
+		const rows = [
+			peer({ id: "peer-1", instanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "aaaa" }),
+			peer({ id: "peer-2", instanceId: "bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "bbbb" }),
+		];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "resolved",
+					target: "worker",
+					summary: "went to the first worker",
+					state: "confirmed",
+					resolvedInstanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+				}),
+			],
+		};
+		expect(cache.detailLines(messages, 100, theme).join("\n")).toContain("went to the first worker");
+
+		// The same row must not appear in the OTHER worker's pane.
+		const other = new PeerRows(async () => peerState(rows));
+		await other.refresh();
+		other.togglePane("bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		expect(other.detailLines(messages, 100, theme).join("\n")).not.toContain("went to the first worker");
+	});
+
+	test("a stamped ref shorter than the resolver accepts is not a peer target", async () => {
+		// The resolver requires 6-32 hex in `name [ref]`; a 4-5 character
+		// bracket is not that form, so it must not be read as one.
+		const rows = [peer({ id: "peer-1", instanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", name: "worker", ref: "a1b2c3d4" })];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const lines = cache.detailLines(
+			{
+				inbox: {
+					self: { name: "alpha", instanceId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ref: "c3d4", phase: "idle", inbound: "accept", latched: false, shuttingDown: false },
+					pending: { count: 0, rows: [] },
+					admission: { senders: 0, seen: 0, outboundBudget: 0 },
+					recent: [],
+					notifies: [],
+					history: [],
+				},
+				outbox: [
+					outboxRow({ id: "short-ref", target: "worker [a1b2]", summary: "four hex is not a ref" }),
+					outboxRow({ id: "five-ref", target: "worker [a1b2c]", summary: "five hex is not a ref" }),
+				],
+			},
+			100,
+			theme,
+		);
+		const text = lines.join("\n");
+		expect(text).not.toContain("four hex is not a ref");
+		expect(text).not.toContain("five hex is not a ref");
 	});
 
 	test("a peer that vanishes closes its pane on the next render", async () => {
