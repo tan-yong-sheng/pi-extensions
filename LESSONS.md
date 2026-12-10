@@ -206,6 +206,27 @@ an error, and its test must fail without the guard.**
   way as the code under test cannot tell the two apart, and does not count.
 - Seen 1× (2026-12-06).
 
+**Two helpers that look like duplicates but answer differently are a guard
+bypass, not a cleanup target.**
+- Consolidating shell command-name helpers in #370 exposed this. `base`
+  (last path segment, drops a trailing `.exe`) and `baseName` (last path
+  segment, keeps `.exe`) looked like the same question answered twice, so
+  the first version of the PR deliberately kept them apart. They were not
+  the same: the branch-move guard read its command name with `baseName`, so
+  `git.exe switch feat` matched no branch move and slipped past a guard that
+  `git switch feat` does not. Reproduced on `main` with `findBranchMoves`:
+  the plain spelling returned the move, the `.exe` spelling returned `[]`.
+  On Windows, where commands are commonly spelled `git.exe`, the guard
+  silently did not apply.
+- Rule: when two helpers answer what looks like the same question, write
+  the pair of inputs that makes them differ and check what each caller does
+  with the difference, before deciding they are intentional. "Different on
+  purpose" needs evidence that the difference is load-bearing at a call
+  site, not just that the implementations differ. A helper that decides
+  whether a guard applies must have one answer across every call site; the
+  guard's own test must assert the spellings agree.
+- Seen 1x (2026-12-10).
+
 ## Moved to the rules
 
 - A merge records what was run, at the head that was reviewed -> section 9 row 1
