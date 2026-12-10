@@ -1,0 +1,10 @@
+# The template chooser is the intake path. Without this, a contributor can
+# still pick "Blank issue" and submit a free-form body that skips the
+# required fields.
+#
+# Maintainers keep the Blank issue option (labelled "Maintainers only"),
+# which is what GitHub does for Write, Maintain and Admin roles.
+#
+# Note: this governs the web picker only. `gh issue create` ignores it,
+# because the CLI has no form support at all.
+blank_issues_enabled: false
