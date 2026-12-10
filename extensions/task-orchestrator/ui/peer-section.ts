@@ -121,13 +121,16 @@ export class PeerRows {
 		if (!peer) return [];
 		const tasks = peerTasks(peer, this.snapshot);
 		const label = peerLabel(peer.name, peer.ref);
-		const withPeer = messageRows(messages).filter((m) =>
-			m.direction === "in"
-				? m.id.startsWith(`in:${peer.instanceId}:`)
-				: m.resolvedInstanceId
-					? m.resolvedInstanceId === peer.instanceId
-					: targetsPeer(m.peer, peer, label, this.rows),
-		);
+		const withPeer = messageRows(messages).filter((m) => {
+			if (m.direction === "in") return m.id.startsWith(`in:${peer.instanceId}:`);
+			// A row the transport resolved names its peer outright: the
+			// session id survives a restart, the instance id does not. Rows
+			// written before the outbox recorded either fall through to the
+			// target spelling.
+			if (m.resolvedPeerId && m.resolvedPeerId === peer.id) return true;
+			if (m.resolvedInstanceId && m.resolvedInstanceId === peer.instanceId) return true;
+			return targetsPeer(m.peer, peer, label, this.rows);
+		});
 		// Messages still waiting on admission are traffic with this peer too:
 		// a queued inbound never reaches the history ring, so without this
 		// the pane would look silent while the queue holds work.

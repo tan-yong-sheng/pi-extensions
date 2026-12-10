@@ -41,8 +41,8 @@ function refused(code: string, message: string): PeerSendResult {
 	return { status: "refused", error: `${code}: ${message}`, retryable: false };
 }
 
-function acceptedTo(instanceId: string): PeerSendResult {
-	return { status: "accepted", messageId: "msg-1", retryable: false, resolvedInstanceId: instanceId };
+function acceptedTo(instanceId: string, peerId = "peer-1"): PeerSendResult {
+	return { status: "accepted", messageId: "msg-1", retryable: false, resolvedInstanceId: instanceId, resolvedPeerId: peerId };
 }
 
 describe("upstream outcome shapes", () => {
@@ -260,25 +260,54 @@ describe("durable outbox", () => {
 			const result = await outbox.attempt(row.id);
 			expect(result?.outcome.state).toBe("confirmed");
 			expect(result?.row.resolvedInstanceId).toBe("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+			expect(result?.row.resolvedPeerId).toBe("peer-1");
 
 			// The identity survives a reload: it is the durable record of who
 			// the send reached, not a rendering detail.
 			const reloaded = new PeerOutbox(filePeerStore(path), { async send() { return ok("accepted"); } });
-			expect(reloaded.status(row.id)?.resolvedInstanceId).toBe("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+			const stored = reloaded.status(row.id);
+			expect(stored?.resolvedInstanceId).toBe("a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+			expect(stored?.resolvedPeerId).toBe("peer-1");
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
-	test("a refused attempt records no resolved identity", async () => {
+	test("a refused attempt records no resolved identity, even if the transport reports one", async () => {
 		const outbox = new PeerOutbox(memoryPeerStore(), {
 			async send() {
-				return refused("not_found", "No live peer matches \"ghost\"");
+				// A transport that names a peer on a refusal must not get that
+				// identity recorded: the send reached nobody.
+				return {
+					status: "refused",
+					error: "not_found: No live peer matches \"ghost\"",
+					retryable: false,
+					resolvedInstanceId: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				};
 			},
 		});
 		const row = outbox.submit("ghost", "never delivered");
 		const result = await outbox.attempt(row.id);
+		expect(result?.outcome.state).not.toBe("sent");
+		expect(result?.outcome.state).not.toBe("confirmed");
 		expect(result?.row.resolvedInstanceId).toBeUndefined();
+		expect(result?.row.resolvedPeerId).toBeUndefined();
+	});
+
+	test("a submitted attempt records the resolved identity too", async () => {
+		const outbox = new PeerOutbox(memoryPeerStore(), {
+			async send() {
+				return { status: "submitted", messageId: "msg-1", retryable: false, resolvedInstanceId: "inst-x", resolvedPeerId: "peer-x" };
+			},
+		});
+		// `submitted` means the receiver holds it, so it names a peer just
+		// as `accepted` does.
+		const row = outbox.submit("peer-x", "queued for delivery");
+		const result = await outbox.attempt(row.id);
+		expect(result?.outcome.state).toBe("sent");
+		expect(result?.row.resolvedPeerId).toBe("peer-x");
+		expect(result?.row.resolvedInstanceId).toBe("inst-x");
 	});
 });
 

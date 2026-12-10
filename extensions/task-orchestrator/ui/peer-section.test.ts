@@ -433,12 +433,19 @@ describe("PeerRows cache and pane", () => {
 					notifies: [],
 					history: [],
 				},
-				outbox: [outboxRow({ id: "bare-name", target: "worker", summary: "sent to worker" })],
+				outbox: [
+					outboxRow({ id: "bare-name", target: "worker", summary: "sent to worker" }),
+					// Positive control: the same pane DOES claim a row whose
+					// target names this peer unambiguously.
+					outboxRow({ id: "unique", target: "worker [aaaa]", summary: "names this worker alone" }),
+				],
 			},
 			100,
 			theme,
 		);
-		expect(lines.join("\n")).not.toContain("sent to worker");
+		const text = lines.join("\n");
+		expect(text).not.toContain("sent to worker");
+		expect(text).toContain("names this worker alone");
 	});
 
 	test("the resolved instance id decides the pane, not the target spelling", async () => {
@@ -468,6 +475,7 @@ describe("PeerRows cache and pane", () => {
 					summary: "went to the first worker",
 					state: "confirmed",
 					resolvedInstanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
 				}),
 			],
 		};
@@ -478,6 +486,42 @@ describe("PeerRows cache and pane", () => {
 		await other.refresh();
 		other.togglePane("bbbbbbbbc3d4e5f6a7b8c9d0a1b2c3d4e5f6");
 		expect(other.detailLines(messages, 100, theme).join("\n")).not.toContain("went to the first worker");
+	});
+
+	test("a row survives the peer's restart through its session id", async () => {
+		// The peer restarted: same session, new instance id. The row records
+		// both, and the session id is what still names it.
+		const restarted = peer({
+			id: "peer-1",
+			instanceId: "99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+			name: "worker",
+			ref: "9999",
+		});
+		const rows = [restarted];
+		const cache = new PeerRows(async () => peerState(rows));
+		await cache.refresh();
+		cache.togglePane("99999999c3d4e5f6a7b8c9d0a1b2c3d4e5f6");
+		const messages = {
+			inbox: {
+				self: { name: "alpha", instanceId: "cccccccccccccccccccccccccccccccc", ref: "c3d4", phase: "idle" as const, inbound: "accept" as const, latched: false, shuttingDown: false },
+				pending: { count: 0, rows: [] },
+				admission: { senders: 0, seen: 0, outboundBudget: 0 },
+				recent: [],
+				notifies: [],
+				history: [],
+			},
+			outbox: [
+				outboxRow({
+					id: "before-restart",
+					target: "worker",
+					summary: "sent before the restart",
+					state: "confirmed",
+					resolvedInstanceId: "aaaaaaaac3d4e5f6a7b8c9d0a1b2c3d4e5f6",
+					resolvedPeerId: "peer-1",
+				}),
+			],
+		};
+		expect(cache.detailLines(messages, 100, theme).join("\n")).toContain("sent before the restart");
 	});
 
 	test("a stamped ref shorter than the resolver accepts is not a peer target", async () => {
@@ -500,6 +544,8 @@ describe("PeerRows cache and pane", () => {
 				outbox: [
 					outboxRow({ id: "short-ref", target: "worker [a1b2]", summary: "four hex is not a ref" }),
 					outboxRow({ id: "five-ref", target: "worker [a1b2c]", summary: "five hex is not a ref" }),
+					// Positive control.
+					outboxRow({ id: "valid-ref", target: "worker [a1b2c3d4]", summary: "eight hex is a ref" }),
 				],
 			},
 			100,
@@ -508,6 +554,7 @@ describe("PeerRows cache and pane", () => {
 		const text = lines.join("\n");
 		expect(text).not.toContain("four hex is not a ref");
 		expect(text).not.toContain("five hex is not a ref");
+		expect(text).toContain("eight hex is a ref");
 	});
 
 	test("a peer that vanishes closes its pane on the next render", async () => {
