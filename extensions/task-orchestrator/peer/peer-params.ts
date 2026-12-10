@@ -9,6 +9,7 @@
 // note for a flushed outbox lives in peer/peer-replay.ts.
 
 import { TARGET_FORMS } from "./refusal-text.ts";
+import { cleanLine } from "./protocol.ts";
 
 /** The peer tool's action names. */
 export type PeerAction = (typeof PEER_ACTIONS)[number];
@@ -36,7 +37,11 @@ export const PEER_ACTIONS = ["send", "peers", "outbox", "inbox", "retry", "cance
  */
 export function peerParamRefusal(params: PeerParams): string | undefined {
 	if (!(PEER_ACTIONS as readonly string[]).includes(params.action)) {
-		return `unknown action "${params.action}". Accepted actions: ${PEER_ACTIONS.join(", ")}`;
+		// The action is caller-supplied text echoed into a refusal that
+		// other tooling renders, so it is bounded and stripped of control
+		// characters first: a newline in an action must not forge a second
+		// line of output.
+		return `unknown action "${cleanLine(params.action, 120)}". Accepted actions: ${PEER_ACTIONS.join(", ")}`;
 	}
 	if (params.action === "send") {
 		if (!params.target?.trim()) return `send requires target. ${TARGET_FORMS}`;

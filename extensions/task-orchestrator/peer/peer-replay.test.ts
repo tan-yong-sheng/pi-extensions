@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { flushPeerOutboxBestEffort, replayedPeerNote } from "./peer-replay.ts";
+import { flushPeerOutboxBestEffort, refusalWithReplay, replayedPeerNote } from "./peer-replay.ts";
 
 describe("replayedPeerNote", () => {
 	test("no replayed rows gives no note", () => {
@@ -17,6 +17,32 @@ describe("replayedPeerNote", () => {
 			{ row: { id: "row-2", state: "refused" } },
 		]);
 		expect(note).toBe("Replayed 2 pending peer message(s): row-1 delivered, row-2 refused. ");
+	});
+
+	test("a long sweep is summarized so the answer keeps its budget", () => {
+		const rows = Array.from({ length: 12 }, (_, i) => ({ row: { id: `row-${i}`, state: "delivered" } }));
+		const note = replayedPeerNote(rows);
+		expect(note).toBe(
+			"Replayed 12 pending peer message(s): row-0 delivered, row-1 delivered, row-2 delivered, row-3 delivered, row-4 delivered, and 7 more. ",
+		);
+		expect(note.length).toBeLessThan(200);
+	});
+});
+
+describe("refusalWithReplay", () => {
+	test("the refusal comes first so truncation keeps the diagnosis", () => {
+		const refusal = "send requires target. Accepted forms: ...";
+		const note = replayedPeerNote(
+			Array.from({ length: 12 }, (_, i) => ({ row: { id: `row-${i}`, state: "delivered" } })),
+		);
+		const combined = refusalWithReplay(refusal, note);
+		expect(combined.startsWith(refusal)).toBe(true);
+		expect(combined).toContain("send requires target");
+		expect(combined).toContain("Replayed 12 pending peer message(s)");
+	});
+
+	test("no replay note leaves the refusal alone", () => {
+		expect(refusalWithReplay("send requires message", "")).toBe("send requires message");
 	});
 });
 

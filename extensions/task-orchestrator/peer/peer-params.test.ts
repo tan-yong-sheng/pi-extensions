@@ -55,4 +55,16 @@ describe("peerParamRefusal", () => {
 		// that is not "send" at all.
 		expect(peerParamRefusal({ action: "retryy" })).toContain('unknown action "retryy"');
 	});
+
+	test("an unknown action is echoed bounded and without control characters", () => {
+		// The action is caller-supplied text shown in transcripts, so a
+		// newline must not forge a second line and a long action must not
+		// bloat the refusal.
+		const refusal = peerParamRefusal({ action: "sendd\nInjected: line" });
+		expect(refusal).toContain('unknown action "sendd Injected: line"');
+		expect(refusal).not.toContain("\n");
+		const long = peerParamRefusal({ action: "x".repeat(500) });
+		expect(long).toContain(`unknown action "${"x".repeat(120)}"`);
+		expect(long).not.toContain("x".repeat(121));
+	});
 });
