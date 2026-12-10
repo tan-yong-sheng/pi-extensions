@@ -26,9 +26,18 @@ export function base(cmd: string): string {
   return b.endsWith(".exe") ? b.slice(0, -4) : b;
 }
 
-/** The last path segment: `/usr/bin/gh` is still `gh`. */
+/**
+ * The last path segment, with a trailing `.exe` dropped: `/usr/bin/gh` is
+ * still `gh`, and `git.exe` is `git`.
+ *
+ * Delegates to `base` rather than answering the same question a second
+ * way. The two answers used to diverge, and the divergence was a hole in
+ * the branch-move guard: its `git` gate read `git.exe` as an unknown
+ * command, so `git.exe switch feat` matched no branch move and slipped
+ * past a guard that `git switch feat` does not. One owner, one answer.
+ */
 export function baseName(word: string): string {
-  return word.slice(word.lastIndexOf("/") + 1);
+  return base(word);
 }
 
 /** Whether a word is a `NAME=value` assignment. */
