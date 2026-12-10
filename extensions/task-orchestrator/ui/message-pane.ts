@@ -25,11 +25,6 @@ export class MessagePane {
 		return messageRows(this.messages());
 	}
 
-	/** Whether the Messages section exists at all: it needs a message to show. */
-	hasMessages(): boolean {
-		return this.rows().length > 0;
-	}
-
 	/** The selected message, or the newest one when nothing is selected yet. */
 	selected(): MessageRow | null {
 		const rows = this.rows();
