@@ -37,6 +37,11 @@ history. Keep it lean. Promote first, trim second.
   cycle. The reviewed-through marker still points at `1a69412`, which is
   still an ancestor of `main`; the window is 2 days old, so this is an
   out-of-cycle pass and not the weekly one.
+- 2026-12-06 (same day, later pass): the #347/#348 and #349/#350 merges added
+  4 merges and 20 commits. The #349 stack lookup took three review rounds,
+  and every bot finding was a real fail-open path in the parser, so the rule
+  below came out of it. The reviewed-through marker is still `1a69412`, so
+  this is still the same window, not a new one.
 
 ## Rules that came out of it
 
@@ -181,6 +186,25 @@ history. Keep it lean. Promote first, trim second.
   path alone can leave the fallback metric mislabeled in exactly the case the
   fallback exists for.
 - Seen 1x (2026-12-06).
+
+**A guard that reads an external answer must treat every malformed shape as
+an error, and its test must fail without the guard.**
+- The #349 stack lookup answers `fetchStackInfo`. Over three review rounds
+  (cubic, Kody, CodeRabbit) each bot found a shape of malformed stacks answer
+  that was read as a clean answer rather than an error: a member with no
+  number, a detail answer for a different stack, an unknown member state, a
+  requested PR that was not open, a second entry for the requested PR, a
+  malformed record after the matching one, two stacks both naming the
+  requested PR. Every one was a way for the guard to merge a pull request it
+  had never validated.
+- Rule: a lookup that feeds a guard answers with an error for every shape it
+  cannot read, and that error must stop the caller. A valid answer can still
+  refuse a merge for a policy reason, such as a pull request above the
+  bottom of its stack. Its test must fail when the guard is removed: disable
+  the check and confirm the matching test fails, because a test that passes
+  both ways proves nothing. A test whose fixture is malformed in the same
+  way as the code under test cannot tell the two apart, and does not count.
+- Seen 1× (2026-12-06).
 
 ## Moved to the rules
 
