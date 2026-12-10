@@ -260,7 +260,10 @@ export async function inspectRepo(
 function noTemplatesMessage(repo: string): string {
 	return (
 		`issue-template gate (observe mode): ${repo} has Issues enabled but no files in ` +
-		`.github/ISSUE_TEMPLATE/. No body sections were checked; this issue creation is allowed.`
+		`.github/ISSUE_TEMPLATE/. No body sections were checked; this issue creation is allowed. ` +
+		`To make issues share a structure, add a form such as ` +
+		`.github/ISSUE_TEMPLATE/bug_report.yml or feature_request.yml ` +
+		`(see GitHub's issue form schema), or disable Issues if they are unused.`
 	);
 }
 
