@@ -14,7 +14,7 @@
 // failed in the other. The grammar now lives here, once
 // (docs/specs/peer-subagent-addressing.md).
 
-import { targetSafeRefs } from "./display-identity.ts";
+import { shortRef, targetSafeRefs } from "./display-identity.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
 import { cleanLine, type GitContext } from "./protocol.ts";
 
@@ -65,7 +65,7 @@ export type ParticipantSet = {
 
 /** Short ref shown next to a session name: first 8 chars of the instance id. */
 export function targetRef(instanceId: string): string {
-	return instanceId.slice(0, 8);
+	return shortRef(instanceId);
 }
 
 /** `name [ref]` form: the name plus an instance-id prefix. */

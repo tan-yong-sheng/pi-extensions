@@ -31,6 +31,7 @@ import { taskMetadata } from "../model/task-label.ts";
 import { firstLineSummary } from "../ui/overlay-layout.ts";
 import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
 import { cutByGrapheme } from "../../lib/output-limits.ts";
+import { shortRef } from "../peer/display-identity.ts";
 
 /** The four control-channel operations. */
 export type InboxOp = "read" | "steer" | "followup" | "close";
@@ -244,7 +245,7 @@ function peerIdentitySentence(target: ControlInboxTarget, numericId: number): st
 	});
 	if (!resolved.ok) return `Peer identity: ${resolved.reason}.`;
 	const { name, instanceId } = resolved.session;
-	return `Peer identity: ${name} [${instanceId.slice(0, 8)}].`;
+	return `Peer identity: ${name} [${shortRef(instanceId)}].`;
 }
 
 /** Run one control-channel operation against one task. */
