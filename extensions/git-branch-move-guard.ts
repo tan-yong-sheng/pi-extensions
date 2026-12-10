@@ -83,6 +83,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execGit, isBashToolCall, type GitCommandRunner } from "./lib/bash-tool-call.ts";
 import { readBranchFromHead } from "./lib/git-branch-fast.ts";
 import { shellQuote } from "./lib/shell-quote.ts";
+import { baseName, isAssignment } from "./lib/shell-command-name.ts";
 import { splitSegments, splitTokens } from "./lib/shell-tokenize.ts";
 import {
   checkoutWorktreeCommand,
@@ -1295,13 +1296,8 @@ function skipWrapper(
   return j;
 }
 
-function baseName(t: string): string {
-  const slash = t.lastIndexOf("/");
-  return slash === -1 ? t : t.slice(slash + 1);
-}
-
 function isEnvAssignment(t: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(t);
+  return isAssignment(t);
 }
 
 /** Parse the git invocation starting at toks[i]; append its branch move, if any.

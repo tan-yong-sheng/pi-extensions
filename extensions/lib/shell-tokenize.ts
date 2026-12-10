@@ -1,4 +1,5 @@
 import { consumerCommandWord } from "./heredoc-consumer.ts";
+import { isAssignment } from "./shell-command-name.ts";
 
 /**
  * Shell tokenizer shared by the git guards.
@@ -566,7 +567,7 @@ function heredocCommandWord(prefix: string): string {
 
 /** True for a `NAME=value` assignment word, which never names a command. */
 function isEnvAssignmentWord(word: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
+  return isAssignment(word);
 }
 
 /** Characters that end a here-document delimiter word. */

@@ -11,7 +11,18 @@
  */
 
 import { isAbsolute, resolve } from "node:path";
+import { baseName, isAssignment } from "./shell-command-name.ts";
 import type { ShellWord } from "./shell-tokenize.ts";
+
+/**
+ * The last path segment of a word (`/usr/bin/gh` is still `gh`) and whether
+ * a word is a `NAME=value` assignment.
+ *
+ * Re-exported from `shell-command-name.ts`, which owns both answers: the
+ * same two questions are asked by the git guards, and one owner keeps them
+ * from drifting apart.
+ */
+export { baseName, isAssignment };
 
 /** Commands that run another command as a prefix, with their own options. */
 export const PREFIX_COMMANDS = new Set([
@@ -133,16 +144,6 @@ export function prefixOperands(command: string, optionTexts: string[]): number {
   const base = PREFIX_OPERANDS[command] ?? 0;
   if (command === "taskset" && optionTexts.some(tasksetCpuList)) return 0;
   return base;
-}
-
-/** The last path segment: `/usr/bin/gh` is still `gh`. */
-export function baseName(word: string): string {
-  return word.slice(word.lastIndexOf("/") + 1);
-}
-
-/** Whether a word is a `NAME=value` assignment. */
-export function isAssignment(word: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(word);
 }
 
 /**

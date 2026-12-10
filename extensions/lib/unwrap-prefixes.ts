@@ -5,7 +5,7 @@
 // Used by the trunk guard, pr-merge-guard and dcg-guard; kept in lib/
 // so single-file adapters only need the lib/ siblings they already use.
 
-import { base } from "./git-command.ts";
+import { base } from "./shell-command-name.ts";
 import { expandRtk } from "./rtk-command.ts";
 
 /** Prefixes that still execute the rest of the line. */
