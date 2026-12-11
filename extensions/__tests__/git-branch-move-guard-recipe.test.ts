@@ -186,7 +186,7 @@ describe("refusal recipes — the worktree command to run instead", () => {
       findBranchMoves("git switch feat2", "/task"),
       branchAt,
       "/task",
-      () => "feature-task",
+      () => ({ kind: "branch", name: "feature-task" }),
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {
@@ -200,7 +200,7 @@ describe("refusal recipes — the worktree command to run instead", () => {
       findBranchMoves("git switch --detach", "/task"),
       (): string | null => null,
       "/task",
-      () => "feat'ure",
+      () => ({ kind: "branch", name: "feat'ure" }),
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) {

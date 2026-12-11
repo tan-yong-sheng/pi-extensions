@@ -10,16 +10,21 @@ describe("findBranchMoves — git branch (rename)", () => {
     const moves = findBranchMoves("git branch -m main feature", "/sess");
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("renamed branch 'feature'");
-    expect(moves[0].renames).toBe("main");
-    expect(moves[0].creates).toBe("feature");
-    expect(moves[0].createsFrom).toBe("main");
+    expect(moves[0].kind).toBe("rename");
+    if (moves[0].kind === "rename") {
+      expect(moves[0].from).toBe("main");
+      expect(moves[0].to).toBe("feature");
+    }
   });
   it("flags a rename of the current branch with one name", () => {
     // `git branch -m <new>` renames whatever branch HEAD is on.
     const moves = findBranchMoves("git branch -m feature", "/sess");
     expect(moves.length).toBe(1);
-    expect(moves[0].renamesCurrent).toBe(true);
-    expect(moves[0].creates).toBe("feature");
+    expect(moves[0].kind).toBe("rename");
+    if (moves[0].kind === "rename") {
+      expect(moves[0].current).toBe(true);
+      expect(moves[0].to).toBe("feature");
+    }
   });
   it("ignores the commands that move no branch", () => {
     for (const cmd of [
@@ -38,7 +43,8 @@ describe("findBranchMoves — git branch (rename)", () => {
     for (const cmd of ["git branch -d feature", "git branch -D feature"]) {
       const moves = findBranchMoves(cmd, "/sess");
       expect(moves.length, cmd).toBe(1);
-      expect(moves[0].deletes, cmd).toBe("feature");
+      expect(moves[0].kind).toBe("delete");
+      if (moves[0].kind === "delete") expect(moves[0].refs).toEqual(["feature"]);
     }
   });
   it("fails closed on an opaque name", () => {
@@ -59,7 +65,8 @@ describe("findBranchMoves — git branch (rename)", () => {
     const moves = findBranchMoves("git branch -m --contains=main main feature", "/sess");
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("renamed branch 'feature'");
-    expect(moves[0].renames).toBe("main");
+    expect(moves[0].kind).toBe("rename");
+    if (moves[0].kind === "rename") expect(moves[0].from).toBe("main");
   });
 });
 
@@ -86,7 +93,7 @@ describe("decideBranchGuard — git branch (rename)", () => {
       findBranchMoves("git branch -m feature-task other", "/proj"),
       async () => "feature-task",
       "/proj",
-      async () => "feature-task",
+      async () => ({ kind: "branch", name: "feature-task" }),
     );
     expect(decision.blocked).toBe(true);
   });
