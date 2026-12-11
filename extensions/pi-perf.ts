@@ -8,8 +8,6 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-// ——— types ————————————————————————————————————————————————————————
-
 /**
  * Derived from the real extension context rather than re-declared locally: a
  * local `fg: (s: string, t: string) => string` property is not assignable from
@@ -18,12 +16,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
  */
 type Theme = ExtensionContext["ui"]["theme"];
 
-// ——— state —————————————————————————————————————————————————————————————————
-
 const state = {
   when: null as Date | null,
   tick: null as ReturnType<typeof setInterval> | null,
-  /** True once a run clock is armed; cleared on settle or session reset. */
   clockArmed: false,
 };
 
@@ -36,10 +31,7 @@ function resetState(): void {
   }
 }
 
-// ——— metrics ————————————————————————————————————————————————————————————————
-
-/** ANSI truecolor prefix for a TPS value. */
-function clr(v: number): string {
+function tpsColor(v: number): string {
   if (v >= 45) return "\x1b[38;2;68;221;255m";
   if (v >= 30) return "\x1b[38;2;0;255;136m";
   if (v >= 15) return "\x1b[38;2;255;170;0m";
@@ -48,17 +40,16 @@ function clr(v: number): string {
 
 interface Unit { n: number; s: string }
 
-/** Build a display string from a list of (count, label) pairs. */
-function join(parts: Unit[]): string {
+function formatUnits(parts: Unit[], max = 2): string {
   const filtered = parts.filter((p) => p.n > 0);
   return filtered
-    .slice(0, 2)
+    .slice(0, max)
     .map((p) => `${p.n}${p.s}`)
     .join(" ");
 }
 
-/** Human-friendly duration with adaptive units: s / min / h / d / mo / yr. Keeps s until 1d. */
-function fmt(ms: number): string {
+/** Adaptive units: s / min / h / d / mo / yr. Keeps s until 1d. */
+function formatDuration(ms: number): string {
   if (ms <= 0) return "--";
 
   const s = Math.floor(ms / 1000);
@@ -69,43 +60,37 @@ function fmt(ms: number): string {
   const yr = Math.floor(d / 365);
 
   if (min < 1) return `${s}s`;
-  if (h < 1) return join([{ n: min, s: "min" }, { n: s % 60, s: "s" }]);
+  if (h < 1) return formatUnits([{ n: min, s: "min" }, { n: s % 60, s: "s" }]);
   if (d < 1) {
-    // Keep seconds until 1d: h min s (fixes 1.1h decimal bug that lost 5min+s)
-    const remMin = min % 60;
-    const remS = s % 60;
-    const parts: Unit[] = [
-      { n: h, s: "h" },
-      { n: remMin, s: "min" },
-      { n: remS, s: "s" },
-    ];
-    const filtered = parts.filter((p) => p.n > 0);
-    return filtered.slice(0, 3).map((p) => `${p.n}${p.s}`).join(" ");
+    return formatUnits(
+      [
+        { n: h, s: "h" },
+        { n: min % 60, s: "min" },
+        { n: s % 60, s: "s" },
+      ],
+      3,
+    );
   }
-  if (mo < 1) return join([{ n: d, s: "d" }, { n: h % 24, s: "h" }]);
-  if (yr < 1) return join([{ n: mo, s: "mo" }, { n: d % 30, s: "d" }]);
-  return join([{ n: yr, s: "yr" }, { n: Math.floor((d % 365) / 30), s: "mo" }]);
+  if (mo < 1) return formatUnits([{ n: d, s: "d" }, { n: h % 24, s: "h" }]);
+  if (yr < 1) return formatUnits([{ n: mo, s: "mo" }, { n: d % 30, s: "d" }]);
+  return formatUnits([{ n: yr, s: "yr" }, { n: Math.floor((d % 365) / 30), s: "mo" }]);
 }
 
-// ——— engine —————————————————————————————————————————————————————————————
-
 const COMPACTION = 1000;
-const WINDOW_MS = 1000; // live sliding window for tok/s
+const WINDOW_MS = 1000;
 const MIN_SPAN_MS = 100;
 const TOKEN_GENERATION_TOOLS = new Set(["edit", "write"]);
 
 class TokenSpeedEngine {
   isStreaming = false;
-  /** Output tokens for the assistant message currently streaming. */
-  tokenCount = 0;
+  runTokens = 0;
   startTime = 0;
   endTime = 0;
   ttftStart = 0;
   ttftEnd = 0;
 
-  /** When > 0, elapsedMs is frozen at this timestamp (set by settle()). */
-  private _frozenAt = 0;
-  /** When the current assistant message started streaming. */
+  /** Timestamp at which elapsedMs froze, or null while the clock is live. */
+  private _frozenAt: number | null = null;
   private _messageStart = 0;
   /** First-token timestamp of the run (0 until it arrives). Kept across messages in one run. */
   private _firstTokenAt = 0;
@@ -117,11 +102,10 @@ class TokenSpeedEngine {
   private _startPause = 0;
   private _pausedMs = 0;
 
-  /** Begin a new assistant message. Keeps tokenCount/run state cumulative. Keeps the tool-time accumulator across the gap. */
+  /** Begin a new assistant message. Run token state and the tool-time accumulator survive the gap. */
   start(): void {
     if (this.isStreaming) return;
     this.isStreaming = true;
-    // tokenCount is run-cumulative: only reset() clears it (armRun). Per-message reset would undercount multi-LLM-call turns.
     this._messageStart = Date.now();
     this.endTime = this._messageStart;
     this._events = [];
@@ -129,26 +113,22 @@ class TokenSpeedEngine {
     this._messageTokens = 0;
   }
 
-  /** Record the run start: TTFT count-up origin and the elapsed clock. */
   startTTFT(): void {
     const now = Date.now();
     this.ttftStart = now;
     this.ttftEnd = 0;
-    // A run already in flight keeps its origin. pi delivers a mid-run steer or
-    // follow-up as a user message_start inside that same run, and re-origining
-    // here put startTime after an already-open pause, so elapsedMs went negative
-    // and the widget rendered "--" until decoding outran the pause.
+    // A run already in flight keeps its origin; re-originating mid-run put
+    // startTime after an open pause and made elapsedMs go negative.
     if (this.startTime === 0) this.startTime = now;
   }
 
-  /** Record the first-token arrival: per-response origin, plus the run-level TTFT once. */
   stopTTFT(): void {
     const now = Date.now();
     if (this.ttftEnd === 0) this.ttftEnd = now;
     if (this._firstTokenAt === 0) this._firstTokenAt = now;
   }
 
-  /** End a streaming session and release memory. Does NOT freeze elapsed. Keeps the tool-time accumulator across the gap. */
+  /** End a streaming session and release memory. Does NOT freeze elapsed. */
   stop(): void {
     this.isStreaming = false;
     this.endTime = Date.now();
@@ -156,7 +136,6 @@ class TokenSpeedEngine {
     this._windowIdx = 0;
   }
 
-  /** Freeze the elapsed timer at the current moment — called once at agent_settled. */
   settle(): void {
     if (this._isPaused) {
       this._pausedMs += Date.now() - this._startPause;
@@ -173,15 +152,14 @@ class TokenSpeedEngine {
     this._windowIdx = 0;
   }
 
-  /** Clear all state so a new agent session starts fresh. */
   reset(): void {
     this.isStreaming = false;
-    this.tokenCount = 0;
+    this.runTokens = 0;
     this.startTime = 0;
     this.endTime = 0;
     this.ttftStart = 0;
     this.ttftEnd = 0;
-    this._frozenAt = 0;
+    this._frozenAt = null;
     this._events = [];
     this._windowIdx = 0;
     this._messageTokens = 0;
@@ -196,13 +174,13 @@ class TokenSpeedEngine {
    * Exclude non-generation tool time from the tok/s average. The elapsed clock
    * is wall time and ignores this; only the decode-rate span subtracts it.
    */
-  pause(): void {
+  pauseDecodeSpan(): void {
     if (!this.isStreaming || this._isPaused) return;
     this._isPaused = true;
     this._startPause = Date.now();
   }
 
-  private resume(): void {
+  private resumeDecodeSpan(): void {
     if (!this._isPaused) return;
     this._isPaused = false;
     this._pausedMs += Date.now() - this._startPause;
@@ -220,31 +198,27 @@ class TokenSpeedEngine {
    */
   recordDelta(delta: string, providerOutput?: number): void {
     if (!this.isStreaming) return;
-    if (this._isPaused) this.resume();
+    if (this._isPaused) this.resumeDecodeSpan();
     if (providerOutput !== undefined && providerOutput > 0) {
-      // Provider reported a cumulative output count for this message.
       const diff = providerOutput - this._messageTokens;
       if (diff > 0) this._addTokens(diff);
       if (providerOutput > this._messageTokens) this._messageTokens = providerOutput;
     } else {
-      // No provider usage yet: estimate one token per delta event.
       this._addTokens(1);
       this._messageTokens += 1;
     }
   }
 
-  /** Snap the current message's total to the authoritative provider count. */
   reconcileTotal(n: number): void {
-    if (n > 0) this.tokenCount = n;
+    if (n > 0) this.runTokens = n;
   }
 
   /**
    * Wall milliseconds since the run started, including tool calls and waits.
-   * Live count-up from startTime until settle() is called, then frozen.
    */
   get elapsedMs(): number {
     if (this.startTime === 0) return 0;
-    if (this._frozenAt > 0) return this._frozenAt - this.startTime;
+    if (this._frozenAt !== null) return this._frozenAt - this.startTime;
     return Date.now() - this.startTime;
   }
 
@@ -262,11 +236,9 @@ class TokenSpeedEngine {
   get isWindow(): boolean {
     if (!this.isStreaming) return false;
     if (this.elapsedMs < WINDOW_MS) return false;
-    // Trim first: the window index is stale until it is advanced, so checking
-    // _events.length alone would report a live window whose events have all
-    // aged out. renderLine reads this before tps, and tps falls back to the
-    // run average when the window is empty, so a stale true here renders the
-    // average without its " avg" label.
+    // Trim first: the window index is stale until it is advanced, so the
+    // events-length check alone would report a live window whose events have
+    // all aged out.
     this._trimWindow(Date.now() - WINDOW_MS);
     return this._windowIdx < this._events.length;
   }
@@ -282,22 +254,27 @@ class TokenSpeedEngine {
     return this._windowTps;
   }
 
+  /** One read of both rate and window state, in the order the widget needs. */
+  sample(): { tps: number; isWindow: boolean } {
+    const isWindow = this.isWindow;
+    return { isWindow, tps: this.tps };
+  }
+
   /**
    * Run-average tokens per second, measured from the first token of the run.
-   * tokenCount is run-cumulative; the span excludes tool time (pause) but
-   * includes inter-message latency and model request time, so this is a
+   * runTokens is run-cumulative; the span excludes tool time (pauseDecodeSpan)
+   * but includes inter-message latency and model request time, so this is a
    * run throughput rate, not a decode-only rate.
    */
   private get _avg(): number {
-    if (this.tokenCount === 0) return 0;
-    // Run origin: first token of the run, fall back to first message start.
+    if (this.runTokens === 0) return 0;
     const origin = this._firstTokenAt !== 0 ? this._firstTokenAt : this._messageStart;
     if (origin === 0) return 0;
     const end = this.isStreaming ? Date.now() : this.endTime;
     const extraPaused = this._isPaused ? Date.now() - this._startPause : 0;
     const rawSpanMs = end - origin - this._pausedMs - extraPaused;
     const span = Math.max(rawSpanMs / 1000, 0.1);
-    return this.tokenCount / span;
+    return this.runTokens / span;
   }
 
   /** Sliding-window TPS over the most recent WINDOW_MS window. */
@@ -309,31 +286,31 @@ class TokenSpeedEngine {
     const sum = this._sumWindow();
     if (sum === 0) return this._avg;
 
-    let spanStart = this._events[this._windowIdx].t;
-    // Burst fix (from pi-token-speed SlidingWindow): if all events in window share the same
-    // timestamp (provider buffered then flushed), extend span to include gap before burst.
-    // The extension is bounded by the window itself: the event before the window
-    // can be arbitrarily old, and an unbounded span would understate the rate,
-    // while a zero span would overstate it.
-    const firstT = this._events[this._windowIdx].t;
-    const lastT = this._events[this._events.length - 1].t;
-    if (firstT === lastT && this._windowIdx > 0) {
-      const prevT = this._events[this._windowIdx - 1].t;
-      spanStart = Math.max(prevT, now - WINDOW_MS);
-    }
+    const spanStart = this.burstSpanStart(now);
     const span = Math.max((now - spanStart) / 1000, MIN_SPAN_MS / 1000);
 
     return sum / span;
   }
 
-  /** Advance _windowIdx past events older than cutoff. */
+  /**
+   * Start of the span the sliding window measures. A burst shares one
+   * timestamp (provider buffered then flushed), so the span is extended back
+   * to the previous event; bounded by the window, because that event can be
+   * arbitrarily old and an unbounded span would understate the rate.
+   */
+  private burstSpanStart(now: number): number {
+    const firstT = this._events[this._windowIdx].t;
+    const lastT = this._events[this._events.length - 1].t;
+    if (firstT !== lastT || this._windowIdx === 0) return firstT;
+    return Math.max(this._events[this._windowIdx - 1].t, now - WINDOW_MS);
+  }
+
   private _trimWindow(cutoff: number): void {
     while (this._windowIdx < this._events.length && this._events[this._windowIdx].t < cutoff) {
       this._windowIdx++;
     }
   }
 
-  /** Sum tokens in the active window starting at _windowIdx. */
   private _sumWindow(): number {
     let sum = 0;
     for (let i = this._windowIdx; i < this._events.length; i++) {
@@ -342,10 +319,9 @@ class TokenSpeedEngine {
     return sum;
   }
 
-  /** Push a timestamped token batch and compact the events array when the dead prefix exceeds the threshold. */
   private _addTokens(n: number): void {
     if (n <= 0) return;
-    this.tokenCount += n;
+    this.runTokens += n;
     this._events.push({ t: Date.now(), n });
 
     if (this._windowIdx >= COMPACTION) {
@@ -356,8 +332,6 @@ class TokenSpeedEngine {
 }
 
 const engine = new TokenSpeedEngine();
-
-// ——— widget ————————————————————————————————————————————————————————————————
 
 function timeStr(t: Theme): string {
   if (!state.when) return "";
@@ -373,13 +347,13 @@ function timeStr(t: Theme): string {
 function elapsedStr(): string {
   const ms = engine.elapsedMs;
   if (ms <= 0) return "--";
-  return fmt(ms);
+  return formatDuration(ms);
 }
 
 function ttftStr(): string {
   const ms = engine.ttft;
   if (ms <= 0) return "--";
-  return fmt(ms);
+  return formatDuration(ms);
 }
 
 function tpsStr(v: number): string {
@@ -389,10 +363,8 @@ function tpsStr(v: number): string {
 
 function renderLine(t: Theme): string | null {
   if (!state.when) return null;
-  // Read once: the tps getter advances its sliding window on every read.
-  const isWindow = engine.isWindow;
-  const tps = engine.tps;
-  const tpsPart = `⚡ ${clr(tps)}${tpsStr(tps)}\x1b[0m` + (isWindow ? "" : t.fg("dim", " avg"));
+  const { isWindow, tps } = engine.sample();
+  const tpsPart = `⚡ ${tpsColor(tps)}${tpsStr(tps)}\x1b[0m` + (isWindow ? "" : t.fg("dim", " avg"));
   const parts = [
     timeStr(t),
     t.fg("dim", `⏱ ${elapsedStr()}`),
@@ -401,8 +373,6 @@ function renderLine(t: Theme): string | null {
   ];
   return parts.join("  ");
 }
-
-// ——— handlers —————————————————————————————————————————————————————————————
 
 function setWidget(ctx: ExtensionContext): void {
   if (!ctx.hasUI) return;
@@ -426,7 +396,6 @@ function onSessionShutdown(): void {
   resetState();
 }
 
-/** Arm a fresh run clock and render the widget. */
 function armRun(ctx: ExtensionContext): void {
   resetState();
   engine.reset();
@@ -485,7 +454,7 @@ function onMessageUpdate(e: any, ctx: ExtensionContext): void {
   } else if (ev.type === "toolcall_end") {
     const toolCall = ev.partial?.content?.[ev.contentIndex ?? 0] as any;
     if (toolCall?.type === "toolCall" && !TOKEN_GENERATION_TOOLS.has(toolCall.name)) {
-      engine.pause();
+      engine.pauseDecodeSpan();
     }
   }
 
@@ -527,8 +496,6 @@ function onAgentSettled(_e?: any, ctx?: ExtensionContext): void {
   }
   if (ctx) setWidget(ctx);
 }
-
-// ——— entry point ————————————————————————————————————————————————————————————
 
 export default function (pi: ExtensionAPI): void {
   pi.on("session_start", async () => onSessionStart());
