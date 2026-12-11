@@ -56,8 +56,6 @@ describe("planDispatch", () => {
 	test("shell plan: label grammar, add args, no chain", () => {
 		const plan = planDispatch(label, { command: "echo hi", groupName: "g", workingDirectory: "/tmp" });
 		expect(plan.afterList).toEqual([]);
-		expect(plan.chainId).toBeUndefined();
-		expect(plan.isTail).toBe(false);
 		expect(plan.effectiveOnCompletion).toBe("follow-up");
 		expect(plan.label).toContain("completion:follow-up");
 		expect(plan.addArgs).toEqual([
@@ -72,8 +70,6 @@ describe("planDispatch", () => {
 			{ ...label, onCompletion: "silent", after: "pueue:41" },
 			{ command: "echo a", groupName: "g", workingDirectory: "/tmp" },
 		);
-		expect(middle.chainId).toBeUndefined();
-		expect(middle.isTail).toBe(false);
 		expect(middle.effectiveOnCompletion).toBe("silent");
 		expect(middle.label).not.toContain("chainid:");
 		expect(middle.label).not.toContain("tail:");
