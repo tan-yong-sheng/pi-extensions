@@ -1,12 +1,4 @@
-// service.ts
-//
-// Peer messaging service: owns registration, the listening socket, the
-// admission policy, the status ledger, the pending queue and target
-// resolution. Ported from npm:pi-cross-session@2.4.0 (MIT).
-//
-// Seam: everything the SDK touches arrives through `PeerServiceHost`,
-// injected by index.ts. This module is SDK-free, so it can be unit tested
-// without a Pi runtime and reused by any host that implements the seams.
+// Peer messaging service. Ported from npm:pi-cross-session@2.4.0 (MIT); SDK-free, so every SDK touch arrives through PeerServiceHost.
 
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -55,8 +47,6 @@ import { notFoundRefusal } from "./refusal-text.ts";
 import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
 import { ambiguousSessionReason, matchSession, sessionCandidates } from "./target-resolver.ts";
 
-/** What arrived for this session and what became of it. The peer
- * counterpart of the subagent control inbox. */
 export type PeerInbox = {
 	self: {
 		name: string;
@@ -174,7 +164,6 @@ export type PeerService = {
 	/** The registry behind this service: who is alive, and where their
 	 * write logs live (ADR-0013). One registry, one truth. */
 	readonly registry: PeerRegistry;
-	/** Peers, latch state and what arrived. */
 	inbox(limit?: number): PeerInbox;
 	/** The listing. Pass the peers you already read to avoid a second
 	 * registry read; `annotations` maps a peer's instanceId to a suffix
@@ -198,8 +187,69 @@ type PendingRow = {
 	 * A held row survives far longer than a normal queued row: the
 	 * receiver may come back hours later, and the sender already got a
 	 * "queued" receipt for it. */
-	held?: boolean;
+	heldForLatch?: boolean;
 };
+
+/** A row read back from the pending file. `held` is the field older builds
+ * wrote; it is read as `heldForLatch` so an upgrade keeps a held row's long
+ * TTL instead of silently expiring it. */
+type StoredPendingRow = PendingRow & { held?: boolean };
+
+/** Each pending row stores the sender twice (`sender` and `details.from`),
+ * plus the frame and the details separately, so the budget is two frames and
+ * two sender copies per row plus the top-level JSON overhead. */
+function pendingFileBudgetBytes(): number {
+	return MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
+}
+
+/** A row read back from disk is untrusted input: it must be well-formed and
+ * inside the wire limits a live send would have enforced, or it never
+ * reaches the queue. */
+function validQueuedRow(row: unknown): row is StoredPendingRow {
+	if (typeof row !== "object" || row === null) return false;
+	const r = row as Partial<StoredPendingRow>;
+	if (
+		typeof r.key !== "string" ||
+		typeof r.sender?.instanceId !== "string" ||
+		typeof r.frame?.messageId !== "string" ||
+		typeof r.details?.text !== "string" ||
+		typeof r.details?.summary !== "string" ||
+		typeof r.createdAt !== "number"
+	) {
+		return false;
+	}
+	// The summary gets isMessage's code-point cap and non-blank rule too, so
+	// a tampered row cannot smuggle a multi-MB summary into history and the
+	// inbox. One code point is at most 2 UTF-16 units, so a longer string is
+	// certainly over: reject before counting.
+	if (
+		!isWellFormedText(r.details.text) ||
+		!isWellFormedText(r.details.summary) ||
+		r.details.summary.trim() === "" ||
+		r.details.summary.length > 2 * MAX_SUMMARY_CODE_POINTS ||
+		(r.details.summary.length > MAX_SUMMARY_CODE_POINTS &&
+			codePointLength(r.details.summary) > MAX_SUMMARY_CODE_POINTS)
+	) {
+		return false;
+	}
+	// flushPendingOnce delivers details.text, not the frame, so bound its
+	// wire size the same way encodeFrame bounds a frame.
+	if (Buffer.byteLength(r.details.text) + 1 > MAX_FRAME_BYTES) return false;
+	// UTF-16 length bounds the code-point count from below by half, so a row
+	// over twice the limit is certainly over: reject it without
+	// materializing the whole string.
+	if (
+		r.details.text.length > 2 * MAX_MESSAGE_CHARS ||
+		(r.details.text.length > MAX_MESSAGE_CHARS &&
+			codePointLength(r.details.text) > MAX_MESSAGE_CHARS)
+	) {
+		return false;
+	}
+	// encodeFrame counts the trailing LF, so the JSON alone must leave one
+	// byte of headroom under MAX_FRAME_BYTES.
+	if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) return false;
+	return true;
+}
 
 export function createPeerService(opts: {
 	agentDir: string;
@@ -213,9 +263,9 @@ export function createPeerService(opts: {
 		name: string;
 		cwd: string;
 		pid?: number;
-		/** False when `name` is the session-id prefix rather than a name the
-		 * user chose. A derived name gets a discriminator when another live
-		 * peer already holds it. */
+		/** True when `name` is a name the user chose; false or absent means it
+		 * is derived from the session id, and the registry adds a
+		 * discriminator when another live peer already holds it. */
 		nameExplicit?: boolean;
 	};
 	host: PeerServiceHost;
@@ -239,13 +289,18 @@ export function createPeerService(opts: {
 	const admission = createAdmissionPolicy();
 	const ledger = createStatusLedger();
 	const pending: PendingRow[] = [];
-	// The inbound ring: what arrived, with its body. The ledger keeps the
-	// receipt, the ring keeps the content. Insertion order is arrival order,
-	// so trimming drops the oldest arrival.
 	const history = new Map<string, PeerInboundRecord>();
 	// Last notify push per sender instance (ADR-0009). Insertion order is
 	// arrival order; the cap drops the oldest.
 	const lastNotify = new Map<string, NotifyNote>();
+
+	function evictOldestArrival(): void {
+		while (history.size > MAX_HISTORY) {
+			const oldest = history.keys().next().value;
+			if (oldest === undefined) break;
+			history.delete(oldest);
+		}
+	}
 
 	/** messageId is scoped to the sender instance, not globally: two peers may
 	 * legitimately reuse the same id, so the key is the full instanceId plus
@@ -280,11 +335,7 @@ export function createPeerService(opts: {
 			receivedAt: now,
 			state,
 		});
-		while (history.size > MAX_HISTORY) {
-			const oldest = history.keys().next().value;
-			if (oldest === undefined) break;
-			history.delete(oldest);
-		}
+		evictOldestArrival();
 	}
 
 	/** Settle a row without ever inserting one: an outcome that lands after the
@@ -361,7 +412,6 @@ export function createPeerService(opts: {
 				chmodSync(pendingFile, 0o600);
 				fd = openSync(pendingFile, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
 			} catch {
-				// Missing file, a symlink (ELOOP), or still unreadable: nothing pending.
 				return;
 			}
 		}
@@ -376,72 +426,18 @@ export function createPeerService(opts: {
 			} catch {
 				// Best-effort: a mode change must never suppress rows on disk.
 			}
-			// Each pending row stores the sender twice — `sender` and
-			// `details.from` serialize as two copies — plus the frame and
-			// details (including text) separately. The frame itself is
-			// bounded by MAX_FRAME_BYTES and each sender copy by
-			// MAX_REGISTRATION_BYTES; budget both copies for every row plus
-			// top-level JSON overhead, without a small cap that can discard
-			// a valid confirmed queue on restart.
-			const maxPendingBytes =
-				MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
-			if (stat.size > maxPendingBytes) return;
+			if (stat.size > pendingFileBudgetBytes()) return;
 			const raw = JSON.parse(readFileSync(fd, "utf8")) as { sessionId?: unknown; rows?: unknown };
 			if (raw.sessionId !== opts.session.id || !Array.isArray(raw.rows)) return;
 			const now = Date.now();
 			for (const row of raw.rows) {
-				const r = row as PendingRow;
-				if (
-					typeof r?.key !== "string" ||
-					typeof r.sender?.instanceId !== "string" ||
-					typeof r.frame?.messageId !== "string" ||
-					typeof r.details?.text !== "string" ||
-					typeof r.details?.summary !== "string" ||
-					typeof r.createdAt !== "number"
-				) {
-					continue;
-				}
-				// Rows past their TTL expired while the service was down.
+				if (!validQueuedRow(row)) continue;
+				const r = row;
 				// A held row waited on the latch, so it keeps the long TTL.
-				const ttl = r.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+				const heldForLatch = r.heldForLatch === true || r.held === true;
+				const ttl = heldForLatch ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 				if (now - r.createdAt > ttl) continue;
-				// The file is data on disk, not a trusted channel: re-apply the
-				// wire limits a live send would have enforced, so a tampered or
-				// corrupt queue cannot smuggle an oversized message back in.
-				// Same well-formedness the wire path's isMessage enforces: a
-				// lone surrogate would reach the agent as U+FFFD on write.
-				// The summary gets isMessage's code-point cap and
-				// non-blank rule too, so a tampered row cannot smuggle a
-				// multi-MB summary into history and the inbox.
-				if (
-					!isWellFormedText(r.details.text) ||
-					!isWellFormedText(r.details.summary) ||
-					r.details.summary.trim() === "" ||
-					// One code point is at most 2 UTF-16 units, so a longer
-					// string is certainly over — reject before counting.
-					r.details.summary.length > 2 * MAX_SUMMARY_CODE_POINTS ||
-					(r.details.summary.length > MAX_SUMMARY_CODE_POINTS &&
-						codePointLength(r.details.summary) > MAX_SUMMARY_CODE_POINTS)
-				) {
-					continue;
-				}
-				// flushPendingOnce delivers details.text, not the frame, so
-				// bound its wire size the same way encodeFrame bounds a frame.
-				if (Buffer.byteLength(r.details.text) + 1 > MAX_FRAME_BYTES) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
-				// UTF-16 length bounds the code-point count from below by
-				// half, so a row over twice the limit is certainly over —
-				// reject it without materializing the whole string.
-				if (
-					r.details.text.length > 2 * MAX_MESSAGE_CHARS ||
-					(r.details.text.length > MAX_MESSAGE_CHARS &&
-						codePointLength(r.details.text) > MAX_MESSAGE_CHARS)
-				) {
-					continue;
-				}
-				// encodeFrame counts the trailing LF, so the JSON alone must
-				// leave one byte of headroom under MAX_FRAME_BYTES.
-				if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) continue;
 				pending.push({
 					key: r.key,
 					sender: r.sender,
@@ -449,21 +445,18 @@ export function createPeerService(opts: {
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
-					...(r.held ? { held: true } : {}),
+					...(heldForLatch ? { heldForLatch: true } : {}),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
 			persistPending();
 		} catch {
-			// Missing or corrupt file: start with an empty queue.
 		} finally {
 			// closeSync can throw on an already-bad descriptor; a cleanup
 			// failure must not take down service start.
 			try {
 				closeSync(fd);
-			} catch {
-				// ignore
-			}
+			} catch {}
 		}
 	}
 
@@ -572,9 +565,7 @@ export function createPeerService(opts: {
 		if (!current) return;
 		try {
 			rmSync(current.socketPath, { force: true });
-		} catch {
-			// best effort
-		}
+		} catch {}
 	}
 
 	async function stop() {
@@ -589,9 +580,7 @@ export function createPeerService(opts: {
 		if (current) {
 			try {
 				registry.removePeer(current);
-			} catch {
-				// best effort
-			}
+			} catch {}
 			current = null;
 		}
 		pending.length = 0;
@@ -616,26 +605,31 @@ export function createPeerService(opts: {
 		};
 	}
 
+	// Holding, not dropping, keeps the sender's "queued" receipt true: the
+	// message lands once the latch clears.
+	function holdForLatch(
+		sender: PublicPeer,
+		frame: MessageFrame,
+		key: string,
+		details: IncomingDetails,
+		now: number,
+	): ReceiptStatus {
+		if (pending.length >= MAX_PENDING) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
+		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, heldForLatch: true });
+		persistPending();
+		ledger.set(key, "queued", now);
+		recordInbound(sender, frame, details, "queued", now);
+		return "queued";
+	}
+
 	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
 		const now = Date.now();
 		const details = detailsFor(sender, frame);
-		if (stopped) {
-			// A latched receiver HOLDS the message instead of dropping it.
-			// Dropping was the original defect: the sender kept a durable
-			// row for a message that could never arrive, and the body was
-			// unrecoverable. Holding keeps the sender's promise ("queued")
-			// true and lets the message land once the latch clears.
-			if (pending.length >= MAX_PENDING) {
-				ledger.set(key, "queue_full", now);
-				recordInbound(sender, frame, details, "queue_full", now);
-				return "queue_full";
-			}
-			pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, held: true });
-			persistPending();
-			ledger.set(key, "queued", now);
-			recordInbound(sender, frame, details, "queued", now);
-			return "queued";
-		}
+		if (stopped) return holdForLatch(sender, frame, key, details, now);
 		if (shuttingDown) {
 			ledger.set(key, "dropped", now);
 			recordInbound(sender, frame, details, "dropped", now);
@@ -675,8 +669,6 @@ export function createPeerService(opts: {
 	}
 
 	async function flushPending(): Promise<void> {
-		// Chain onto the previous flush so two callers never submit the
-		// same held row twice.
 		const run = flushChain.then(() => flushPendingOnce());
 		flushChain = run.then(
 			() => undefined,
@@ -701,7 +693,7 @@ export function createPeerService(opts: {
 			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
 			// A held row gets the long TTL: it was waiting on the latch,
 			// not on a busy agent.
-			const ttl = row.held ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+			const ttl = row.heldForLatch ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 			if (now - row.createdAt > ttl) {
 				const at = pending.indexOf(row);
 				if (at >= 0) pending.splice(at, 1);
@@ -861,12 +853,10 @@ export function createPeerService(opts: {
 		}
 	}
 
-	/** This session as a display participant. */
 	function selfPeer(): DisplayPeer {
 		return { name: current?.name ?? host.name, instanceId: registry.self.instanceId, id: registry.self.id };
 	}
 
-	/** The live peers, without the git metadata `list()` attaches. */
 	function livePeers(): Peer[] {
 		registry.pruneDeadPeers(processAlive);
 		return registry.registeredPeers().filter((peer) => peer.instanceId !== registry.self.instanceId);
@@ -937,7 +927,7 @@ export function createPeerService(opts: {
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,
-					held: row.held === true,
+					held: row.heldForLatch === true,
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
