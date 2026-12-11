@@ -874,15 +874,16 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     if (decision.blocked) expect(decision.reason).toContain("registry could not be read");
   });
   it("fails closed on a force-create when the pin cannot be resolved", async () => {
-    // `switch -C` is a shortcut: it only rewrites the tip of the branch
-    // HEAD already names. The shortcut must not skip the pin check that
-    // every other move performs, or an unreadable registry would let a
-    // pinned checkout move as if it carried no pin.
+    // `/proj` is on `main`, so `switch -C main` takes the force-create
+    // shortcut (it rewrites the tip of the branch HEAD already names).
+    // The shortcut must not skip the pin lookup that every other move
+    // performs, or an unreadable registry would let a pinned checkout
+    // move as if it carried no pin.
     for (const kind of ["unresolved", "unreadable"] as const) {
       const decision = await decideBranchGuard(
-        findBranchMoves("git switch -C main", "/featrepo"),
+        findBranchMoves("git switch -C main", "/proj"),
         branchAt,
-        "/featrepo",
+        "/proj",
         () => ({ kind }),
       );
       expect(decision.blocked).toBe(true);
@@ -890,21 +891,21 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
   });
   it("blocks a force-create away from the branch this checkout is pinned to", async () => {
     const decision = await decideBranchGuard(
-      findBranchMoves("git switch -C main", "/featrepo"),
+      findBranchMoves("git switch -C main", "/proj"),
       branchAt,
-      "/featrepo",
+      "/proj",
       () => ({ kind: "branch", name: "feature-x" }),
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) expect(decision.reason).toContain('"feature-x"');
   });
   it("allows a force-create of the branch HEAD is on when nothing is pinned", async () => {
-    // Off trunk with no pin the guard protects no branch, so rewriting the
-    // tip of the branch this checkout stands on is ordinary work.
+    // On trunk with no pin, rewriting the tip of the branch this checkout
+    // stands on is ordinary work, not a branch move.
     const decision = await decideBranchGuard(
-      findBranchMoves("git switch -C main", "/featrepo"),
+      findBranchMoves("git switch -C main", "/proj"),
       branchAt,
-      "/featrepo",
+      "/proj",
       () => null,
     );
     expect(decision).toEqual({ blocked: false });
