@@ -251,6 +251,22 @@ export function detailWindow(total: number, budget: number, scroll: number): Win
 	return windowAt(total, budget, scroll);
 }
 
+/** Body rows the Details pane may show in `rows` rows of window.
+ *
+ * Capacity depends on whether the pager is needed, so that is decided first:
+ * without a pager the body may use every row under the header, with one it
+ * must give a row back. Computing the window against the wrong capacity
+ * leaves the final body line reachable only at a scroll position the clamp
+ * forbids, i.e. never.
+ *
+ * Two rows is header + ONE body line, and that is the floor: spending the
+ * second row on a pager instead rendered a heading, a pager reading "1-0 of
+ * N", and no content at all. */
+export function capacityFor(rows: number, wantsPager: boolean): { needsPager: boolean; capacity: number } {
+	const needsPager = wantsPager && rows - 2 >= 1;
+	return { needsPager, capacity: needsPager ? Math.max(1, rows - 2) : rows - 1 };
+}
+
 /** Divide one budget across stacked demands: each gets what it asked for
  * when the budget covers them, otherwise a fair share with leftovers handed
  * to whoever is still hungry. Keeps the agents group and the shell group from

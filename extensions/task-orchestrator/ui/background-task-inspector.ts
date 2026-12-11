@@ -26,69 +26,51 @@ import { modalIsStale, modalKey, type Modal } from "./overlay-modal.ts";
 import { downstreamOffer, modalBanner, preStartReason } from "./inspector-prompts.ts";
 import { commandFor, statusPresentation, statusText, timeText } from "./task-row-format.ts";
 import {
+	capacityFor,
 	detailWindow,
 	overlayPlan,
 	overlayRowBudget,
 	twoPaneSplit,
+	type OverlayPlan,
 } from "./overlay-budget.ts";
-// chains++ (Step 1): chain row/grouping helpers no longer imported — the
-// overlay renders every task as a flat row with the `after` summary
-// suffix (fitTaskSummary). chainAfter edges still drive downstream offer
-// + Details "Needed by" via the local helpers below.
-
-// Overlay backend seam (C2, Q7): the 7 shallow callbacks collapsed into
-// one TaskBackend interface (see task-backend.ts). The inspector takes
-// (theme, done, backend, requestRender) — orchestration (restart/kill/
-// clean semantics) lives in the backend implementation, never in
-// view-layer closures. Legacy callback types + IsHeldPredicate alias
-// deleted (fallow flagged IsHeldPredicate unused-type).
 import type { TaskBackend } from "../backend/task-backend.ts";
 import type { BulkRestartMode } from "../backend/task-backend.ts";
 import { logLinesFor, logMtimeMs } from "../backend/task-backend.ts";
 
-/** Header-hint label for the full-output key. One string for both hint
- * shapes, so the two headers cannot describe the same key differently; it is
- * deliberately short because the two-pane hint row is clipped at the list
- * column's width. */
 function outputHint(deep: boolean): string {
 	return deep ? "o less" : "o more";
 }
 
 
-/** Metrics for the pre-render document build in `ensureDocRows`: the row
- * text is never shown, only the ids and order matter, so the fitters can
- * be identity functions. */
 const STRUCTURE_METRICS: OverlayTextMetrics = {
 	visibleWidth: (value) => value.length,
 	truncate: (value) => value,
 	wrap: (value) => [value],
 };
 
+/** The watch stream's own initial window: the live view has always opened
+ * with this much history, and a mode switch must not quietly narrow it. */
+const FOLLOW_SEED_LINES = 50;
+
+/** Re-render at most every Nth follow chunk: a burst can deliver ~100
+ * lines/s, which a synchronous render() cannot keep up with. */
+const FOLLOW_RENDER_EVERY = 10;
+
+/** The shallow live buffer bound, in characters. */
+const FOLLOW_TAIL_CHARS = 4_000;
+
 export class TaskInspector implements Component {
 	private tasks: PueueTask[] = [];
 	private selected = 0;
-	/** The Messages pseudo-row sits BELOW every task row, matching where
-	 * `buildList` renders it. `selectedTask` returns undefined while it is
-	 * focused, which is what keeps the task-only keys (k/r/o/f, Details)
-	 * away from it. */
+	/** The Messages pseudo-row sits BELOW every task row. `selectedTask`
+	 * returns undefined while it is focused, which is what keeps the
+	 * task-only keys (k/r/o/f, Details) away from it. */
 	private readonly messages: MessagePane;
 	private expanded = false;
 	private peerIndex = -1;
-	/** The peer the cursor is on, by its stable instance id. `peerIndex` is
-	 * its position in the current row order, which a poll can reshuffle; the
-	 * instance id is what survives, so refresh() re-derives the index from
-	 * it. The display ref is mutable and must not carry the selection. */
 	private selectedPeerInstanceId: string | undefined;
 	private output = "";
-	// Control-inbox state for the SELECTED task, for the Details pane's
-	// `Inbox` row. Refreshed on the same poll tick as the log, so a steer
-	// sent while the overlay is open shows up without a manual refresh.
-	// Undefined when the task has no inbox, or the inbox has nothing to
-	// report — then no row is rendered.
 	private inbox: InboxState | undefined;
-	// Pre-start reason when the expanded task never ran (queued / stashed /
-	// paused): the log call is skipped and Details shows this instead of
-	// the ambiguous `No output yet`. Null once the task started.
 	private pendingReason: string | null = null;
 	private loading = true;
 	private busy = false;
@@ -101,47 +83,36 @@ export class TaskInspector implements Component {
 	// window (see `logLinesFor`); a subagent's window is already the wide one
 	// its event stream needs, so `o` shows MORE of the same window rather
 	// than a different slice.
-	//
-	// It is display state per selected task, not per session, so every path
-	// that moves the selection or collapses the pane resets it with the rest
-	// of `resetSelection` — an `o` left on would silently make the next
-	// task deep too.
 	private deep = false;
-	// The one armed confirmation, if any. A discriminated union rather than one
-	// field per modal: two armed at once was representable before, and the `f`
-	// key meant different things depending on check order (see overlay-modal.ts).
 	private modal: Modal | null = null;
-	// Which operation set `busy`: drives the busy render line so a confirmed
-	// restart shows "Restarting task..." instead of "Stopping task...".
 	private busyOp: "stop" | "restart" | null = null;
 
 	// Live watch (`f` on expanded running Details): single `pueue follow -l`
 	// stream for the selected id. Opt-in only — polling stays the default
-	// for all states. Killed on selection change, esc-collpase, errors/exit.
+	// for all states.
 	private followAbort: AbortController | null = null;
 	private followTaskId: number | null = null;
 	private followBuffer = "";
 	private followChunks = 0;
 	private following = false;
 	private readonly timer: ReturnType<typeof setInterval>;
-	// Log-mtime cache (OCR perf): populated on the refresh() poll tick
-	// for active tasks, read by render(). Keeps the sync statSync off
-	// the per-redraw path — render never calls the activityMtime seam.
+	// Log-mtime cache: populated on the refresh() poll tick for active
+	// tasks, read by render(), so the sync statSync never runs on the
+	// per-redraw path.
 	private readonly activityMtimeCache = new Map<number, number | undefined>();
-	// Clock injection for deterministic golden-frame tests: when set, timeText
-	// and formatDuration use this instead of real now.
 	private readonly nowIso?: string;
 	private readonly peerMessages: () => PeerMessages;
 	private readonly peers: () => number;
 	private readonly peerRows: PeerRows;
-	// Peer count cached per poll tick: the registry probe scans and stats
-	// every registration file, which is too much for render()'s redraw rate.
 	private peerTotal = 0;
 	// The list pane is one flat scrollable document (Subagents, Shell, Peers,
 	// Messages). `docCursor` indexes `docRows`; the semantic selection fields
 	// (`selected`, `peerIndex`, `messages.focused`) are derived from the row
 	// under it, so a poll that drops a row clamps the cursor instead of
 	// leaving the selection on a row that no longer exists.
+	//
+	// The cursor can land on a row without a key press (first render, a poll
+	// that moved it, an empty task list); that row still drives the selection.
 	private docRows: DocRow[] = [];
 	private docCursor = 0;
 	private docScroll = 0;
@@ -181,9 +152,6 @@ export class TaskInspector implements Component {
 		}).length;
 	}
 
-	/** Run an op under the busy guard with the shared settle/reset tail:
-	 * stopFollow + collapse + clear selection state + refresh, error
-	 * into the overlay error line, busy reset + render always. */
 	private async runOp(op: "stop" | "restart" | null, run: () => Promise<unknown>, after?: () => void): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
@@ -218,8 +186,6 @@ export class TaskInspector implements Component {
 	// focus — no production caller by design, since deleting this kills keyboard
 	// input. The overlay-fit tests drive it through Enter/Esc.
 	handleInput(data: string): void {
-		// An armed confirmation owns the keyboard: one modal, resolved by the
-		// pure `modalKey` table rather than by the order of these checks.
 		if (this.modal !== null) {
 			const intent = modalKey(this.modal, data);
 			switch (intent.type) {
@@ -240,7 +206,6 @@ export class TaskInspector implements Component {
 					void this.restartConfirmed(intent.taskId, intent.bulk);
 					return;
 				case "swallow":
-					// The modal keeps the keystroke; nothing falls through.
 					return;
 			}
 		}
@@ -262,10 +227,6 @@ export class TaskInspector implements Component {
 			this.done();
 			return;
 		}
-		// An open peer pane on a peer row owns the scroll keys like an expanded
-		// Details/Messages pane: Up/Down scroll the pane, not the cursor. Once
-		// the cursor leaves the Peers section (Option A) the pane stays but the
-		// scroll keys move the cursor again.
 		const peerPaneScroll = this.peerRows.paneOpen && this.peerIndex >= 0;
 		if (this.expanded || peerPaneScroll) {
 			if (matchesKey(data, "up") || data === "w" || data === "W") {
@@ -299,8 +260,6 @@ export class TaskInspector implements Component {
 				return;
 			}
 			if (matchesKey(data, "left") || data === "a" || data === "A") {
-				// A message body or a peer pane has no dependency chain to walk;
-				// swallow the key so the pane does not swap to a task's details.
 				if (this.messages.focused || this.peerRows.paneOpen) return;
 				if (this.stepChain(-1)) return;
 				this.stepExpanded(-1);
@@ -351,20 +310,11 @@ export class TaskInspector implements Component {
 			return;
 		}
 		if (matchesKey(data, "return")) {
-			// A section header is a navigation stop, not a selection: Enter
-			// opens nothing on one.
 			if (cursorRow(this.ensureDocRows(), this.docCursor)?.kind === "section") return;
 			if (this.messages.focused) {
-				// Enter on the Messages row opens/closes its pane. The task
-				// Details path (toggleDetails) early-returns on a null
-				// selectedTask, so the messages row needs its own toggle.
 				this.expanded = !this.expanded;
 				this.detailsScroll = 0;
 				if (this.expanded) {
-					// Opening the Messages pane takes the right slot, so a
-					// pinned peer pane yields. Collapsing does NOT close it:
-					// nothing else wants the slot, and closePane clears paneRef
-					// so followPane could not restore it.
 					this.peerRows.closePane();
 				} else {
 					this.messages.clearSelection();
@@ -378,26 +328,17 @@ export class TaskInspector implements Component {
 				this.requestRender();
 				return;
 			}
-			// Enter on a task row opens task Details. A pinned peer pane gives
-			// up the right slot only when Details OPENS; collapsing Details (or
-			// a no-op while busy) must not wipe it, because closePane clears
-			// paneRef so followPane could not restore it.
 			const openingDetails = !this.expanded && !!this.selectedTask() && !this.busy;
 			if (openingDetails) this.peerRows.closePane();
 			void this.toggleDetails();
 			return;
 		}
-		// Task actions have no task to act on while a peer or a message row is
-		// focused, or while the cursor sits on a section header; swallow them
-		// rather than arming a modal on nothing.
 		if (this.messages.focused || this.peerIndex >= 0 || !this.cursorOnTaskRow()) return;
-		// `k` arms stop confirm (clean cut from `s`; `s` is ↓ now).
 		if (data === "k" || data === "K") {
 			this.armStopConfirm();
 			return;
 		}
 		if (data === "r" || data === "R") {
-			// One entry: `R` lands in the same modal (muscle memory).
 			this.armRestartConfirm();
 			return;
 		}
@@ -408,34 +349,11 @@ export class TaskInspector implements Component {
 			}
 			return;
 		}
-		// Full output: `o` on expanded Details only. The fetch is awaited like
-		// Enter's, so the pane shows the wider window rather than a stale tail
-		// under a promising label. Off is free: it falls back to the
-		// already-fetched `output`, so no second round trip.
 		if (data === "o" || data === "O") {
 			if (!this.expanded || this.busy) return;
-			if (this.deep) {
-				this.deep = false;
-				this.requestRender();
-				return;
-			}
-			this.deep = true;
-			this.detailsScroll = 0;
-			// Live watch and the deep fetch are two different windows: the follow
-			// stream is seeded with its own line count and every chunk REPLACES
-			// `output`, so leaving it running would overwrite the deep fetch with
-			// the shallower stream and label the pane "· full" while showing
-			// the watch window. The watch wins the key press and is dropped; `f`
-			// brings it back, seeded through the same `logLinesFor` rule.
-			if (this.following) this.stopFollow();
-			this.requestRender();
-			const task = this.selectedTask();
-			if (!task || preStartReason(task) !== null) return;
-			void this.loadLogInto(task, false);
+			this.setDeep(!this.deep);
 			return;
 		}
-		// Live watch: `f` on expanded running Details only. Polling stays
-		// the default; `f` is free here (only the clear modal binds `f`).
 		if (data === "f" || data === "F") {
 			if (this.expanded && !this.busy) {
 				if (this.following) this.stopFollow();
@@ -462,18 +380,12 @@ export class TaskInspector implements Component {
 		await this.loadLogInto(task, true);
 	}
 
-	// chains++ (Step 1): no chain partition — flat visual order: Subagents
-	// first, then Shell commands. Selection is an index into this order,
-	// not into the sorted flat list, so up/down never jumps unexpectedly.
-	// chainAfter edges still show per-row (fitTaskSummary `after` suffix)
-	// and drive downstream offer + Details "Needed by" below.
 	private orderedTasks(): PueueTask[] {
 		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
 		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
 		return [...localAgents, ...shellTasks];
 	}
 	private groupOf(task: PueueTask | undefined): 0 | 1 {
-		// 0 = agents, 1 = shell (tab order).
 		if (!task) return 1;
 		return taskMetadata(task).subagentAgent ? 0 : 1;
 	}
@@ -482,8 +394,30 @@ export class TaskInspector implements Component {
 		return this.messages.focused ? undefined : this.orderedTasks()[this.selected];
 	}
 
+	/** Toggle the full-output window for the selected task: ON reloads the
+	 * wider output, OFF falls back to the already-fetched `output`.
+	 * Entering deep drops live watch, whose chunks replace `output` and
+	 * would overwrite the deep fetch under the "· full" label. */
+	private setDeep(next: boolean): void {
+		this.deep = next;
+		if (!next) {
+			this.requestRender();
+			return;
+		}
+		this.detailsScroll = 0;
+		if (this.following) this.stopFollow();
+		this.requestRender();
+		const task = this.selectedTask();
+		if (!task || preStartReason(task) !== null) return;
+		void this.loadLogInto(task, false);
+	}
+
 	/** Shared selection reset: confirm cleared, follow killed, output
-	 * cleared, scroll home. `collapse` additionally closes Details. */
+	 * cleared, scroll home. `collapse` additionally closes Details.
+	 *
+	 * `deep` is display state per selected task, not per session, so it is
+	 * reset here with the rest: an `o` left on would silently make the next
+	 * task deep too. */
 	private resetSelection(collapse: boolean): void {
 		this.modal = null;
 		this.stopFollow();
@@ -492,21 +426,15 @@ export class TaskInspector implements Component {
 		this.pendingReason = null;
 		this.detailsScroll = 0;
 		this.deep = false;
-		// The inbox is selection-scoped state, exactly like the log: keeping
-		// it would show one task's queued steers under another task's header.
 		this.inbox = undefined;
 	}
 
-	/** Move the document cursor. `wrap` makes a single-row Up/Down cyclic,
-	 * so the top of the document stays reachable from the bottom; page-sized
-	 * moves stay clamped. */
 	private moveSelection(delta: number, wrap = false): void {
 		const rows = this.ensureDocRows();
 		if (rows.length === 0) return;
 		this.moveCursorTo(moveCursor(rows, this.docCursor, delta, { wrap }));
 	}
 
-	/** One viewport of document rows for PageUp/PageDown. */
 	private docPageRows(): number {
 		return Math.max(1, this.docViewRows);
 	}
@@ -514,7 +442,7 @@ export class TaskInspector implements Component {
 	private moveCursorTo(index: number): void {
 		const rows = this.ensureDocRows();
 		if (rows.length === 0) return;
-		// 3A: a section header is structure, never a cursor stop, so every
+		// A section header is structure, never a cursor stop, so every
 		// position funnels through here and lands on a data row.
 		const at = snapToDataRow(rows, index);
 		this.docCursor = at;
@@ -528,9 +456,6 @@ export class TaskInspector implements Component {
 		this.moveCursorTo(jumpDocSectionRow(this.ensureDocRows(), this.docCursor, dir));
 	}
 
-	/** The document's lead rows (summary fence, empty/loading line), shared
-	 * by the rendered document and the pre-render structure build so both
-	 * carry the same row ids. */
 	private docLeadInput(): { summary?: string; emptyText?: string } {
 		if (this.tasks.length === 0) {
 			return { emptyText: ` ${this.theme.fg("dim", this.loading ? "Loading tasks..." : "No tasks in the current session.")}` };
@@ -543,10 +468,6 @@ export class TaskInspector implements Component {
 		return { summary: ` ${theme.fg("accent", theme.bold("Background"))} ${theme.fg("dim", `${activeCount} active`)}${activeAgents ? theme.fg("dim", ` · ${activeAgents} agents`) : ""}${activeShell ? theme.fg("dim", ` · ${activeShell} shell`) : ""}${this.peerTotal > 0 ? theme.fg("dim", ` · peers ${this.peerTotal}`) : ""}` };
 	}
 
-	/** The document for key handling before the first render: built at the
-	 * last rendered width (or a sane default) so movement works even when no
-	 * frame has been drawn yet. Row ids and order match the rendered
-	 * document; only the text is unformatted. */
 	private ensureDocRows(): DocRow[] {
 		if (this.docRows.length === 0) {
 			const agents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
@@ -563,9 +484,6 @@ export class TaskInspector implements Component {
 				cursorId: this.docCursorId,
 				...this.docLeadInput(),
 			});
-			// Land on the row the selection points at, exactly as the first
-			// render does, so a key pressed before any frame moves from the
-			// selected task rather than from the document's first header.
 			this.reconcileDocCursor();
 		}
 		return this.docRows;
@@ -589,17 +507,10 @@ export class TaskInspector implements Component {
 		this.messages.selectedId = next.messagesSelectedId;
 	}
 
-	/** The document row id the semantic selection fields point at. Comparing
-	 * it across renders tells an external selection change (a poll clamp, a
-	 * chain step, a test poking `selected`) apart from the cursor sitting on
-	 * a section header, which leaves the selection alone. */
 	private anchorRowId(): string | undefined {
 		return selectionAnchorId(this.selectionSnapshot(), this.orderedTasks());
 	}
 
-	/** Keep the document cursor on a row that exists, following the semantic
-	 * selection when something other than a cursor move changed it. Never
-	 * called from key handling: movement goes through moveCursorTo. */
 	private reconcileDocCursor(): number {
 		const rows = this.docRows;
 		if (rows.length === 0) {
@@ -615,46 +526,26 @@ export class TaskInspector implements Component {
 		this.docAnchor = state.anchor;
 		this.docCursor = state.index;
 		this.docCursorId = state.id;
-		// The cursor can land on a row without a key press (first render, a poll
-		// that moved it, an empty task list). Map that row onto the selection so
-		// Enter acts on what is under the cursor.
 		this.syncCursorSelection(rows[state.index]);
 		return state.index;
 	}
 
-	/** True when the document cursor sits on a task row: the only row kind
-	 * the task actions (k/r/c/o/f) and their hints apply to. */
 	private cursorOnTaskRow(): boolean {
 		return cursorRow(this.ensureDocRows(), this.docCursor)?.kind === "task";
 	}
 
-	/** Map a document row onto the semantic selection fields, without the side
-	 * effects a cursor move has (collapsing panes). Used by both the key path
-	 * and the render-time reconcile. */
 	private syncCursorSelection(row: DocRow | undefined): void {
 		const next = selectionFromRow(row, this.orderedTasks(), this.peerRows.all, this.selectionSnapshot());
 		if (next) this.applySelection(next);
 	}
 
-	/** Map the row under the cursor onto the semantic selection fields. A
-	 * section header is a navigation stop: it changes nothing. */
 	private applyCursorRow(row: DocRow): void {
 		this.syncCursorSelection(row);
-		// The peer pane follows an open pane's peer while the cursor is in the
-		// Peers section. Leaving the section keeps the pane on its peer: the
-		// right pane survives navigation to other sections until the user
-		// presses Esc or opens another pane (Option A).
 		this.peerRows.followPane(this.peerIndex < 0 ? undefined : this.peerRows.all[this.peerIndex]?.instanceId);
 		this.docAnchor = this.anchorRowId();
 		this.resetSelection(true);
 	}
 
-	/** Dependency walk for expanded Details (`←→`/`a`/`d` on a row with
-	 * `after` deps): `→` next downstream (smallest id waiting on me),
-	 * `←` first upstream dep. Returns true when a dependency step ran;
-	 * rows without deps return false so the caller falls back to the
-	 * visual-order move. chains++: walks chainAfter edges directly (no
-	 * grouping); membership gating replaced by "has any edge". */
 	private stepChain(dir: 1 | -1): boolean {
 		const task = this.selectedTask();
 		if (!task) return false;
@@ -677,7 +568,6 @@ export class TaskInspector implements Component {
 		return true;
 	}
 
-	/** Step to an already-resolved index (chain walk lands here too). */
 	private stepTo(idx: number): void {
 		this.selected = idx;
 		this.messages.focused = false;
@@ -733,13 +623,8 @@ export class TaskInspector implements Component {
 			try {
 				this.peerTotal = this.peers();
 			} catch {
-				// A peer-registry failure must not blank the overlay; keep the
-				// last known count.
 			}
 			if (this.peerRows.enabled) await this.peerRows.refresh();
-			// Peer rows re-sort on every poll; re-derive the index from the
-			// instance id so the cursor stays on the same peer instead of
-			// sliding to whatever now occupies the old position.
 			if (this.selectedPeerInstanceId !== undefined) {
 				const peerIndex = this.peerRows.all.findIndex((peer) => peer.instanceId === this.selectedPeerInstanceId);
 				this.peerIndex = peerIndex;
@@ -750,30 +635,20 @@ export class TaskInspector implements Component {
 				const nextIndex = ordered.findIndex((task) => task.id === selectedId);
 				this.selected = nextIndex >= 0 ? nextIndex : Math.min(this.selected, Math.max(0, ordered.length - 1));
 				if (nextIndex < 0) {
-					// The selected task vanished (cleared, or another session's
-					// cleanup took it). The index now points at a DIFFERENT task,
-					// so every piece of selection-scoped state belongs to a task
-					// that is gone: keeping it would show the dead task's log — and
-					// its deep mode — under the new task's header.
 					this.output = "";
 					this.pendingReason = null;
 					this.detailsScroll = 0;
 					this.deep = false;
 					this.inbox = undefined;
 				}
-				// Selection moved under an live follow stream (task
-				// vanished or index shifted): kill the stale stream so
-				// old-task output never renders under the new task
-				// (OCR medium). The expanded branch below reloads.
+				// Selection moved under a live follow stream: kill it so
+				// old-task output never renders under the new task. The
+				// expanded branch below reloads.
 				if (this.following && this.selectedTask()?.id !== this.followTaskId) this.stopFollow();
 			} else {
 				this.selected = Math.min(this.selected, Math.max(0, ordered.length - 1));
 			}
 			this.error = undefined;
-			// Refresh the log-mtime cache for active tasks on this poll
-			// tick (same seam the render path used to call per redraw).
-			// Best-effort per task: a throwing reader degrades to an
-			// undefined entry (row omitted), never a broken refresh.
 			for (const task of tasks) {
 				const state = taskState(task).state;
 				if (state !== "running" && state !== "paused") {
@@ -786,8 +661,6 @@ export class TaskInspector implements Component {
 					this.activityMtimeCache.set(task.id, undefined);
 				}
 			}
-			// A confirm must not outlive the state that justified it.
-			// `modalIsStale` owns that rule; this poll merely applies it.
 			if (this.modal !== null) {
 				const live = this.modal;
 				const stale = modalIsStale(
@@ -797,20 +670,10 @@ export class TaskInspector implements Component {
 					(t: PueueTask) => taskState(t).state === "done",
 				);
 				if (stale) this.modal = null;
-				// Recompute the bulk offer on fresh poll data: downstream may have
-				// healed or failed since arming.
 				else if (live.kind === "restart" && live.bulkOffer !== null) {
 					this.modal = { kind: "restart", taskId: live.taskId, bulkOffer: downstreamOffer(this.tasks, live.taskId) };
 				}
 			}
-			// The inbox is read on every poll tick, next to the log, because
-			// both answer the same question ("what is this task doing right
-			// now?") and both must refresh together. It is OUTSIDE the
-			// expanded gate: the row belongs to the selected task, and
-			// selection is known whether or not the pane is open.
-			//
-			// Best-effort: a backend without the optional `inbox` accessor, or
-			// a throw, leaves the row absent rather than breaking the pane.
 			const inboxTarget = this.selectedTask();
 			if (inboxTarget) {
 				try {
@@ -823,20 +686,11 @@ export class TaskInspector implements Component {
 				const current = this.selectedTask()!;
 				const preStart = preStartReason(current);
 				if (preStart !== null) {
-					// Pre-start: skip the daemon call (no log exists) and
-					// keep the honest pending copy across poll ticks.
-					// Invalidate in-flight loads so a stale response
-					// cannot overwrite this copy (same token as
-					// loadLogInto — one guard, both paths).
 					this.logRequest++;
 					this.output = "";
 					this.pendingReason = preStart;
 				} else {
 					this.pendingReason = null;
-					// Awaited inline (not loadLogInto): the poll tick
-					// owns the refresh cycle and must settle loading
-					// in its own finally. Same request token +
-					// selection guard.
 					const request = ++this.logRequest;
 					const taskId = current.id;
 					const deep = this.deep;
@@ -884,36 +738,16 @@ export class TaskInspector implements Component {
 		const abort = new AbortController();
 		this.followAbort = abort;
 		try {
-			// The stream's initial window follows the CURRENT MODE and the task
-			// kind, through the same rule the fetch uses: a deep pane watching
-			// live must show at least what the deep fetch showed, or the "· full"
-			// label would promise more than the stream carries; and a subagent
-			// needs the wide window even shallow, because its tool calls are
-			// 1.6% of the stream's lines.
-			//
-			// The floor is the watch's own 50-line seed: the live view has always
-			// opened with that much history, and a mode switch must not quietly
-			// narrow it.
-			const handle = spawnFollow(task.id, Math.max(50, logLinesFor(task, this.deep)), (chunk) => {
-				if (abort.signal.aborted) return;
-			if (this.followTaskId !== task.id) return; // stale stream
-				this.followChunks++;
-				// The live buffer carries the SAME bound the pane will display:
-				// capping it at the shallow 4k would leave `o` empty in live mode,
-				// because the bytes the wider window needs are already dropped. The
-				// pane's own bound only truncates, never widens, so a deep buffer
-				// stays honest in the default view.
-				// The TAIL is kept: a follow chunk is the newest output, and the
-				// buffer is bounded, so a head-keeping cut would throw away the
-				// very bytes the chunk just delivered.
-				this.followBuffer = boundedTail(this.followBuffer + chunk, this.deep ? DEEP_OUTPUT_MAX_CHARS : 4_000, "follow stream");
-				this.output = this.followBuffer;
-				this.loading = false;
-				this.detailsScroll = Number.MAX_SAFE_INTEGER;
-				// Throttle: re-render at most every 10th chunk on a burst
-				// (sync render() cannot keep up with 100 lines/s raw).
-				if (this.followChunks % 10 === 1) this.requestRender();
-			}, abort.signal);
+			const handle = spawnFollow(
+				task.id,
+				Math.max(FOLLOW_SEED_LINES, logLinesFor(task, this.deep)),
+				(chunk) => {
+					if (abort.signal.aborted) return;
+					if (this.followTaskId !== task.id) return; // stale stream
+					this.onFollowChunk(chunk);
+				},
+				abort.signal,
+			);
 			void handle.done.then(() => {
 				if (abort.signal.aborted) return;
 				if (this.followTaskId !== task.id) return;
@@ -925,6 +759,30 @@ export class TaskInspector implements Component {
 			this.error = error instanceof Error ? error.message : String(error);
 			this.requestRender();
 		}
+	}
+
+	/** Fold one follow chunk into the live buffer and the displayed output.
+	 *
+	 * The buffer carries the SAME bound the pane will display: capping it at
+	 * the shallow 4k would leave `o` empty in live mode, because the bytes the
+	 * wider window needs are already dropped. The pane's own bound only
+	 * truncates, never widens, so a deep buffer stays honest in the default
+	 * view.
+	 *
+	 * The TAIL is kept: a follow chunk is the newest output, and the buffer is
+	 * bounded, so a head-keeping cut would throw away the very bytes the chunk
+	 * just delivered. */
+	private onFollowChunk(chunk: string): void {
+		this.followChunks++;
+		this.followBuffer = boundedTail(
+			this.followBuffer + chunk,
+			this.deep ? DEEP_OUTPUT_MAX_CHARS : FOLLOW_TAIL_CHARS,
+			"follow stream",
+		);
+		this.output = this.followBuffer;
+		this.loading = false;
+		this.detailsScroll = Number.MAX_SAFE_INTEGER;
+		if (this.followChunks % FOLLOW_RENDER_EVERY === 1) this.requestRender();
 	}
 
 	private stopFollow(): void {
@@ -961,7 +819,12 @@ export class TaskInspector implements Component {
 
 	/** Request token: guards async log results against selection moves.
 	 * Every load captures the token; only the latest load may mutate
-	 * overlay state (OCR medium — stale log overwrites new selection). */
+	 * overlay state.
+	 *
+	 * The MODE is part of what a result means: a deep window that lands
+	 * after the user pressed `o` again would put the wider output under
+	 * the shallow label. A result fetched in the other mode is stale, so
+	 * it is dropped — the pane keeps the window it was already showing. */
 	private logRequest = 0;
 
 	/** Shared log-load tail: fetch via the backend, error into the
@@ -971,10 +834,6 @@ export class TaskInspector implements Component {
 	private async loadLogInto(task: PueueTask, resetScroll: boolean): Promise<void> {
 		const request = ++this.logRequest;
 		const taskId = task.id;
-		// The MODE is part of what a result means: a deep window that lands
-		// after the user pressed `o` again would put the wider output under
-		// the shallow label. A result fetched in the other mode is stale, so
-		// it is dropped — the pane keeps the window it was already showing.
 		const deep = this.deep;
 		this.loading = true;
 		this.requestRender();
@@ -1010,14 +869,7 @@ export class TaskInspector implements Component {
 		const task = this.selectedTask();
 		if (!task || this.busy) return;
 		const state = taskState(task);
-		// Stopped (killed/removed/cancelled) is restartable: the daemon
-		// accepts `restart -i` on any done task and the label (chain
-		// edges included) is preserved — killing a root no longer
-		// orphans its chain with no recovery path.
 		if (state.state !== "done") return;
-		// Offer bulk when restartable downstream exists (in-memory scan, no
-		// daemon call): otherwise the modal stays single-option, identical to
-		// the non-chain case.
 		this.modal = { kind: "restart", taskId: task.id, bulkOffer: downstreamOffer(this.tasks, task.id) };
 		this.requestRender();
 	}
@@ -1027,8 +879,6 @@ export class TaskInspector implements Component {
 		const state = taskState(task);
 		if (state.state !== "done") return;
 		const clearModal = () => { this.modal = null; };
-		// `bulkMode` arrives from the modal intent, so the mode the user picked is
-		// the mode that runs: no second field can disagree with it.
 		if (bulkMode !== undefined) await this.runOp("restart", () => this.backend.bulkRestart(task, bulkMode), clearModal);
 		else await this.runOp("restart", () => this.backend.restart(task), clearModal);
 	}
@@ -1037,6 +887,221 @@ export class TaskInspector implements Component {
 		const task = this.tasks.find((t) => t.id === taskId);
 		if (!task || this.busy || !isActiveTask(task)) return;
 		await this.runOp("stop", () => this.backend.kill(task, silent), () => { this.modal = null; });
+	}
+
+	/** The list pane's visible rows: the flat document built from the current
+	 * data, windowed to `contentRowCount`, with each section header's range
+	 * hint appended. */
+	private renderListCell(opts: {
+		theme: Theme;
+		metrics: OverlayTextMetrics;
+		listWidth: number;
+		contentRowCount: number;
+	}): string[] {
+		const { theme, metrics, listWidth, contentRowCount } = opts;
+		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
+		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
+		const peerMessages = this.peerMessages();
+		if (this.messages.focused && !hasMessageTraffic(peerMessages)) this.messages.focused = false;
+		const { summary, emptyText } = this.docLeadInput();
+		this.docListWidth = listWidth;
+		const docInput = {
+			theme,
+			metrics,
+			width: listWidth,
+			agents: localAgents,
+			shells: shellTasks,
+			peers: this.peerRows.all,
+			messages: peerMessages,
+			nowIso: this.nowIso,
+			emptyText,
+			summary,
+		};
+		// The pointer is drawn from the cursor id, which the reconcile below
+		// may move: build once to learn where the cursor lands, then rebuild
+		// so the pointer is on the right row in the SAME frame.
+		const builtWith = this.docCursorId;
+		this.docRows = buildListDocument({ ...docInput, cursorId: builtWith });
+		const docCursor = this.reconcileDocCursor();
+		if (this.docCursorId !== builtWith) {
+			this.docRows = buildListDocument({ ...docInput, cursorId: this.docCursorId });
+		}
+		const view = viewport(this.docRows, docCursor, contentRowCount, this.docScroll);
+		this.docScroll = view.start;
+		this.docViewRows = contentRowCount;
+		const listRowLines = view.lines;
+		for (const range of sectionRanges(this.docRows, view.start, listRowLines.length)) {
+			const line = listRowLines[range.index - view.start];
+			if (line !== undefined) {
+				listRowLines[range.index - view.start] = `${line}${theme.fg("dim", ` [${range.from}-${range.to} of ${range.total}]`)}`;
+			}
+		}
+		return listRowLines;
+	}
+
+	/** The Detail pane's rows: the pinned header plus the windowed body,
+	 * with a pager when the body is taller than the window. Exact height,
+	 * so the caller can rely on it to stay inside the budget. */
+	private detailWindowRows(detailCell: string[], detailOpen: boolean, rows: number, theme: Theme): string[] {
+		if (!detailOpen || rows <= 0) return [];
+		const headerLine = detailCell[0] ?? "";
+		const body = detailCell.slice(1);
+		const scroll = this.detailsScroll;
+		if (rows === 1) return [body[0] ?? headerLine];
+		const wantsPager = body.length > rows - 1;
+		const { needsPager, capacity } = capacityFor(rows, wantsPager);
+		const windowed = detailWindow(body.length, capacity, scroll);
+		this.detailsScroll = windowed.start;
+		const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
+		if (needsPager) {
+			const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
+			const hint = windowed.below > 0 && windowed.above > 0
+				? `↕ ${pos} · ${windowed.above} above · ${windowed.below} below`
+				: windowed.below > 0 ? `↕ ${pos} · ${windowed.below} more below`
+				: `↕ ${pos} · ${windowed.above} more above`;
+			out.push(` ${theme.fg("dim", hint)}`);
+		}
+		return out;
+	}
+
+	/** The frame's tail rows: the error banner first, then the armed
+	 * confirmation (or the busy line). Returns the budget plan alongside so
+	 * the caller can size the content area from the same arithmetic.
+	 *
+	 * The tail is sized FIRST: every row it holds is a row the frame emits,
+	 * and a pending confirmation is the user's outstanding action. The budget
+	 * module divides the rows and says which of them survive — the view does
+	 * not restate the arithmetic. */
+	private renderTailLines(opts: {
+		theme: Theme;
+		metrics: OverlayTextMetrics;
+		innerWidth: number;
+		rightPadding: number;
+		contentWidth: number;
+		budget: number;
+		hasDetails: boolean;
+		paneOpen: boolean;
+	}): { plan: OverlayPlan; tail: string[] } {
+		const { theme, metrics, innerWidth, rightPadding, contentWidth, budget, hasDetails, paneOpen } = opts;
+		const tail: string[] = [];
+		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
+		// A backend error is arbitrary text (a daemon dump can be dozens of
+		// lines), so it cannot be appended unbounded: it would push the frame
+		// past the budget and pi-tui would clip the bottom of the overlay.
+		const errorLines = this.error ? fitBody(this.error, contentWidth, metrics) : [];
+		const plan = overlayPlan(budget, {
+			// A confirmation is one row: the question and its keys share it, and
+			// the blank above it is a separator that only earns a row when there
+			// is content to separate. The busy line is one row too.
+			tailRows: this.modal !== null || this.busy ? 1 : 0,
+			separator: this.modal !== null,
+			errorLines: errorLines.length,
+			// The blank rows above and below the content separate the LIST from
+			// the frame. A details-only page has no list, so they would be dead
+			// space between the page and the frame — and they would cost the
+			// page the row that holds the heading that names the task.
+			spacers: !hasDetails || paneOpen,
+		});
+		if (this.error) {
+			// Keep the FIRST lines (errors lead with the cause) and mark the cut
+			// when the banner had the room for a marker: a count where the cause
+			// should be tells the user nothing about what failed.
+			for (const line of errorLines.slice(0, plan.error.kept)) {
+				tail.push(tailRow(theme.fg("error", line)));
+			}
+			if (plan.error.marked) {
+				const hidden = errorLines.length - plan.error.kept;
+				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
+			}
+		}
+		if (this.modal !== null) {
+			const banner = modalBanner(this.modal, theme, this.tasks, (successfulOnly) => this.finishedCount(successfulOnly));
+			if (plan.separator > 0) tail.push(tailRow(""));
+			tail.push(tailRow(banner));
+		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
+		return { plan, tail };
+	}
+
+	/** The Detail pane's unwindowed rows: peer pane, Messages pane, or task
+	 * Details, whichever is open. */
+	private renderDetailCell(opts: {
+		theme: Theme;
+		metrics: OverlayTextMetrics;
+		detailWidth: number;
+		selectedTask: PueueTask | undefined;
+		hasPeerPane: boolean;
+		hasMessages: boolean;
+		hasDetails: boolean;
+	}): string[] {
+		const { theme, metrics, detailWidth, selectedTask, hasPeerPane, hasMessages, hasDetails } = opts;
+		const messageSelected = this.messages.selected();
+		const messageTotals = messageCounts(this.peerMessages());
+		return hasPeerPane
+			? this.peerRows.detailLines(this.peerMessages(), detailWidth, theme)
+			: hasMessages
+			? [
+				` ${theme.fg("accent", theme.bold(`Messages (${messageTotals.total})`))}`,
+				...(messageSelected
+					? [` ${theme.fg("dim", `${messageStamp(messageSelected.at)} ${messageSelected.direction === "in" ? "←" : "→"} ${messageSelected.peer}`)}`]
+					: []),
+				...messageBodyRows(messageSelected, detailWidth, theme),
+			]
+			: hasDetails
+			? buildDetailsRows({
+				task: selectedTask!,
+				siblings: this.tasks,
+				theme,
+				metrics,
+				width: detailWidth,
+				output: this.output,
+				pendingReason: this.pendingReason,
+				loading: this.loading,
+				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
+				nowIso: this.nowIso,
+				deep: this.deep,
+				inbox: this.inbox,
+			})
+			: [];
+	}
+
+	/** The header hint row: which keys are live right now.
+	 *
+	 * Two-pane keeps both surfaces live at once, so the header describes
+	 * both; every other shape describes whichever single surface is up.
+	 * `o` sits third and stays terse: this hint renders in the LIST pane's
+	 * header, the narrow half of a two-pane frame, and everything past its
+	 * width is clipped. A longer label here pushed `a/d switch task` off the
+	 * row entirely, and a key the user cannot see is a key that does not
+	 * exist. Which output mode is ACTIVE is stated by the section label in
+	 * the pane itself, so the hint only has to name the key. */
+	private renderHeaderHint(keys: {
+		groupHint: string;
+		hintCanStop: boolean;
+		hintCanRestart: boolean;
+		hintCanWatch: boolean;
+		hintClearable: boolean;
+		hintHasEdge: boolean;
+		pane: boolean;
+	}): string {
+		const { groupHint, hintCanStop, hintCanRestart, hintCanWatch, hintClearable, hintHasEdge } = keys;
+		const listHint = this.messages.focused || this.peerIndex >= 0
+			? `w/s move · Enter details${groupHint} · Esc close`
+			: `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
+		const detailsHint = this.following
+			? "LIVE watch · Esc stops watch · k stop · f stop watching"
+			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · ${outputHint(this.deep)} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
+		const paneHint = [
+			"Esc collapse",
+			`w/s ${this.expanded ? "scroll" : "move"}`,
+			outputHint(this.deep),
+			`a/d ${hintHasEdge ? "walk deps" : "switch task"}`,
+			...(hintCanStop ? ["k stop"] : []),
+			...(hintCanRestart ? ["r restart"] : []),
+			...(hintCanWatch ? ["f watch"] : []),
+		].join(" · ");
+		return keys.pane
+			? paneHint
+			: this.expanded ? detailsHint : listHint;
 	}
 
 	render(width: number): string[] {
@@ -1073,7 +1138,6 @@ export class TaskInspector implements Component {
 		const hintClearable = this.peerIndex < 0 && this.finishedCount(false) > 0;
 		const hintHasEdge = !!hintSel && (((taskMetadata(hintSel).chainAfter ?? []).length > 0) || this.tasks.some((t) => (taskMetadata(t).chainAfter ?? []).includes(hintSel.id)));
 
-		// ── Geometry ────────────────────────────────────────────────────
 		// pi-tui hard-slices render()'s tail past `maxHeight` with no marker,
 		// so every row emitted here must fit the budget or it becomes
 		// unreachable by any key. Wide terminals put the list and Details
@@ -1082,7 +1146,6 @@ export class TaskInspector implements Component {
 		// divide the rows instead.
 		const budget = overlayRowBudget(this.terminalRows());
 		const ordered = this.orderedTasks();
-		// A peer row that stopped rendering cannot stay focused.
 		if (this.peerIndex >= this.peerRows.all.length) {
 			this.peerIndex = -1;
 			this.selectedPeerInstanceId = undefined;
@@ -1098,249 +1161,69 @@ export class TaskInspector implements Component {
 		const pane = detailOpen ? twoPaneSplit(contentWidth) : null;
 		const listWidth = pane ? pane.list : contentWidth;
 		const detailWidth = pane ? pane.details : contentWidth;
-		const listHint = this.messages.focused || this.peerIndex >= 0
-			? `w/s move · Enter details${groupHint} · Esc close`
-			: `w/s move · Enter details${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintClearable ? " · c clear" : ""}${groupHint} · Esc close`;
-		const detailsHint = this.following
-			? "LIVE watch · Esc stops watch · k stop · f stop watching"
-			: `w/s scroll · a/d ${hintHasEdge ? "walk deps" : "switch task"} · ${outputHint(this.deep)} · Enter collapse · Esc collapse${hintCanStop ? " · k stop" : ""}${hintCanRestart ? " · r restart" : ""}${hintCanWatch ? " · f watch live" : ""}`;
-		// Two-pane keeps both surfaces live at once, so the header describes
-		// both; every other shape describes whichever single surface is up.
-		// `o` sits third and stays terse: this hint renders in the LIST pane's
-		// header, the narrow half of a two-pane frame, and everything past its
-		// width is clipped. A longer label here pushed `a/d switch task` off the
-		// row entirely, and a key the user cannot see is a key that does not
-		// exist. Which output mode is ACTIVE is stated by the section label in
-		// the pane itself, so the hint only has to name the key.
-		const paneHint = [
-			"Esc collapse",
-			`w/s ${this.expanded ? "scroll" : "move"}`,
-			outputHint(this.deep),
-			`a/d ${hintHasEdge ? "walk deps" : "switch task"}`,
-			...(hintCanStop ? ["k stop"] : []),
-			...(hintCanRestart ? ["r restart"] : []),
-			...(hintCanWatch ? ["f watch"] : []),
-		].join(" · ");
-		const headerHint = pane
-			? paneHint
-			: this.expanded ? detailsHint : listHint;
-
-		// ── Tail: error banner, inline confirm, busy line ────────────────
-		// Banners sit outside both panes, so they span the full inner width; the
-		// composer's `frameTailRows` owns that padding.
-		const tail: string[] = [];
-		const tailRow = (value: string): string => frameTailRows([value], theme, metrics, innerWidth, rightPadding)[0]!;
-		// A backend error is arbitrary text (a daemon dump can be dozens of
-		// lines), so it cannot be appended unbounded: it would push the frame
-		// past the budget and pi-tui would clip the bottom of the overlay.
-		const errorLines = this.error ? fitBody(this.error, contentWidth, metrics) : [];
-		// The tail is sized FIRST: every row it holds is a row the frame emits,
-		// and a pending confirmation is the user's outstanding action. The budget
-		// module divides the rows and says which of them survive — the view does
-		// not restate the arithmetic.
-		const plan = overlayPlan(budget, {
-			// A confirmation is one row: the question and its keys share it, and
-			// the blank above it is a separator that only earns a row when there
-			// is content to separate. The busy line is one row too.
-			tailRows: this.modal !== null || this.busy ? 1 : 0,
-			separator: this.modal !== null,
-			errorLines: errorLines.length,
-			// The blank rows above and below the content separate the LIST from
-			// the frame. A details-only page has no list, so they would be dead
-			// space between the page and the frame — and they would cost the
-			// page the row that holds the heading that names the task.
-			spacers: !hasDetails || pane !== null,
+		const headerHint = this.renderHeaderHint({
+			groupHint,
+			hintCanStop,
+			hintCanRestart,
+			hintCanWatch,
+			hintClearable,
+			hintHasEdge,
+			pane: pane !== null,
 		});
-		if (this.error) {
-			// Keep the FIRST lines (errors lead with the cause) and mark the cut
-			// when the banner had the room for a marker: a count where the cause
-			// should be tells the user nothing about what failed.
-			for (const line of errorLines.slice(0, plan.error.kept)) {
-				tail.push(tailRow(theme.fg("error", line)));
-			}
-			if (plan.error.marked) {
-				const hidden = errorLines.length - plan.error.kept;
-				tail.push(tailRow(theme.fg("error", ` … ${hidden} more error line${hidden === 1 ? "" : "s"}`)));
-			}
-		}
-		// One modal, so at most one banner: the union makes "two prompts at once"
-		// impossible to render, not merely unlikely.
-		if (this.modal !== null) {
-			const banner = modalBanner(this.modal, theme, this.tasks, (successfulOnly) => this.finishedCount(successfulOnly));
-			if (plan.separator > 0) tail.push(tailRow(""));
-			tail.push(tailRow(banner));
-		} else if (this.busy) tail.push(tailRow(` ${theme.fg("warning", this.busyOp === "restart" ? "Restarting task..." : "Stopping task...")}`));
 
-		// How much of the frame survives on a short terminal, and what is left for
-		// content, both come from the budget module (see `overlayPlan` there).
+		const { plan, tail } = this.renderTailLines({
+			theme,
+			metrics,
+			innerWidth,
+			rightPadding,
+			contentWidth,
+			budget,
+			hasDetails,
+			paneOpen: pane !== null,
+		});
+
 		const contentRowCount = plan.content;
 		const showHint = plan.hint;
 		const showSpacers = plan.spacers > 0;
 
-		// ── List ────────────────────────────────────────────────────────
-		// One flat document: every section and row the data has, scrolled by
-		// a single cursor. The semantic selection fields are derived from the
-		// row under the cursor, so a poll that drops a row clamps the cursor
-		// instead of leaving the selection on a row that no longer exists.
-		const localAgents = this.tasks.filter((t) => !!taskMetadata(t).subagentAgent);
-		const shellTasks = this.tasks.filter((t) => !taskMetadata(t).subagentAgent);
-		const peerMessages = this.peerMessages();
-		// A peer or message row that stopped existing cannot stay focused.
-		if (this.messages.focused && !hasMessageTraffic(peerMessages)) this.messages.focused = false;
-		const { summary, emptyText } = this.docLeadInput();
-		this.docListWidth = listWidth;
-		const docInput = {
+		const listRowLines = this.renderListCell({
 			theme,
 			metrics,
-			width: listWidth,
-			agents: localAgents,
-			shells: shellTasks,
-			peers: this.peerRows.all,
-			messages: peerMessages,
-			nowIso: this.nowIso,
-			emptyText,
-			summary,
-		};
-		// The pointer is drawn from the cursor id, which the reconcile below
-		// may move (first frame, a poll that dropped the selected row): build
-		// once to learn where the cursor lands, then rebuild so the pointer is
-		// on the right row in the SAME frame.
-		const builtWith = this.docCursorId;
-		this.docRows = buildListDocument({ ...docInput, cursorId: builtWith });
-		const docCursor = this.reconcileDocCursor();
-		if (this.docCursorId !== builtWith) {
-			this.docRows = buildListDocument({ ...docInput, cursorId: this.docCursorId });
-		}
-		const view = viewport(this.docRows, docCursor, contentRowCount, this.docScroll);
-		this.docScroll = view.start;
-		this.docViewRows = contentRowCount;
-		const listRowLines = view.lines;
-		// 1A: each section header says which of its rows the window is showing,
-		// so a scrollable document never hides rows silently (the job the pager
-		// used to do). The hint is appended after the viewport slice, so it is
-		// only ever drawn for a header that is on screen.
-		for (const range of sectionRanges(this.docRows, view.start, listRowLines.length)) {
-			const line = listRowLines[range.index - view.start];
-			if (line !== undefined) {
-				listRowLines[range.index - view.start] = `${line}${theme.fg("dim", ` [${range.from}-${range.to} of ${range.total}]`)}`;
-			}
-		}
+			listWidth,
+			contentRowCount,
+		});
 
-		// ── Details ─────────────────────────────────────────────────────
-		// The field block and log body live in `buildDetailsRows`; the pager and
-		// the scroll window stay here, because they depend on the row budget the
-		// frame composer owns.
-		const messageSelected = this.messages.selected();
-		// The header counts every message, not just the rows the pane renders.
-		const messageTotals = messageCounts(this.peerMessages());
-		const detailCell: string[] = hasPeerPane
-			? this.peerRows.detailLines(this.peerMessages(), detailWidth, theme)
-			: hasMessages
-			? [
-				` ${theme.fg("accent", theme.bold(`Messages (${messageTotals.total})`))}`,
-				...(messageSelected
-					? [` ${theme.fg("dim", `${messageStamp(messageSelected.at)} ${messageSelected.direction === "in" ? "←" : "→"} ${messageSelected.peer}`)}`]
-					: []),
-				...messageBodyRows(messageSelected, detailWidth, theme),
-			]
-			: hasDetails
-			? buildDetailsRows({
-				task: selectedTask!,
-				siblings: this.tasks,
-				theme,
-				metrics,
-				width: detailWidth,
-				output: this.output,
-				pendingReason: this.pendingReason,
-				loading: this.loading,
-				activityMtime: this.activityMtimeCache.get(selectedTask!.id),
-				nowIso: this.nowIso,
-				deep: this.deep,
-				inbox: this.inbox,
-			})
-			: [];
+		const detailCell = this.renderDetailCell({
+			theme,
+			metrics,
+			detailWidth,
+			selectedTask,
+			hasPeerPane,
+			hasMessages,
+			hasDetails,
+		});
+		const detailWindowRows = (rows: number): string[] =>
+			this.detailWindowRows(detailCell, detailOpen, rows, theme);
 
-
-		// ── Compose ─────────────────────────────────────────────────────
-		// Frame, padding and the pane interleave belong to `composeFrame`; this
-		// method only supplies the content cells and the chrome decisions.
-
-		/** Rows for the Details pane: its pinned header, a windowed body, and a
-		 * pager when the body is taller than the window. Exact height, so the
-		 * caller can rely on it to stay inside the budget. */
-		const detailWindowRows = (rows: number): string[] => {
-			if (!detailOpen || rows <= 0) return [];
-			const headerLine = detailCell[0] ?? "";
-			const body = detailCell.slice(1);
-			const scroll = this.detailsScroll;
-			// One row is the task's state, not its heading: a lone title tells
-			// the user nothing, while the Status row says what the task is
-			// doing. A single row cannot hold the state and the pager
-			// together, so it shows the state and says nothing about the rows
-			// below it.
-			if (rows === 1) {
-				// The lone row is the task's state, whatever the scroll position:
-				// a scrolled pane that lands on an output row hides the only
-				// thing that says what the task is doing. The scroll itself is
-				// left alone, so the pane resumes where the user left it once
-				// there is room for more rows again.
-				return [body[0] ?? headerLine];
-			}
-			// Capacity depends on whether the pager is needed, so decide that
-			// first: without a pager the body may use every row under the
-			// header, with one it must give a row back. Computing the window
-			// against the wrong capacity leaves the final body line reachable
-			// only at a scroll position the clamp forbids, i.e. never.
-			// Two rows is header + ONE body line, and that is the floor: spending the
-			// second row on a pager instead rendered a heading, a pager reading
-			// "1-0 of N", and no content at all.
-			const wantsPager = body.length > rows - 1;
-			const needsPager = wantsPager && rows - 2 >= 1;
-			const capacity = needsPager ? Math.max(1, rows - 2) : rows - 1;
-			const windowed = detailWindow(body.length, capacity, scroll);
-			this.detailsScroll = windowed.start;
-			const out = [headerLine, ...body.slice(windowed.start, windowed.start + windowed.count)];
-			if (needsPager) {
-				const pos = `${windowed.start + 1}-${windowed.start + windowed.count} of ${body.length}`;
-				const hint = windowed.below > 0 && windowed.above > 0 ? `↕ ${pos} · ${windowed.above} above · ${windowed.below} below`
-					: windowed.below > 0 ? `↕ ${pos} · ${windowed.below} more below`
-					: `↕ ${pos} · ${windowed.above} more above`;
-				out.push(` ${theme.fg("dim", hint)}`);
-			}
-			return out;
-		};
-
-		// Content cells for each shape. The composer owns framing, padding and the
-		// row interleave; this method only decides WHAT each pane contains.
 		let listRows: string[];
 		let detailRowList: string[];
 		if (pane) {
-			// Side by side: each pane owns the full content height, so a long
-			// list can never squeeze Details into unreadability. Both are
-			// windowed to the same count, keeping the panes aligned row for row.
 			listRows = listRowLines;
 			detailRowList = detailWindowRows(contentRowCount);
 		} else if (!detailOpen) {
 			listRows = listRowLines;
 			detailRowList = [];
 		} else {
-			// Details is open and the split failed, so Details gets a full-height
-			// PAGE of its own rather than being stacked into a sliver. Esc
-			// collapses back to the list.
 			const page = detailWindowRows(contentRowCount);
 			if (page.length > 0) {
 				listRows = [];
 				detailRowList = page;
 			} else {
-				// No room even for a heading plus one line. Showing the list's
-				// selected row beats showing nothing at all.
 				listRows = listRowLines;
 				detailRowList = [];
 			}
 		}
 
-		// The pane's own identity, muted: correlates this terminal with peer
-		// rows in other terminals' overlays without counting itself as a peer.
 		const selfRef = this.peerMessages().inbox?.self.ref;
 		return composeFrame({
 			theme,
