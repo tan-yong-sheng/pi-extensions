@@ -873,6 +873,42 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
     expect(decision.blocked).toBe(true);
     if (decision.blocked) expect(decision.reason).toContain("registry could not be read");
   });
+  it("fails closed on a force-create when the pin cannot be resolved", async () => {
+    // `switch -C` is a shortcut: it only rewrites the tip of the branch
+    // HEAD already names. The shortcut must not skip the pin check that
+    // every other move performs, or an unreadable registry would let a
+    // pinned checkout move as if it carried no pin.
+    for (const kind of ["unresolved", "unreadable"] as const) {
+      const decision = await decideBranchGuard(
+        findBranchMoves("git switch -C main", "/featrepo"),
+        branchAt,
+        "/featrepo",
+        () => ({ kind }),
+      );
+      expect(decision.blocked).toBe(true);
+    }
+  });
+  it("blocks a force-create away from the branch this checkout is pinned to", async () => {
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch -C main", "/featrepo"),
+      branchAt,
+      "/featrepo",
+      () => ({ kind: "branch", name: "feature-x" }),
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain('"feature-x"');
+  });
+  it("allows a force-create of the branch HEAD is on when nothing is pinned", async () => {
+    // Off trunk with no pin the guard protects no branch, so rewriting the
+    // tip of the branch this checkout stands on is ordinary work.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch -C main", "/featrepo"),
+      branchAt,
+      "/featrepo",
+      () => null,
+    );
+    expect(decision).toEqual({ blocked: false });
+  });
   it("blocks a move that transits through trunk in one command", async () => {
     // OCR high: `switch main && switch feat` from feature must block on the
     // second move — the effective branch is tracked per repo in order.
