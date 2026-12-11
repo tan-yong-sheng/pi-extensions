@@ -91,10 +91,10 @@ function gapSection(id: string): DocSection {
 /** The whole list pane as one flat document, in Subagents, Shell, Peers, Messages order.
  *
  * A section header carries no range hint of its own: the caller appends
- * "[from-to of total]" to the header of every section whose rows the window
- * is showing, so a scrollable document never hides rows silently. The hint
- * is appended after the viewport slice, so it is only ever drawn for a
- * header that is on screen. */
+ * "[from-to of total]" to a section header only when the viewport shows the
+ * header and at least one of its rows; rows below an off-screen header carry
+ * no hint. The hint is appended after the viewport slice, so it is only ever
+ * drawn for a header that is on screen. */
 export function buildListDocument(input: ListDocumentInput): DocRow[] {
 	// Only sections that have rows survive: an empty header is a label for
 	// nothing, and its gap would be a stray blank.

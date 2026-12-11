@@ -1,3 +1,10 @@
+/**
+ * Subagent dispatch for task-orchestrator: registers the built-in agents and
+ * commands, resolves execution mode (foreground inline vs background via
+ * Pueue), and owns the runner's control-inbox plumbing. Callers learn the
+ * registered surface; runner mechanics and JSON-mode capture stay inside.
+ */
+
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";

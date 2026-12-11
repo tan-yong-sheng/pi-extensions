@@ -445,7 +445,8 @@ function sleep(ms: number): Promise<void> {
  * claims files atomically). Every outcome is reported on stderr as a
  * STEER_LOG_MARKER line so the parent can tell queued from handled from
  * refused — a session-level rejection (e.g. an extension command in the
- * message) is surfaced, never swallowed. */
+ * message) is surfaced, never swallowed. Boundary-rejected payloads are logged
+ * with their reason and never reach `session.steer()`. */
 export async function applySteerRequests(session: RunnerSession, inboxDir: string, io: RunnerIO): Promise<number> {
 	return applyLaneRequests(session, inboxDir, io, CONTROL_LANES.steer, (text) => session.steer(text));
 }
@@ -585,7 +586,7 @@ async function runExitDrain(
 
 /** The fallback close, for a run that failed before the drain finished.
  *
- * The close marker is published inside the exit drain's critical section, so
+ * The close marker is published under the inbox lock by closeControlInboxIfEmpty, so
  * a completed run's inbox is already closed. When the run FAILED before the
  * drain finished, the lanes may still hold an accepted request — one the
  * parent was told was queued. Closing the inbox then would strand it: the

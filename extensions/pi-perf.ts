@@ -117,8 +117,7 @@ class TokenSpeedEngine {
     const now = Date.now();
     this.ttftStart = now;
     this.ttftEnd = 0;
-    // A run already in flight keeps its origin; re-originating mid-run put
-    // startTime after an open pause and made elapsedMs go negative.
+    // A run already in flight keeps its origin: startTime is set once.
     if (this.startTime === 0) this.startTime = now;
   }
 

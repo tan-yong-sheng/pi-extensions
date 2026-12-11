@@ -1,3 +1,10 @@
+// task-dispatch.ts
+//
+// One dispatch module behind the bg_task/subagent seam: both callers cross
+// dispatchTask with injected runners. Label grammar, after-gating, and the
+// post-add delivery sequence stay inside; no daemon, no extension host
+// required.
+
 import {
 	encode,
 	parseAfterIds,

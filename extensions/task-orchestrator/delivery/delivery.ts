@@ -1,4 +1,12 @@
 
+// delivery.ts
+//
+// Terminal-state delivery for task-orchestrator: callers learn four calls
+// (noteDispatch, observe, reconcile, flushable + confirm). The registries,
+// settled queue, pending file, hold claims, and vanish detection stay
+// inside; tests drive the interface with scripted snapshots, no live daemon
+// required.
+
 import { readFileSync, writeFileSync } from "node:fs";
 import {
 	isActiveState,

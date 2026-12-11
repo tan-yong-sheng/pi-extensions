@@ -212,7 +212,18 @@ stop the session),
 branch with `git config branch.<branch>.piPrBase <parent>`, which is what a stacked
 PR needs), `PI_PR_HEALTH_WARN=0` (disables the advisory
 push-time PR-health warning in `git-repo-gates.ts`),
-`BG_TASKS_*` (see header of `task-orchestrator/index.ts`).
+`BG_TASKS_*` knobs for task-orchestrator: `BG_TASKS_PUEUE_BIN` /
+`BG_TASKS_PUEUED_BIN` (binary overrides, above), `BG_TASKS_GROUP` (base Pueue
+group name, default `bg-tasks`; per-session groups hash the full session ID),
+`BG_TASKS_PARALLEL` (parallel slots per new group, default 16),
+`BG_TASKS_STALL_COMMAND_MS` / `BG_TASKS_STALL_AGENT_MS` (stall thresholds in
+ms, default 900000), `BG_TASKS_MIGRATE_PARALLEL` (auto-migrate legacy 4-slot
+groups to 16, default enabled; `"false"` preserves manual tuning),
+`BG_TASKS_MAX_OUTPUT_CHARS` (model-visible output cap, default 100000),
+`BG_TASKS_LOG_LINES` (default log lines for status, default 15),
+`BG_TASKS_POLL_MS` (footer/inspector poll interval, default 3000),
+`BG_TASKS_PEER_COLLISION` (peer collision guard, default enabled; `"0"`
+disables it entirely).
 
 ## Verify it worked
 

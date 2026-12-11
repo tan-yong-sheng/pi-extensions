@@ -187,13 +187,8 @@ type PendingRow = {
 	 * A held row survives far longer than a normal queued row: the
 	 * receiver may come back hours later, and the sender already got a
 	 * "queued" receipt for it. */
-	heldForLatch?: boolean;
+	held?: boolean;
 };
-
-/** A row read back from the pending file. `held` is the field older builds
- * wrote; it is read as `heldForLatch` so an upgrade keeps a held row's long
- * TTL instead of silently expiring it. */
-type StoredPendingRow = PendingRow & { held?: boolean };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
  * plus the frame and the details separately, so the budget is two frames and
@@ -205,9 +200,9 @@ function pendingFileBudgetBytes(): number {
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
  * reaches the queue. */
-function validQueuedRow(row: unknown): row is StoredPendingRow {
+function validQueuedRow(row: unknown): row is PendingRow {
 	if (typeof row !== "object" || row === null) return false;
-	const r = row as Partial<StoredPendingRow>;
+	const r = row as Partial<PendingRow>;
 	if (
 		typeof r.key !== "string" ||
 		typeof r.sender?.instanceId !== "string" ||
@@ -263,9 +258,9 @@ export function createPeerService(opts: {
 		name: string;
 		cwd: string;
 		pid?: number;
-		/** True when `name` is a name the user chose; false or absent means it
-		 * is derived from the session id, and the registry adds a
-		 * discriminator when another live peer already holds it. */
+		/** True when `name` is a name the user chose. Pass `false` for a
+		 * derived name so the registry adds a discriminator when another
+		 * live peer already holds it; absent preserves the name unchanged. */
 		nameExplicit?: boolean;
 	};
 	host: PeerServiceHost;
@@ -434,8 +429,7 @@ export function createPeerService(opts: {
 				if (!validQueuedRow(row)) continue;
 				const r = row;
 				// A held row waited on the latch, so it keeps the long TTL.
-				const heldForLatch = r.heldForLatch === true || r.held === true;
-				const ttl = heldForLatch ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+				const ttl = r.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 				if (now - r.createdAt > ttl) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				pending.push({
@@ -445,7 +439,7 @@ export function createPeerService(opts: {
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
-					...(heldForLatch ? { heldForLatch: true } : {}),
+					...(r.held === true ? { held: true } : {}),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -619,7 +613,7 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, heldForLatch: true });
+		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, held: true });
 		persistPending();
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
@@ -693,7 +687,7 @@ export function createPeerService(opts: {
 			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
 			// A held row gets the long TTL: it was waiting on the latch,
 			// not on a busy agent.
-			const ttl = row.heldForLatch ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+			const ttl = row.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
 			if (now - row.createdAt > ttl) {
 				const at = pending.indexOf(row);
 				if (at >= 0) pending.splice(at, 1);
@@ -927,7 +921,7 @@ export function createPeerService(opts: {
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,
-					held: row.heldForLatch === true,
+					held: row.held === true,
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },

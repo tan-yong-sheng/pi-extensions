@@ -1891,23 +1891,23 @@ export default function (pi: ExtensionAPI) {
 			const action = params.action as Action;
 			const sessionId = ctx.sessionManager.getSessionId();
 			if (!["start", "status", "kill", "list", "cleanup", "restart", "wait", "inbox"].includes(action)) return errorResult(`unknown action "${String(params.action)}"`);
-			const fields = {
-				sessionId,
-				workingDirectory: ctx.sessionManager.getCwd(),
-				onCompletion: parseCompletionMode(params.onCompletion),
-				completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
-				afterIds: typeof params.after === "string" ? params.after : undefined,
-				signal,
-				priority: typeof params.priority === "number" ? params.priority : undefined,
-				delay: typeof params.delay === "string" ? params.delay : undefined,
-				bulk: params.bulk === true,
-				worktree: typeof params.worktree === "string" ? params.worktree : undefined,
-				logLines: parseLogLines(params.logLines),
-				timeout: parseWaitTimeout(params.timeout),
-				op: typeof params.op === "string" ? params.op : undefined,
-				scope: params.scope as Scope | undefined,
-			};
 			try {
+				const fields = {
+					sessionId,
+					workingDirectory: ctx.sessionManager.getCwd(),
+					onCompletion: parseCompletionMode(params.onCompletion),
+					completionInstruction: typeof params.completionInstruction === "string" ? params.completionInstruction : undefined,
+					afterIds: typeof params.after === "string" ? params.after : undefined,
+					signal,
+					priority: typeof params.priority === "number" ? params.priority : undefined,
+					delay: typeof params.delay === "string" ? params.delay : undefined,
+					bulk: params.bulk === true,
+					worktree: typeof params.worktree === "string" ? params.worktree : undefined,
+					logLines: parseLogLines(params.logLines),
+					timeout: parseWaitTimeout(params.timeout),
+					op: typeof params.op === "string" ? params.op : undefined,
+					scope: params.scope as Scope | undefined,
+				};
 				if (action === "start") {
 					return await handleAction({ ...fields, action, command: params.command as string });
 				}

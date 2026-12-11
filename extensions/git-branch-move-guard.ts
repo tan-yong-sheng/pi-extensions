@@ -95,9 +95,10 @@ export type BranchMoveBody = { target: string } & (
        * or of the branch the checkout is on, destroys the branch identity
        * the guard protects. */
       kind: "delete";
-      /** The operands being deleted. Empty means they cannot be resolved to
-       * one ref (an indirect name, several operands, or an unrecognized
-       * option), so the delete is opaque and fails closed. */
+      /** The operands being deleted. Zero refs means they cannot be resolved
+       * at all (an indirect name or an unrecognized option); several refs
+       * are all kept so a refusal can name them. The decision treats any
+       * count other than one as opaque and fails closed. */
       refs: string[];
     }
   | {
@@ -144,7 +145,7 @@ const WRAPPERS: Record<string, WrapperSpec> = {
   setsid: { child: true, valueFlags: new Set() },
   doas: { child: true, valueFlags: new Set(["-u", "-a", "-C"]) },
   stdbuf: { child: true, valueFlags: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]) },
-  ionice: { child: true, valueFlags: new Set(["-c", "-n", "-p", "-t", "-3"]) },
+  ionice: { child: true, valueFlags: new Set(["-c", "--class", "-n", "--classdata", "--class-data", "-p", "--pid"]) },
   flock: { child: true, slot: true, valueFlags: new Set(["-w", "--timeout", "-E", "--conflict-exit-code"]) },
   taskset: { child: true, slot: true, valueFlags: new Set(["-p", "-c", "--cpus"]), slotFillingFlags: new Set(["-c", "--cpus"]) },
 };
@@ -2034,26 +2035,7 @@ export async function decideBranchGuard(
     // `feature-task` with HEAD on `main` is not "no move" just because the
     // force-create lands on the branch HEAD happens to name. The pin is read
     // here so the shortcut cannot skip that state.
-    if (move.kind === "create" && move.forced === true && move.name === branch) {
-      const shortcutLookup = await expectedAt(repo);
-      const shortcutPin = shortcutLookup?.kind === "branch" ? shortcutLookup.name : null;
-      if (shortcutPin !== null && shortcutPin !== branch) {
-        return {
-          blocked: true,
-          reason:
-            `This worktree is pinned to "${shortcutPin}" but HEAD is on "${branch}"; ` +
-            `switching to ${targetLabel} is not allowed. ` +
-            `Return with \`git switch ${shellQuote(shortcutPin)}\`, or open a new worktree ` +
-            `under .worktrees/ instead of switching branches here ` +
-            `(run from the repository's main checkout): ` +
-            worktreeRecipe(move, branch ?? undefined),
-        };
-      }
-      continue;
-    }
-    const poisons = move.kind === "previous" || move.kind === "opaque";
     const pinLookup = await expectedAt(repo);
-    const pinned = pinLookup?.kind === "branch" ? pinLookup.name : null;
     if (pinLookup?.kind === "unresolved") {
       return {
         blocked: true,
@@ -2076,6 +2058,24 @@ export async function decideBranchGuard(
           worktreeRecipe(move),
       };
     }
+    if (move.kind === "create" && move.forced === true && move.name === branch) {
+      const shortcutPin = pinLookup?.kind === "branch" ? pinLookup.name : null;
+      if (shortcutPin !== null && shortcutPin !== branch) {
+        return {
+          blocked: true,
+          reason:
+            `This worktree is pinned to "${shortcutPin}" but HEAD is on "${branch}"; ` +
+            `switching to ${targetLabel} is not allowed. ` +
+            `Return with \`git switch ${shellQuote(shortcutPin)}\`, or open a new worktree ` +
+            `under .worktrees/ instead of switching branches here ` +
+            `(run from the repository's main checkout): ` +
+            worktreeRecipe(move, branch ?? undefined),
+        };
+      }
+      continue;
+    }
+    const poisons = move.kind === "previous" || move.kind === "opaque";
+    const pinned = pinLookup?.kind === "branch" ? pinLookup.name : null;
     if (move.kind === "rename") {
       const renameReason = classifyRename({
         from: move.from,

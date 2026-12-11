@@ -940,8 +940,8 @@ export class TaskInspector implements Component {
 	}
 
 	/** The Detail pane's rows: the pinned header plus the windowed body,
-	 * with a pager when the body is taller than the window. Exact height,
-	 * so the caller can rely on it to stay inside the budget. */
+	 * with a pager when the body is taller than the window. At most `rows`
+	 * lines; a short body returns fewer. */
 	private detailWindowRows(detailCell: string[], detailOpen: boolean, rows: number, theme: Theme): string[] {
 		if (!detailOpen || rows <= 0) return [];
 		const headerLine = detailCell[0] ?? "";

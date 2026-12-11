@@ -291,7 +291,7 @@ export function splitRows(demands: number[], budget: number): number[] {
 }
 
 /** Fund the priority demands round-robin, one row at a time. */
-function fundPriorities(demands: number[], priorities: number[], budget: number): { out: number[]; remaining: number } {
+function fundDemands(demands: number[], priorities: number[], budget: number): { out: number[]; remaining: number } {
 	const out = new Array<number>(demands.length).fill(0);
 	const unmet = demands.map((d, i) => Math.min(Math.max(0, priorities[i] ?? 0), Math.max(0, d)));
 	let remaining = budget;
@@ -329,7 +329,7 @@ function shareLeftover(demands: number[], out: number[], remaining: number): voi
  * to come first (agents) consume all of it and hide running shell tasks. */
 export function splitRowsPrioritized(demands: number[], priorities: number[], budget: number): number[] {
 	if (demands.length === 0 || budget <= 0) return new Array<number>(demands.length).fill(0);
-	const { out, remaining } = fundPriorities(demands, priorities, budget);
+	const { out, remaining } = fundDemands(demands, priorities, budget);
 	shareLeftover(demands, out, remaining);
 	return out;
 }
