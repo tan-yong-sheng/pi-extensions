@@ -221,7 +221,9 @@ configured `BG_TASKS_PARALLEL` value, default 16; default enabled, `"false"`
 preserves manual tuning),
 `BG_TASKS_STALL_COMMAND_MS` / `BG_TASKS_STALL_AGENT_MS` (shell-task and
 subagent-task stall thresholds in ms, default 900000),
-`BG_TASKS_MAX_OUTPUT_CHARS` (model-visible output cap, default 100000),
+`BG_TASKS_MAX_OUTPUT_CHARS` (tool-output cap on background task output shown
+to the model, default 100000; subagent completion notifications use their own
+8,000-character limit),
 `BG_TASKS_LOG_LINES` (default log lines for status, default 15),
 `BG_TASKS_POLL_MS` (footer/inspector poll interval, default 3000),
 `BG_TASKS_PEER_COLLISION` (peer collision guard, default enabled; `"0"`
