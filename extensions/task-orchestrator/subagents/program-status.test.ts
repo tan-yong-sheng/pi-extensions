@@ -5,9 +5,18 @@ import {
 	encodeProgramStatusText,
 	formatProgramStatus,
 	isValidProgramStatusId,
+	MAX_MSG_BYTES,
+	MAX_TITLE_BYTES,
 	programStatusId,
 	sanitizeProgramStatusText,
 } from "./program-status.ts";
+
+/** Pull one base64 field out of an emitted record and decode it. */
+function decodeField(report: string, field: string): string {
+	const match = new RegExp(`:${field}=([^:\\x1b]*)`).exec(report);
+	if (!match) throw new Error(`no ${field} in ${report}`);
+	return Buffer.from(match[1]!, "base64").toString("utf8");
+}
 
 describe("program status encoding", () => {
 	test("a working record carries state, id, app, title and msg in order", () => {
@@ -37,6 +46,33 @@ describe("program status encoding", () => {
 		expect(report).not.toContain("app=");
 		expect(report).not.toContain("title=");
 		expect(report).not.toContain("msg=");
+	});
+
+	test("the title limit is enforced at the boundary", () => {
+		// 192 bytes fits, 193 does not. The emitted field is base64, so
+		// the decoded text is what carries the limit.
+		const atLimit = formatProgramStatus({ state: "working", id: "subagents/1", title: "x".repeat(MAX_TITLE_BYTES) });
+		const overLimit = formatProgramStatus({ state: "working", id: "subagents/1", title: "x".repeat(MAX_TITLE_BYTES + 1) });
+		expect(decodeField(atLimit, "title")).toHaveLength(MAX_TITLE_BYTES);
+		expect(decodeField(overLimit, "title")).toHaveLength(MAX_TITLE_BYTES);
+	});
+
+	test("the message limit is enforced at the boundary", () => {
+		const atLimit = formatProgramStatus({ state: "working", id: "subagents/1", msg: "x".repeat(MAX_MSG_BYTES) });
+		const overLimit = formatProgramStatus({ state: "working", id: "subagents/1", msg: "x".repeat(MAX_MSG_BYTES + 1) });
+		expect(decodeField(atLimit, "msg")).toHaveLength(MAX_MSG_BYTES);
+		expect(decodeField(overLimit, "msg")).toHaveLength(MAX_MSG_BYTES);
+	});
+
+	test("a multi-byte character is never cut in half", () => {
+		// "é" is two bytes, so 192 bytes is 96 characters exactly; one
+		// more byte must drop the whole character, not half of it.
+		const title = "é".repeat(MAX_TITLE_BYTES / 2 + 1);
+		const report = formatProgramStatus({ state: "working", id: "subagents/1", title });
+		const decoded = decodeField(report, "title");
+		expect(Buffer.byteLength(decoded, "utf8")).toBe(MAX_TITLE_BYTES);
+		expect(decoded).toBe("é".repeat(MAX_TITLE_BYTES / 2));
+		expect(decoded.includes("�")).toBe(false);
 	});
 
 	test("kind is only emitted with blocked", () => {
