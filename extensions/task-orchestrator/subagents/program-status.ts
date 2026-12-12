@@ -49,8 +49,20 @@ export const MAX_ID_SEGMENT_CHARS = 32;
 export const MAX_ID_BYTES = 128;
 export const MAX_ID_DEPTH = 8;
 
-/** A record id segment: `[A-Za-z0-9_.+-]{1,32}` per the protocol. */
-const ID_SEGMENT_PATTERN = new RegExp(`^[A-Za-z0-9_.+-]{1,${MAX_ID_SEGMENT_CHARS}}$`);
+/** A record id segment: `[A-Za-z0-9_.+-]{1,32}` per the protocol.
+ *
+ * The check is an explicit character test, not a regular expression: in
+ * JavaScript `$` also matches just BEFORE a trailing line terminator, so
+ * `^[A-Za-z0-9_.+-]{1,32}$` would accept `"abc\n"`. A newline inside an
+ * id is a raw control byte in the OSC sequence, which corrupts the
+ * terminal grid. */
+function isIdSegment(segment: string): boolean {
+	if (segment.length === 0 || segment.length > MAX_ID_SEGMENT_CHARS) return false;
+	for (const char of segment) {
+		if (!/[A-Za-z0-9_.+-]/.test(char)) return false;
+	}
+	return true;
+}
 
 export type ProgramStatusFields = {
 	state: ProgramStatusState;
@@ -95,7 +107,7 @@ export function isValidProgramStatusId(id: string): boolean {
 	if (Buffer.byteLength(id, "utf8") > MAX_ID_BYTES) return false;
 	const segments = id.split("/");
 	if (segments.length > MAX_ID_DEPTH) return false;
-	return segments.every((segment) => ID_SEGMENT_PATTERN.test(segment));
+	return segments.every(isIdSegment);
 }
 
 /** Build the record id for one child run.
@@ -113,7 +125,7 @@ export function isValidProgramStatusId(id: string): boolean {
  * valid id, so building it here would only move the failure to the
  * encoder, which throws. */
 export function programStatusId(runKey: string): string | undefined {
-	if (!ID_SEGMENT_PATTERN.test(runKey)) return undefined;
+	if (!isIdSegment(runKey)) return undefined;
 	return `${PROGRAM_STATUS_ROOT}/${runKey}`;
 }
 

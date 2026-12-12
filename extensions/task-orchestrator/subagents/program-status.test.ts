@@ -139,4 +139,14 @@ describe("program status encoding", () => {
 		expect(programStatusId("x".repeat(33))).toBeUndefined();
 		expect(programStatusId("x".repeat(32))).toBe("subagents/" + "x".repeat(32));
 	});
+
+	test("a run key with a line terminator is refused", () => {
+		// In JavaScript `$` also matches just before a trailing line
+		// terminator, so an id built with `^...$` would accept "abc\n" and
+		// put a raw newline inside the OSC sequence.
+		expect(programStatusId("abc\n")).toBeUndefined();
+		expect(programStatusId("abc\r")).toBeUndefined();
+		expect(isValidProgramStatusId("subagents/abc\n")).toBe(false);
+		expect(isValidProgramStatusId("subagents/abc\r")).toBe(false);
+	});
 });
