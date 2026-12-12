@@ -372,4 +372,36 @@ describe("program status reporter", () => {
 		expect(written.length).toBe(2);
 		expect(written[1]).toBe(written[0]);
 	});
+
+	test("a restore sync does not latch the history baseline", () => {
+		// The wipe handler re-syncs the last known snapshot, which is not a
+		// fresh look at the daemon. If it latched the baseline, an EMPTY
+		// restore would take the baseline and the next real poll would
+		// flash the previous session's finished runs.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([], { keepBaseline: true });
+		rep.sync([{ numericId: 7, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+	});
+
+	test("a reset makes the next snapshot the baseline again", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 7, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+		// 8 was never in the baseline, so its outcome is worth reporting.
+		rep.sync([
+			{ numericId: 7, state: "done", result: "success" },
+			{ numericId: 8, state: "done", result: "success" },
+		]);
+		expect(written.length).toBe(1);
+		rep.reset();
+		// A new session: the finished runs of the old session are history
+		// for the new one, so they are not flashed. Without the reset the
+		// old baseline {7} would leave 8 reportable and the old record
+		// would be cleared, and the count would grow.
+		rep.sync([{ numericId: 8, state: "done", result: "success" }]);
+		expect(written.length).toBe(1);
+	});
 });
