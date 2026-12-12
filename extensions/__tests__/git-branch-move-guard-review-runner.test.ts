@@ -57,7 +57,7 @@ describe("the registered handler — the branch lookup honours an injected runne
           ? { code: 0, stdout: "refs/heads/main\n", stderr: "" }
           : { code: 1, stdout: "", stderr: "" },
       );
-    protectBranchSwitching(pi as never, () => [], runGit as never);
+    protectBranchSwitching(pi as never, () => ({ status: "ok", records: [] }), runGit as never);
 
     const decision = await handler?.(
       { toolName: "bash", input: { command: "git switch feature-task" } },
@@ -108,7 +108,7 @@ describe("the registered handler — a same-named tag does not unprotect a branc
         if (name === "tool_call") handler = h;
       },
     };
-    protectBranchSwitching(pi as never, () => []);
+    protectBranchSwitching(pi as never, () => ({ status: "ok", records: [] }));
     const decision = await handler?.(
       { toolName: "bash", input: { command: "git switch feature-task" } },
       { cwd: repo },

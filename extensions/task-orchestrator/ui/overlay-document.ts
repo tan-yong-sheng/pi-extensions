@@ -293,6 +293,12 @@ export interface DocumentCursorState {
  * along. Otherwise the cursor keeps the row its id still names, falling back
  * to the nearest data row of the last index. Either way the result is snapped
  * off a section header (3A).
+ *
+ * The cursor can land on a row without a key press (first render, a poll
+ * that moved it, an empty task list), so the caller maps an actionable row
+ * onto the semantic selection fields (a section row selects nothing); a
+ * dropped row clamps the cursor instead of leaving the selection on a row
+ * that no longer exists.
  */
 export function reconcileDocumentCursor(
 	rows: readonly DocRow[],

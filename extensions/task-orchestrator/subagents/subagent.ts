@@ -1,17 +1,8 @@
 /**
- * Subagent helper for task-orchestrator - shares Pueue mechanism exactly.
- *
- * Zero-config built-ins (scout, explore=alias, planner, reviewer, worker, general-purpose=alias)
- * with model:undefined=inherit. Filesystem agents override builtins.
- * Single-mode only (parallel/chain removed - modern LLMs do parallel tool calls natively).
- * Blocking agents (scout, explore, planner) run foreground inline;
- * all others run background via Pueue sharing task-orchestrator sessionGroups
- * (pi-bg-tasks-s-<hash16>), so tasks survive /reload but stop on /new+shutdown,
- * and appear together with shell tasks in /tasks. Execution mode is decided
- * by resolveExecutionMode — see that function, not this comment, for the
- * precedence rule. Foreground is also
- * the fallback if Pueue is missing (warns with https://github.com/Nukesor/pueue URL).
- * Uses JSON mode to capture structured output from subagents.
+ * Subagent dispatch for task-orchestrator: registers the built-in agents and
+ * commands, resolves execution mode (foreground inline vs background via
+ * Pueue), and owns the runner's control-inbox plumbing. Callers learn the
+ * registered surface; runner mechanics and JSON-mode capture stay inside.
  */
 
 import { spawn } from "node:child_process";
@@ -40,7 +31,7 @@ import { shellQuote } from "../../lib/shell-quote.ts";
 import { getPueueBin, runPueue } from "../backend/pueue-process.ts";
 import { ensureGroupAndRun, sessionGroups } from "../backend/session-groups.ts";
 
-import { getRunnerInvocation, resolveRunnerRuntime, type RunnerRuntimeOptions } from "./runner-invocation.ts";
+import { getRunnerInvocation, resolveRunnerRuntime, type RunnerInvocation, type RunnerRuntimeOptions } from "./runner-invocation.ts";
 import { ensureRunnerSdkLinks } from "./runner-sdk.ts";
 import { recordForegroundUsage } from "./subagent-usage-recorder.ts";
 import { parseCompletionMode, MAX_TASK_PREVIEW, taskMetadata, type DispatchWake } from "../model/task-label.ts";
@@ -67,8 +58,6 @@ import { makeWorktreeRunners } from "../dispatch/worktree-lifecycle.ts";
 import { bgTasksTmpDir, displayId } from "../model/task-state.ts";
 import { stripTerminalEscapes } from "../ui/terminal-escapes.ts";
 
-
-// ── Inlined from agents.ts (single-file trim, per pi-token-trimmer) ──
 export type AgentScope = "user" | "project" | "both";
 
 export interface AgentConfig {
@@ -127,15 +116,15 @@ function loadAgentsFromDir(dir: string, source: "user" | "project"): AgentConfig
 		if (typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string") {
 			continue;
 		}
+		const strictBlockingFlag = typeof frontmatter.blocking === "boolean" ? frontmatter.blocking : undefined;
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
-			// Strict booleans only: YAML coerces `blocking: yes` / `1` /
-			// `"true"` to string/number, which are ignored (same fail-safe
-			// shape as the `model` line above) so a typo never flips mode.
-			...(typeof frontmatter.blocking === "boolean" ? { blocking: frontmatter.blocking } : {}),
+			// YAML coerces `blocking: yes` / `1` / `"true"` to string/number; only a
+			// real boolean counts as a flag.
+			...(strictBlockingFlag !== undefined ? { blocking: strictBlockingFlag } : {}),
 			systemPrompt: body,
 			source,
 			filePath,
@@ -191,7 +180,7 @@ const BUILTIN_AGENTS: AgentConfig[] = [
 		description: "Code review specialist for quality and security analysis",
 		tools: ["read", "grep", "find", "ls", "bash"],
 		model: undefined,
-		// No blocking flag: stays background — review output is typically consumed async, and the read-only bash discipline pairs with queued inspection.
+		blocking: false,
 		systemPrompt: "You are a senior code reviewer. Analyze code for quality, security, and maintainability.\n\nBash is for read-only commands only: `git diff`, `git log`, `git show`. Do NOT modify files or run builds.\nAssume tool permissions are not perfectly enforceable; keep all bash usage strictly read-only.\n\nStrategy:\n1. Run `git diff` to see recent changes (if applicable)\n2. Read the modified files\n3. Check for bugs, security issues, code smells\n\nOutput format:\n\n## Files Reviewed\n- `path/to/file.ts` (lines X-Y)\n\n## Critical (must fix)\n- `file.ts:42` - Issue description\n\n## Warnings (should fix)\n- `file.ts:100` - Issue description\n\n## Suggestions (consider)\n- `file.ts:150` - Improvement idea\n\n## Summary\nOverall assessment in 2-3 sentences.\n\nBe specific with file paths and line numbers.",
 		source: "builtin" as const,
 		filePath: "<builtin:reviewer>",
@@ -242,7 +231,6 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 	return { agents: Array.from(agentMap.values()), projectAgentsDir };
 }
 
-// ── Shared helpers (single-mode only; parallel/chain removed) ──
 export const COLLAPSED_ITEM_COUNT = 10;
 
 /**
@@ -265,19 +253,7 @@ export function resolveExecutionMode(
 	return agent.blocking ? "foreground" : "background";
 }
 
-/**
- * Shared docs block (ticket #6, research item C): when `after:` + tail
- * applies versus plain parallel dispatch, the fan-in aggregate recipe,
- * and solutionSpace-as-open-endedness scoping. Appended verbatim to both
- * tool descriptions (subagent + bg_task) — docs only, zero production
- * behavior. Wording tracks the shipped #4 (blocking agents run inline,
- * explicit background flag wins) and #5 (agent:// is a registry-free
- * addressing alias, never a join token) behavior.
- *
- * Ticket #7 adds the chain-only silent rule: standalone `silent` (no
- * `after:` deps) is refused at plan time — silent is for chain middles
- * only, no confirmation param exists to bypass it.
- */
+/** Shared docs block appended verbatim to both tool descriptions. */
 export const DISPATCH_GUIDANCE = [
 	"Ordering: use after: + tail only when order or aggregation requires it — steps that must run in order (build→test→review), sequences that must survive /reload (overnight pipeline), or aggregating N parallel results into one summary. Plain parallel work needs no after:: native parallel tool calls already fan out.",
 	"after: takes numeric pueue:<n> ids only (agent:// resolves to one, never a join token); any dep failure fails the gated links (daemon FailedDependency, zero LLM turns).",
@@ -287,25 +263,35 @@ export const DISPATCH_GUIDANCE = [
 	"Chain-only silent: onCompletion silent with no after: deps is refused at plan time — silent is for chain middles only. Re-dispatch with onCompletion:follow-up to be woken.",
 ].join(" ");
 
-/**
- * Shared chains++ guideline (C4): the ordering/fan-in rule both tools
- * teach, stated once. Each tool keeps its own example tail inline
- * (scout summarizer vs silent links); the shared core — link order,
- * fan-in shape, pull-on-demand context, after-only-when-needed — lives
- * here, pinned verbatim in docs-rendering.test.ts like DISPATCH_GUIDANCE.
- */
+/** Shared chains++ guideline. */
 export const CHAIN_GUIDELINE =
 	'Ordered sequences (chains++): dispatch each link with after:"pueue:<n>" pointing at its deps; pass onCompletion silent on every link except the last, which omits onCompletion (default follow-up) and wakes once with the full <task-N> ancestry. Fan-in: N silent chain-middle links + one follow-up link with after:"pueue:1, pueue:2" aggregates.';
 
-/**
- * Effective execution mode for the call card (display-only): a thin
- * adapter over resolveExecutionMode (C2) — the precedence chain lives
- * exactly once, in that function. The card gathers the inputs the rule
- * needs (explicit flag from args, inline match from args, builtin flag
- * via discovery) and maps the result to display vocabulary at the edge
- * (C2 Q2a: foreground → [inline], background → [background]). Unknown
- * names and filesystem misses resolve background, matching dispatch.
- */
+/** Which approval gates a dispatch needs, in order: project-local agents in
+ * an untrusted project first, then inline (model-supplied) agents. */
+function requiresConfirmation(
+	agent: AgentConfig | undefined,
+	options: { projectScope: boolean; projectTrusted: boolean },
+): { project: boolean; inline: boolean } {
+	if (options.projectTrusted) return { project: false, inline: false };
+	const shadowed = (agent as unknown as Record<string, unknown> | undefined)?.__shadowedProject !== undefined;
+	return {
+		project: options.projectScope && (agent?.source === "project" || shadowed),
+		inline: agent?.source === "inline",
+	};
+}
+
+/** A name-matching inline definition is authoritative: false (not undefined)
+ * when its `blocking` is not true, so the call card never defers to a
+ * filesystem builtin of the same name. */
+function inlineBlockingFor(agentName: string, args: { agentInline?: unknown }): boolean | undefined {
+	const inline = args.agentInline;
+	if (!inline || typeof inline !== "object" || (inline as { name?: unknown }).name !== agentName) return undefined;
+	return (inline as { blocking?: unknown }).blocking === true;
+}
+
+/** Display-only effective mode for the call card; a thin adapter over
+ * resolveExecutionMode that defers to the builtin agent's `blocking` flag. */
 export function resolveCallMode(
 	agentName: string,
 	args: { background?: unknown; agent?: unknown; agentInline?: { name?: unknown; blocking?: unknown } },
@@ -313,17 +299,8 @@ export function resolveCallMode(
 	cwd: string | undefined,
 ): "inline" | "background" {
 	const background = typeof args.background === "boolean" ? args.background : undefined;
-	const inline = args.agentInline;
-	// A name-matching inline definition is authoritative (false, not
-	// undefined, when its `blocking` isn't true): execute() runs the
-	// inline config itself, whose missing flag means background — so the
-	// card must not defer to the filesystem builtin of the same name.
-	const inlineBlocking = inline && typeof inline === "object" && inline.name === agentName
-		? inline.blocking === true
-		: undefined;
+	const inlineBlocking = inlineBlockingFor(agentName, args);
 	if (!agentName || agentName === "...") {
-		// Placeholder card: no lookup — route through the rule so the
-		// mapping lives once (re-rate catch: was hand-mapped here).
 		return resolveExecutionMode({ blocking: undefined }, background) === "foreground" ? "inline" : "background";
 	}
 	let blocking: boolean | undefined;
@@ -436,12 +413,6 @@ export async function writePromptToTempFilePersistent(agentName: string, prompt:
 	return { dir: tmpDir, filePath };
 }
 
-/** The delivery host used by the control channel.
- *
- * The store is FILE-backed (delivery/delivery.ts writes pending-<hash>.json),
- * so a second instance reads what the dispatch path wrote. That is why the
- * `subagent` tool can resolve a task's controlInbox without sharing a
- * singleton with index.ts. */
 const inboxDeliveryStore = processDelivery();
 function inboxDelivery() {
 	return inboxDeliveryStore;
@@ -466,8 +437,6 @@ export function resolveInboxTargetId(value: string, tasks: PueueTask[]): number 
 	return null;
 }
 
-/** Read a task's pueue log lines. Used to wait for the runner's outcome
- * line after a steer or follow-up request. */
 async function readSubagentLog(numericId: number): Promise<string> {
 	try {
 		const logResult = await runPueue(["log", "--json", "--lines", "200", String(numericId)], undefined);
@@ -475,8 +444,6 @@ async function readSubagentLog(numericId: number): Promise<string> {
 		const logs = JSON.parse(logResult.stdout) as Record<string, { output?: string }>;
 		return logs[String(numericId)]?.output ?? "";
 	} catch {
-		// A log-read failure must not escape after the request has already
-		// been committed — the poll loop treats "" as "no outcome line yet".
 		return "";
 	}
 }
@@ -518,10 +485,6 @@ export interface DispatchDefaults {
 	thinkingLevel?: ThinkingLevel;
 }
 
-// Validate an LLM-supplied model override against `pi --list-models`.
-// Returns canonical `provider/model` on success, `{ error }` on unknown
-// model with candidates, or `{}` to proceed as-is when the catalog
-// lookup itself fails (offline/slow) so dispatch is never blocked.
 async function resolveSubagentModel(
 	override: string,
 	signal: AbortSignal | undefined,
@@ -587,7 +550,6 @@ async function resolveSubagentModel(
 	}
 	const suffix = rows.filter((full) => full.endsWith(`/${query}`));
 	if (suffix.length === 1) return { model: suffix[0] };
-	// Single fuzzy row from pi itself is a safe resolve; otherwise ask.
 	if (rows.length === 1) return { model: rows[0] };
 	return { error: `Unknown model "${query}". Did you mean one of: ${rows.slice(0, 8).join(", ")}? Set params.model to an exact provider/model, or omit model to inherit.` };
 }
@@ -605,6 +567,13 @@ export function childToolSelection(tools: readonly string[] | undefined): string
 	const merged = [...tools];
 	if (!merged.includes("peer")) merged.push("peer");
 	return merged;
+}
+
+/** Abort is a failure result, not an exception: a SIGTERM'd child closes
+ * with a null code and emits no stopReason, so both are stamped here. */
+function markAborted(result: SingleResult, exitCode: number): void {
+	result.stopReason = "aborted";
+	result.exitCode = exitCode === 0 ? 1 : exitCode;
 }
 
 export async function runSingleAgent(
@@ -637,9 +606,6 @@ export async function runSingleAgent(
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
 	const model = overrideModel ?? agent.model ?? dispatchDefaults.model;
 	if (model) args.push("--model", model);
-	// Thinking inheritance: explicit override wins, else parent
-	// thinkingLevel when set, else per-agent minimal/low. Matches
-	// runSingleAgentBackground and the tool's inherit contract.
 	const perAgentThinking = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
 	const thinking = overrideThinkingLevel ?? dispatchDefaults.thinkingLevel ?? perAgentThinking;
 	if (thinking) args.push("--thinking", thinking);
@@ -673,9 +639,6 @@ export async function runSingleAgent(
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);
 		}
-		// Foreground path: no ancestry prefix — runSingleAgent spawns `pi`
-		// directly. Mid-chain context is pull-on-demand via bg_task
-		// log/status; the tail push delivers full ancestry at completion.
 		args.push(`Task: ${task}`);
 		let wasAborted = false;
 		const exitCode = await new Promise<number>((resolve) => {
@@ -748,18 +711,7 @@ export async function runSingleAgent(
 			}
 		});
 		currentResult.exitCode = exitCode;
-		if (wasAborted) {
-			// Abort is a failure, not an exception. The one caller has no
-			// try/catch, so throwing here escaped execute() entirely while every
-			// other failure returns { isError: true }.
-			//
-			// The stamp is required, not decoration: a SIGTERM'd process closes
-			// with a null code, so `resolve(code ?? 0)` reports exitCode 0, and a
-			// process killed mid-stream never emits a stopReason. Without both,
-			// isFailedResult() would report an aborted subagent as a success.
-			currentResult.stopReason = "aborted";
-			currentResult.exitCode = exitCode === 0 ? 1 : exitCode;
-		}
+		if (wasAborted) markAborted(currentResult, exitCode);
 		return currentResult;
 	} finally {
 		if (tmpPromptPath)
@@ -846,6 +798,35 @@ export const SubagentParams = Type.Object({
 	),
 });
 
+/** Whether this caller runs inline when the background queue fails. A
+ * subtask caller cannot: an inline run would resume nothing and would run the
+ * task in the user's own session instead of the detached child it asked for. */
+function canInlineFallback(options: { sessionFile?: string; noInlineFallback?: boolean } | undefined): boolean {
+	return !options?.sessionFile && !options?.noInlineFallback;
+}
+
+/** A plan refusal must not degrade to a foreground run — that would silently
+ * turn a refused dispatch into an inline one. */
+function refusePlan(reason: string): { background: false; refused: string } {
+	return { background: false, refused: reason };
+}
+
+/** Map a failed dispatch: a plan refusal stays a refusal, anything else
+ * degrades to a foreground run. */
+function outcomeToFallback(outcome: { duplicateReason: string }):
+	| { background: false; fallbackReason: string }
+	| { background: false; refused: string } {
+	return outcome.duplicateReason.startsWith("bg_task refused: ")
+		? refusePlan(outcome.duplicateReason)
+		: { background: false, fallbackReason: outcome.duplicateReason };
+}
+
+/** #105: the dispatched child is the runner, never a `pi --mode json -p` CLI
+ * call; the runtime decides which interpreter runs it. */
+function runnerCommand(args: string[], runtime: string): RunnerInvocation {
+	return getRunnerInvocation(args, { runtime });
+}
+
 export async function runSingleAgentBackground(
 	defaultCwd: string,
 	dispatchDefaults: DispatchDefaults,
@@ -864,20 +845,11 @@ export async function runSingleAgentBackground(
 > {
 	const agent = agents.find((a) => a.name === agentName);
 	if (!agent) return { background: false, fallbackReason: `Unknown agent "${agentName}"` };
-	// Does this caller actually run inline when the background queue fails?
-	// The subagent tool call does; subtask callers do not — an inline run
-	// cannot resume the fork, and it would run the task in the user's own
-	// session rather than the detached child they asked for. This grounds the
-	// "no promise, no double warning" rule in both failure branches below.
-	const inlineFallback = !options?.sessionFile && !options?.noInlineFallback;
+	const inlineFallback = canInlineFallback(options);
 	const pueueBin = getPueueBin();
 	if (!pueueBin) {
 		const hint = "Install Pueue from https://github.com/Nukesor/pueue, then ensure both `pueue` and `pueued` are on PATH.";
-		// This reason is echoed verbatim by whichever caller reports the failure.
-		// Callers without an inline fallback must not promise one.
 		const msg = `Pueue not found — ${hint} ${inlineFallback ? "Running foreground instead." : "Nothing was queued."}`;
-		// Only a caller that will actually run inline warns here; the subtask
-		// caller reports its refusal itself, and warning twice is noise.
 		if (inlineFallback) {
 			try {
 				ctx.ui.notify(msg, "warning");
@@ -886,30 +858,11 @@ export async function runSingleAgentBackground(
 		return { background: false, fallbackReason: msg };
 	}
 	const effectiveModel = overrideModel ?? agent.model ?? dispatchDefaults.model;
-	// #115: the runtime is resolved BEFORE the first side effect, so a host
-	// with no JS runtime refuses the dispatch without leaving an orphaned
-	// prompt file behind. The resolution is a pure lookup; nothing is
-	// queued and nothing is spawned.
-	//
-	// The refusal is DELIBERATELY hard, unlike the pueue-missing branch
-	// above, which degrades to a foreground run when this caller can do
-	// that. Two reasons for the difference:
-	//  - A missing pueue is a queue problem: the work itself can run
-	//    inline, so degrading loses only the queue options.
-	//  - A missing JS runtime means the runner script cannot execute AT
-	//    ALL. The foreground path does not use the runner script, so
-	//    degrading would be technically possible — but it would silently
-	//    change what the caller asked for (a detached child with a live
-	//    control inbox) into an inline run, and the caller would have no
-	//    way to tell. The user asked for "refuse at dispatch", so the
-	//    refusal stands and the message names the foreground path.
-	// One seam, not two: runtimeOptions is the same object
-	// runner-invocation.ts already exposes, so the tests inject through
-	// the module that owns the fact rather than through a bespoke
-	// closure here.
+	// #115: resolve the runner's runtime before the first side effect so a
+	// host with no JS runtime refuses without an orphaned prompt file.
 	const resolution = resolveRunnerRuntime(options?.runtimeOptions ?? {});
 	if (!resolution.ok) {
-		return { background: false, refused: resolution.reason };
+		return refusePlan(resolution.reason);
 	}
 	const args: string[] = ["--mode", "json", "-p", ...subtaskSessionArgs(options?.sessionFile)];
 	const perAgentThinkingBg = (agent.name === "scout" || agent.name === "explore" || agent.name === "planner" ? "minimal" : "low") as ThinkingLevel;
@@ -924,23 +877,10 @@ export async function runSingleAgentBackground(
 		promptFile = tmp.filePath;
 		args.push("--append-system-prompt", promptFile);
 	}
-	// chains++ (Step 1): dispatch-time chain-input prefix deleted. Mid-chain
-	// context is pull-on-demand via bg_task log/status (the documented
-	// convention) — the tail push still delivers full ancestry at
-	// completion. The task passes through unprefixed.
 	args.push(`Task: ${task}`);
-	// #105: the dispatched child is the runner, not a `pi --mode json -p`
-	// CLI call — identical argv, runner script under the same runtime,
-	// unchanged PTY wrapper. The runner gives the child a live control
-	// inbox, so action=steer / action=followup can reach it mid-run.
-	//
-	// The runtime was resolved above, before any side effect, so this
-	// cannot fail: getRunnerInvocation gets the resolved runtime as a
-	// parameter and reports the refusal only if it is missing, which the
-	// check above already handled.
-	const invocation = getRunnerInvocation(args, { runtime: resolution.runtime });
+	const invocation = runnerCommand(args, resolution.runtime);
 	if (!invocation.ok) {
-		return { background: false, refused: invocation.reason };
+		return refusePlan(invocation.reason);
 	}
 	// Pi loads this extension through jiti with the host SDK aliased in
 	// memory, so the host resolves `@earendil-works/*` with no node_modules
@@ -957,10 +897,6 @@ export async function runSingleAgentBackground(
 	// from the dev checkout or the npm peer copy and no alias was needed.
 	const sdkLinks = ensureRunnerSdkLinks();
 	if (!sdkLinks.ok && process.env.PI_MANAGED_INSTALL_ROOT) {
-		// Best-effort, like the pueue-missing warning above: a notify that
-		// throws (a harness without a UI, or a broken one) must not abort the
-		// dispatch the warning is only describing. `reason` is already
-		// stripped and folded to one line where runner-sdk.ts builds it.
 		try {
 			ctx.ui.notify(
 				`Could not alias the Pi SDK for the runner child (${sdkLinks.reason ?? "unknown reason"}). The child may fail with ERR_MODULE_NOT_FOUND.`,
@@ -976,10 +912,6 @@ export async function runSingleAgentBackground(
 	const taskPreview = stripTerminalEscapes(task.length > MAX_TASK_PREVIEW ? `${task.slice(0, MAX_TASK_PREVIEW)}...` : task);
 	const modelForLabel = (effectiveModel || "").slice(0, 60).replace(/;/g, ",");
 	const thinkingForLabel = (effectiveThinking || "").replace(/;/g, ",");
-	// Shared dispatch (C3): subagent path crosses the same dispatchTask
-	// interface as bg_task start. Extra label segments carry the agent
-	// identity; post-add sequence runs through injected runners bound to
-	// the host shims — static import, no index.ts edge, no cycle.
 	const runners: DispatchRunners = {
 		pueueAdd: (addArgs, sig) => runPueue(addArgs, sig),
 		pueueStart: (id, sig) => runPueue(["start", String(id)], sig),
@@ -987,11 +919,6 @@ export async function runSingleAgentBackground(
 		// #98: inject PI_AGENT_INBOX while the task is Stashed, before start.
 		pueueEnvSet: (id, key, value, sig) => runPueue(["env", "set", String(id), key, value], sig),
 		groupRun: (groupName, operation, sig) => ensureGroupAndRun(groupName, operation, sig),
-		// U6 (Phase 2c, R6): the subagent path reads the same live daemon
-		// snapshot the bg_task path reads — via task-ops/task-state/pueue
-		// statics, never index.ts (C3 cycle ban holds). Previously stubbed
-		// empty, which would have blinded the holder block exactly where
-		// file-writing agents need it most (red-team finding).
 		listSessionTasks: async (sid, groups, sig) => {
 			try {
 				const states = await Promise.all(groups.map((g) => statusSnapshot(sig, g)));
@@ -1006,8 +933,6 @@ export async function runSingleAgentBackground(
 		markQueued: (sid, id) => markTaskQueued(sid, id, "queued"),
 		noteDispatched: () => noteTaskDispatched(),
 		noteDispatch: (sid, id, entry) => {
-			// Keep the run's name addressable after its definition is gone
-			// (inline agent, deleted or renamed file) — see run-names.ts.
 			recordRunName(sid, entry.subagentAgent);
 			noteDispatch(sid, id, entry);
 		},
@@ -1043,8 +968,6 @@ export async function runSingleAgentBackground(
 		});
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		// Only a caller that will actually run inline warns here; the subtask
-		// caller reports its refusal itself, and warning twice is noise.
 		if (inlineFallback) {
 			try {
 				ctx.ui.notify(`Pueue add failed — ${msg}. Running foreground instead.`, "warning");
@@ -1052,25 +975,12 @@ export async function runSingleAgentBackground(
 		}
 		return { background: false, fallbackReason: msg };
 	}
-	if (!outcome.ok) {
-		// Plan refusals must NOT degrade to foreground — that would
-		// silently convert a refused dispatch into an inline run
-		// (bypass-by-fallback). Surface as a refusal result; the
-		// execute layer renders it isError. Only the duplicate-race
-		// path degrades (subagent path never races the tool_call hook
-		// — unreachable by construction).
-		if (outcome.duplicateReason.startsWith("bg_task refused: ")) {
-			return { background: false, refused: outcome.duplicateReason };
-		}
-		return { background: false, fallbackReason: outcome.duplicateReason };
-	}
+	if (!outcome.ok) return outcomeToFallback(outcome);
 	const numericId = outcome.numericId;
-	// chains++: no chain id/note rides the queued text — the daemon id in
-	// `after:"pueue:<n>"` is the only join token, read from the receipt.
+	// `after:` deps are pueue ids only; the daemon id in the receipt is the
+	// join token.
 	return { background: true, taskId: displayId(numericId), group, command: shellCmd, agentSource: agent.source };
 }
-
-// ── /subtask: fork the current conversation into a background child ──
 
 /** CLI session flags: resume a supplied fork, else start blank. */
 export function subtaskSessionArgs(sessionFile?: string): string[] {
@@ -1117,14 +1027,10 @@ export function resolveSubtaskSession(parent: {
 }): SubtaskSessionPlan {
 	const leafId = parent.getLeafId();
 	if (!leafId) {
-		// No conversation: nothing to carry over, so the child starts blank.
-		// Checked before anything file-based — a fresh session may or may not
-		// have a file on disk, and both degrade the same way.
 		return { mode: "blank", note: "this session has no conversation yet" };
 	}
-	// A conversation exists, so the fork needs its persisted file.
-	const parentSessionFile = parent.getSessionFile();
-	if (!parentSessionFile || !fs.existsSync(parentSessionFile)) {
+	const persistedFile = parent.getSessionFile();
+	if (!persistedFile || !fs.existsSync(persistedFile)) {
 		// A missing path or a deleted file both mean the conversation is not on
 		// disk. `getSessionFile()` returns a path after a file is deleted, so
 		// without the `existsSync` the SDK failure surfaces as a misleading
@@ -1135,11 +1041,11 @@ export function resolveSubtaskSession(parent: {
 	}
 	try {
 		const forksDir = path.join(
-			path.dirname(parentSessionFile),
-			path.basename(parentSessionFile, ".jsonl"),
+			path.dirname(persistedFile),
+			path.basename(persistedFile, ".jsonl"),
 			"forks",
 		);
-		const source = SessionManager.open(parentSessionFile, forksDir);
+		const source = SessionManager.open(persistedFile, forksDir);
 		const sessionFile = source.createBranchedSession(leafId);
 		if (!sessionFile) return { mode: "refused", reason: "could not create a forked session." };
 		return { mode: "fork", sessionFile };
@@ -1149,17 +1055,6 @@ export function resolveSubtaskSession(parent: {
 	}
 }
 
-/**
- * Register the human-triggered `/subtask` command: fork the current
- * conversation, hand the task to a background child, and let the standard
- * delivery path return the result to this session. When the session has no
- * conversation yet the fork degrades to a blank child; when a conversation's
- * persisted file is missing, it refuses instead of silently dropping context.
- *
- * The dispatch waits only for the pueue enqueue, never for the child, so the
- * main agent keeps running. Nothing here is model-callable — the point is that
- * the user fires it.
- */
 export function registerSubtaskCommand(pi: ExtensionAPI): void {
 	if (typeof pi.registerCommand !== "function") return;
 	pi.registerCommand("subtask", {
@@ -1191,8 +1086,6 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 				thinkingLevel: ctx.thinkingLevel,
 			};
-			// A blank plan passes no sessionFile: `subtaskSessionArgs` then gives
-			// the child `--no-session`, and both plans refuse the same way.
 			const outcome = await runSingleAgentBackground(
 				ctx.cwd,
 				dispatchDefaults,
@@ -1215,9 +1108,6 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 			} else {
 				const why = "refused" in outcome ? outcome.refused : outcome.fallbackReason;
 				ctx.ui.notify(`/subtask did not start: ${why}`, "warning");
-				// Nothing will consume this fork, and nothing GCs the forks
-				// directory, so drop it rather than leave an orphan behind. A
-				// blank plan created no fork, so there is nothing to drop.
 				if (plan.mode === "fork") {
 					try {
 						fs.rmSync(plan.sessionFile, { force: true });
@@ -1228,7 +1118,6 @@ export function registerSubtaskCommand(pi: ExtensionAPI): void {
 	});
 }
 
-// ── Registration helper called from task-orchestrator/index.ts ──
 export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 	pi.registerTool({
 		name: "subagent",
@@ -1270,11 +1159,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				projectAgentsDir: discovery.projectAgentsDir,
 				results,
 			});
-			// Control channel. When id= is set, this call talks to an
-			// ALREADY-DISPATCHED background subagent instead of dispatching
-			// a new one. The inbox exists only for subagents, so this is
-			// where steering belongs — bg_task keeps only a read-only
-			// fallback for subagents dispatched elsewhere (spec req. 44).
 			const inboxId = controlTargetId(params);
 			if (inboxId) {
 				const parsed = parseInboxOp(typeof params.op === "string" ? params.op : undefined);
@@ -1329,8 +1213,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 					...runNamesForSession(sessionId),
 				])];
 				const mayNameRun = isRunReference(inboxId) || couldBeRunStem(inboxId, agentNames);
-				// Task discovery is best-effort: a task reference that cannot
-				// be checked is reported as unlisted, never as missing.
 				let tasks: PueueTask[] = [];
 				let tasksUnavailable = false;
 				let groupName = "default";
@@ -1351,8 +1233,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				};
 				const route = routePeerControlTarget(inboxId, participants);
 				if (route.kind !== "subagent") {
-					// The session case already ran above, so this is a target
-					// that names nothing: refuse and name the valid forms.
 					return {
 						content: [{ type: "text", text: peerControlRefusal(inboxId, route) }],
 						details: makeDetails([]),
@@ -1393,10 +1273,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 			if (typeof params.task !== "string" || params.task.trim() === "") {
 				return { content: [{ type: "text", text: "task= is required when dispatching a subagent." }], details: makeDetails([]), isError: true };
 			}
-			// Phase 1 catalog: ephemeral inline agent JSON. Validated by the
-			// agent-inline.ts gate (single validator Phase 2 .md also maps
-			// through); no agent definition file needed. params.model overrides
-			// the inline JSON model; params.agent is optional in that case.
 			const inlineRaw = (params as { agentInline?: unknown }).agentInline;
 			if (inlineRaw !== undefined) {
 				const { createAgentFromJson } = await import("./agent-inline.ts");
@@ -1404,11 +1280,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 				if ("error" in created) {
 					return { content: [{ type: "text", text: created.error }], details: makeDetails([]), isError: true };
 				}
-				// Inline wins on name collision: the ephemeral config is
-				// resolved first by both run paths below. If the name shadows
-				// a project agent, the existing project-agent gate still applies
-				// before running: we keep the shadowed entry visible for 
-				// approval by not discarding it yet — checked below.
 				const shadowedProject = agents.find((a) => a.name === created.name && a.source === "project");
 				agents.unshift({
 					name: created.name,
@@ -1420,64 +1291,35 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 					source: "inline",
 					filePath: created.filePath,
 				});
-				// Attach shadow marker for the project gate: inline reusing a
-				// project name must not silently bypass confirmProjectAgents.
 				if (shadowedProject) (agents[0] as unknown as Record<string, unknown>).__shadowedProject = shadowedProject;
-				// Ambiguous combination: a non-empty `agent` naming someone
-				// else while `agentInline` defines an ephemeral agent. Reject
-				// loudly (isError) rather than silently dispatching the
-				// named agent and dropping the inline definition + model.
 				if (typeof params.agent === "string" && params.agent && params.agent !== created.name) {
 					return { content: [{ type: "text", text: `agent "${params.agent}" does not match agentInline.name "${created.name}" — pass one or the other, or make them agree.` }], details: makeDetails([]), isError: true };
 				}
 				(params as { agent?: string }).agent = created.name;
-				// Inline prompts/tools are model-supplied: confirm in untrusted
-				// projects like project-local agents (the repo cannot inject
-				// this JSON directly, so medium not high).
 			}
 			if (!params.agent || !params.task) {
 				const available = agents.map((a) => `${a.name} (${a.source})`).join(", ") || "none";
 				return { content: [{ type: "text", text: `Missing agent/task. Available agents: ${available}. Or pass agentInline JSON to define an ephemeral agent.` }], details: makeDetails([]), isError: true };
 			}
-			// Untrusted project agents always need approval: params
-			// confirmProjectAgents:false is ignored unless the project is trusted
-			// (an LLM must not silently opt out of the repo-content confirm).
-			// Also covers inline shadowing a project name — the caller's
-			// confirmProjectAgents consent for project content still applies.
-			// M4: fail closed headless like the inline path below — an
-			// unapproved repo-controlled agent must never dispatch without
-			// confirmation, interactive or otherwise.
-			if ((agentScope === "project" || agentScope === "both") && !ctx.isProjectTrusted()) {
-				const agent = agents.find((a) => a.name === params.agent);
-				const isProject = agent?.source === "project" || (agent as unknown as Record<string, unknown> | undefined)?.__shadowedProject !== undefined;
-				if (isProject) {
-					if (!ctx.hasUI) return { content: [{ type: "text", text: "Project-local agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
-					const dir = discovery.projectAgentsDir ?? "(unknown)";
-					const ok = await ctx.ui.confirm("Run project-local agents?", `Agents: ${params.agent}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`);
-					if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
-				}
+			const projectTrusted = ctx.isProjectTrusted();
+			const gateAgent = agents.find((a) => a.name === params.agent);
+			const gates = requiresConfirmation(gateAgent, {
+				projectScope: agentScope === "project" || agentScope === "both",
+				projectTrusted,
+			});
+			if (gates.project) {
+				if (!ctx.hasUI) return { content: [{ type: "text", text: "Project-local agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
+				const dir = discovery.projectAgentsDir ?? "(unknown)";
+				const ok = await ctx.ui.confirm("Run project-local agents?", `Agents: ${params.agent}\nSource: ${dir}\n\nProject agents are repo-controlled. Only continue for trusted repositories.`);
+				if (!ok) return { content: [{ type: "text", text: "Canceled: project-local agents not approved." }], details: makeDetails([]) };
 			}
-			// Inline agents are model-supplied JSON, but repo prompt-injection
-			// can still induce the model to define arbitrary prompts/tools, so
-			// untrusted projects need the same approval gate (independent of
-			// agentScope, which only governs filesystem loading). Headless
-			// untrusted runs cannot confirm, so they are rejected outright.
-			if (!ctx.isProjectTrusted()) {
-				const inlineCheck = agents.find((a) => a.name === params.agent);
-				if (inlineCheck?.source === "inline") {
-					if (!ctx.hasUI) return { content: [{ type: "text", text: "Inline agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
-					const ok = await ctx.ui.confirm("Run inline agent?", `Agents: ${params.agent}\nSource: inline agent (prompt/tools supplied in this tool call)\n\nInline agents run custom prompts/tools. Only continue for trusted repositories.`);
-					if (!ok) return { content: [{ type: "text", text: "Canceled: inline agent not approved." }], details: makeDetails([]) };
-				}
+			if (gates.inline) {
+				if (!ctx.hasUI) return { content: [{ type: "text", text: "Inline agents require approval in untrusted projects. Re-run in an interactive session or mark the project as trusted." }], details: makeDetails([]), isError: true };
+				const ok = await ctx.ui.confirm("Run inline agent?", `Agents: ${params.agent}\nSource: inline agent (prompt/tools supplied in this tool call)\n\nInline agents run custom prompts/tools. Only continue for trusted repositories.`);
+				if (!ok) return { content: [{ type: "text", text: "Canceled: inline agent not approved." }], details: makeDetails([]) };
 			}
-			// agentInline's model is just another candidate: params.model wins,
-			// else inline JSON model, else session inheritance. resolveSubagentModel
-			// stays async + fail-open here (never inside the sync gate).
 			const inlineAgent = agents.find((a) => a.name === params.agent);
 			const inlineModelRaw = inlineAgent?.source === "inline" ? inlineAgent.model?.trim() || undefined : undefined;
-			// Blank params.model counts as absent, not an override: "" is
-			// typeof string but falsy downstream, so without this it would
-			// shadow the inline model while contributing no --model.
 			const paramsModel = typeof params.model === "string" && params.model.trim()
 				? params.model.trim()
 				: undefined;
@@ -1499,17 +1341,9 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 			}
 			const effectiveDispatchDefaults: DispatchDefaults = overrideModel ? { ...dispatchDefaults, model: overrideModel } : dispatchDefaults;
 			if (overrideThinkingLevel) effectiveDispatchDefaults.thinkingLevel = overrideThinkingLevel;
-			// Execution mode is decided by resolveExecutionMode (C2): an
-			// explicit per-call `background` flag wins, else the agent's
-			// `blocking` flag. Both run paths reused as-is.
 			const agent = agents.find((a) => a.name === params.agent);
 			const backgroundParam = typeof params.background === "boolean" ? params.background : undefined;
 			const wantsBackground = resolveExecutionMode({ blocking: agent?.blocking }, backgroundParam) === "background";
-			// Unified validation (C1): one interface for every rejection —
-			// foreground-only options on a foreground run, unconfirmed
-			// standalone silent on any run. `params` crosses whole: the
-			// validator narrows `unknown` fields itself, so no call-site
-			// projection to drift (re-rate catch: guardParams deleted).
 			if (!wantsBackground) {
 				const refusal = guardDispatch({ params, mode: "foreground", tone: "subagent" });
 				if (refusal !== undefined) {
@@ -1529,11 +1363,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 					priority: typeof params.priority === "number" ? params.priority : undefined,
 					delay: typeof params.delay === "string" ? params.delay : undefined,
 				});
-				// Background was wanted but the path fell back to foreground
-				// (no Pueue, enqueue failed): the foreground runSingleAgent
-				// spawn below honors no queue options, so the unified
-				// validator re-runs in foreground mode — a queue-configured
-				// dispatch must never silently convert into an inline run.
 				if (!bg.background) {
 					if ("refused" in bg) {
 						return { content: [{ type: "text", text: bg.refused }], details: makeDetails([]), isError: true };
@@ -1554,10 +1383,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 						model: overrideModel ?? dispatchDefaults.model,
 					};
-					// Chain-middle note (same rule as bg_task start):
-					// background subagent path queues silent only (the
-					// plan refuses standalone), so any silent here is a
-					// chain middle — the sole deliberate shape.
 					const silentNote = composeSilentNote({ silent: params.onCompletion === "silent", tool: "subagent", taskId: bg.taskId });
 					return {
 						content: [{ type: "text", text: `Queued ${bg.taskId} [background] in group ${bg.group}.${silentNote} Use bg_task action=status id=${bg.taskId} to inspect.` }],
@@ -1583,22 +1408,12 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 			return { content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }], details: makeDetails([result]) };
 		},
 		renderCall(args: any, theme: any, context: any) {
-			// Control-channel call (id= present): the card names the target
-			// and the op, not the dispatch form. The dispatch branch below
-			// would render `agent: ...` and `model: inherit` — params a
-			// steer does not act on — and would hide the op and the message
-			// entirely, so the two call kinds were indistinguishable.
-			// The card shape lives with the op dispatch (inbox-action.ts) so
-			// it cannot drift from execute()'s notion of a control call.
 			if (controlTargetId(args) !== undefined) {
 				return new Text(renderControlCard(args, theme), 0, 0);
 			}
 			const scope: AgentScope = args.agentScope ?? "user";
 			const agentName = args.agent || args.agentInline?.name || "...";
 			const preview = args.task ? (args.task.length > 60 ? `${args.task.slice(0, 60)}...` : args.task) : "...";
-			// Effective mode (display-only): resolveCallMode is a thin
-			// adapter over resolveExecutionMode — the card shows the mode
-			// the call will actually run in before execution.
 			const mode = resolveCallMode(agentName, args, scope, context?.cwd);
 			const bg = theme.fg("muted", mode === "inline" ? " [inline]" : " [background]");
 			let text = theme.fg("toolTitle", theme.bold("subagent ")) + theme.fg("accent", agentName) + theme.fg("muted", ` [${scope}]`) + bg;
@@ -1609,7 +1424,7 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 			const extraParts = [`model: ${modelText}`, `thinking: ${thinkingText}`];
 			if (typeof args.onCompletion === "string" && args.onCompletion !== "follow-up") extraParts.push(`wake: ${args.onCompletion}`);
 			if (typeof args.after === "string" && args.after) extraParts.push(`after: ${args.after.slice(0, 40)}`);
-			
+
 			if (typeof args.completionInstruction === "string" && args.completionInstruction) {
 				const short = args.completionInstruction.length > 50 ? `${args.completionInstruction.slice(0, 50)}...` : args.completionInstruction;
 				extraParts.push(`on-done: ${short}`);
@@ -1632,8 +1447,6 @@ export function registerSubagent(pi: any, peerBridge?: PeerControlBridge) {
 			const displayItems = getDisplayItems(r.messages);
 			const finalOutput = getFinalOutput(r.messages);
 			if (r.messages.length === 0 && !finalOutput) {
-				// Background queued - call card above already shows agent + params;
-				// keep result body to the single queued line (no repeated header).
 				const queuedText = result.content[0]?.type === "text" ? result.content[0].text : "(queued)";
 				return new Text(`${icon} ${theme.fg("muted", queuedText)}`, 0, 0);
 			}

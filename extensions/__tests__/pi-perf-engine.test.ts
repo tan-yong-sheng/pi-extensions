@@ -78,13 +78,13 @@ describe("TokenSpeedEngine", () => {
       engine.recordDelta("tok");
       engine.recordDelta("tok");
       engine.recordDelta("tok");
-      expect(engine.tokenCount).toBe(3);
+      expect(engine.runTokens).toBe(3);
     });
 
     it("adds provider delta when usage increases", () => {
       engine.recordDelta("tok", 5);
       engine.recordDelta("tok", 8);
-      expect(engine.tokenCount).toBe(8);
+      expect(engine.runTokens).toBe(8);
     });
 
     it("does not add 1 when providerOutput is unchanged", () => {
@@ -95,13 +95,13 @@ describe("TokenSpeedEngine", () => {
       engine.recordDelta("tok", 6);
       // Expected: 5 (first) + 0 (unchanged) + 0 (unchanged) + 1 (increased) = 6
       // Old buggy code produced 8.
-      expect(engine.tokenCount).toBe(6);
+      expect(engine.runTokens).toBe(6);
     });
 
     it("does not add when providerOutput regresses", () => {
       engine.recordDelta("tok", 10);
       engine.recordDelta("tok", 3);
-      expect(engine.tokenCount).toBe(10);
+      expect(engine.runTokens).toBe(10);
     });
 
     it("counts 1 per delta when the provider reports 0 output", () => {
@@ -109,7 +109,7 @@ describe("TokenSpeedEngine", () => {
       // usage.output to 0 and only fill it in when the response ends, so every
       // streaming delta carries providerOutput === 0.
       for (let i = 0; i < 10; i++) engine.recordDelta("tok", 0);
-      expect(engine.tokenCount).toBe(10);
+      expect(engine.runTokens).toBe(10);
     });
 
     it("keeps the estimate until the provider reports a positive count", () => {
@@ -118,13 +118,13 @@ describe("TokenSpeedEngine", () => {
       engine.recordDelta("a");
       engine.recordDelta("b");
       engine.recordDelta("c");
-      expect(engine.tokenCount).toBe(3);
+      expect(engine.runTokens).toBe(3);
       // Provider now claims 12 output tokens for this message.
       engine.recordDelta("d", 12);
-      expect(engine.tokenCount).toBe(12);
+      expect(engine.runTokens).toBe(12);
       // A later repeat of the same count must not add anything.
       engine.recordDelta("e", 12);
-      expect(engine.tokenCount).toBe(12);
+      expect(engine.runTokens).toBe(12);
     });
 
     it("reconcileTotal snaps to authoritative count", () => {
@@ -133,7 +133,7 @@ describe("TokenSpeedEngine", () => {
       // Reconcile to a different value so the snap is observable: if
       // reconcileTotal stopped snapping, the count would stay at 5.
       engine.reconcileTotal(7);
-      expect(engine.tokenCount).toBe(7);
+      expect(engine.runTokens).toBe(7);
     });
   });
 
@@ -163,7 +163,7 @@ describe("TokenSpeedEngine", () => {
       // Simulate: 2s generation, 10s tool pause, new message starts.
       advance(2000);
       engine.recordDelta("tok");
-      engine.pause();
+      engine.pauseDecodeSpan();
       advance(10000);
       engine.stop();
       engine.start(); // clears _events
@@ -220,7 +220,7 @@ describe("TokenSpeedEngine", () => {
       // The window holds only the 50-token burst: the 10s-old event is trimmed
       // from the window but remains in the run total.
       expect((engine as any)._sumWindow()).toBe(50);
-      expect(engine.tokenCount).toBe(51);
+      expect(engine.runTokens).toBe(51);
       // The span is bounded by the window, so the burst reads as
       // 50 tokens / 1s = 50 tok/s, not 5 (unbounded span) or 500 (MIN_SPAN).
       expect(tps).toBeCloseTo(50, 6);
@@ -241,16 +241,16 @@ describe("TokenSpeedEngine", () => {
     it("excludes tool pause time but includes inter-message latency", () => {
       // Real flow: message 1 streams (2s, 100 tokens), tool runs (5s pause),
       // message 2 streams (2s latency + 2s generation, 100 tokens).
-      // pause() is called on toolcall_end, resume() on next recordDelta.
+      // pauseDecodeSpan() is called on toolcall_end, resumeDecodeSpan() on next recordDelta.
       advance(2000);
       engine.stopTTFT(); // first token of message 1
       for (let i = 0; i < 100; i++) engine.recordDelta("tok");
-      engine.pause();
+      engine.pauseDecodeSpan();
       advance(5000);
       // Tool ends -> new message starts -> first delta resumes
       engine.stop();
       engine.start();
-      // recordDelta calls resume() which adds 5000 to _pausedMs
+      // recordDelta calls resumeDecodeSpan() which adds 5000 to _pausedMs
       engine.recordDelta("tok2"); // resumes, adds 1 token
       advance(2000); // inter-message latency
       advance(2000); // second generation
@@ -258,7 +258,7 @@ describe("TokenSpeedEngine", () => {
       engine.stop();
 
       const avg = (engine as any)._avg;
-      // tokenCount=200, origin=firstTokenAt(2s), end=11s, span=11-2-5=4s, avg=50
+      // runTokens=200, origin=firstTokenAt(2s), end=11s, span=11-2-5=4s, avg=50
       // This includes inter-message latency (2s) but excludes tool pause (5s).
       // It is run throughput from first token, not decode-only per-message.
       expect(avg).toBeCloseTo(50, 0);

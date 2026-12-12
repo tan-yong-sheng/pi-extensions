@@ -6,12 +6,11 @@ import protectBranchSwitching from "../git-branch-move-guard.ts";
 import {
   decideBranchGuard,
   findBranchMoves,
-  OPAQUE_REF,
   pinnedBranchIn,
   PROTECTED_BRANCHES,
   readWorktreeRecords,
-  UNREADABLE_REGISTRY,
   type BranchMove,
+  type PinLookup,
 } from "../git-branch-move-guard.ts";
 
 /** Repo lookup over the new `{ cwd, gitDir }` shape. */
@@ -23,6 +22,35 @@ function targetOf(command: string, cwd = "/sess"): string | null {
   if (moves.length === 1) return moves[0].target;
   if (moves.length === 0) return null;
   return `<${JSON.stringify(moves)}>`;
+}
+
+/** Pre-union field accessors, narrowed by the move kind. */
+function creates(m: BranchMove): string | undefined {
+  return m.kind === "create" ? m.name : m.kind === "rename" ? m.to : undefined;
+}
+function createsFrom(m: BranchMove): string | undefined {
+  return m.kind === "create" || m.kind === "rename" ? m.from : undefined;
+}
+function createsOrphan(m: BranchMove): boolean | undefined {
+  return m.kind === "create" ? m.orphan : undefined;
+}
+function createsForced(m: BranchMove): boolean | undefined {
+  return m.kind === "create" || m.kind === "rename" ? m.forced : undefined;
+}
+function landsOnProtected(m: BranchMove): string | null {
+  if (m.kind === "switch") return PROTECTED_BRANCHES.has(m.to) ? m.to : null;
+  if (m.kind === "create") {
+    const short = m.name.startsWith("refs/heads/") ? m.name.slice("refs/heads/".length) : m.name;
+    return PROTECTED_BRANCHES.has(short) ? short : null;
+  }
+  if (m.kind === "rename") return PROTECTED_BRANCHES.has(m.to) ? m.to : null;
+  return null;
+}
+function deletes(m: BranchMove): string[] | undefined {
+  return m.kind === "delete" ? m.refs : undefined;
+}
+function unknownLanding(m: BranchMove): boolean {
+  return m.kind === "previous" || (m.kind === "opaque" && m.target.includes("eval payload"));
 }
 
 describe("findBranchMoves — git switch", () => {
@@ -42,14 +70,14 @@ describe("findBranchMoves — git switch", () => {
     // have: a recipe without the start point branches off HEAD instead.
     const moves = findBranchMoves("git switch -c feat main", "/sess");
     expect(moves.length).toBe(1);
-    expect(moves[0].creates).toBe("feat");
-    expect(moves[0].createsFrom).toBe("main");
+    expect(creates(moves[0])).toBe("feat");
+    expect(createsFrom(moves[0])).toBe("main");
     // The attached form takes the start point as the next positional too.
-    expect(findBranchMoves("git switch -cfeat main", "/sess")[0].createsFrom).toBe("main");
-    expect(findBranchMoves("git switch -c feat", "/sess")[0].createsFrom).toBe(undefined);
+    expect(createsFrom(findBranchMoves("git switch -cfeat main", "/sess")[0])).toBe("main");
+    expect(createsFrom(findBranchMoves("git switch -c feat", "/sess")[0])).toBe(undefined);
     // `checkout -b` names its start point the same way.
-    expect(findBranchMoves("git checkout -b feat main", "/sess")[0].createsFrom).toBe("main");
-    expect(findBranchMoves("git checkout -b feat", "/sess")[0].createsFrom).toBe(undefined);
+    expect(createsFrom(findBranchMoves("git checkout -b feat main", "/sess")[0])).toBe("main");
+    expect(createsFrom(findBranchMoves("git checkout -b feat", "/sess")[0])).toBe(undefined);
   });
   it("flags creating a protected branch name (succeeds when it is new)", () => {
     // OCR medium: `switch -c release` on main succeeds when `release` does
@@ -64,9 +92,9 @@ describe("findBranchMoves — git switch", () => {
     const moves = findBranchMoves("git switch --orphan feat", "/sess");
     expect(moves.length).toBe(1);
     expect(moves[0].target).toBe("orphan branch 'feat'");
-    expect(moves[0].creates).toBe("feat");
-    expect(moves[0].createsOrphan).toBe(true);
-    expect(findBranchMoves("git switch --orphan feat main", "/sess")[0].createsFrom).toBe("main");
+    expect(creates(moves[0])).toBe("feat");
+    expect(createsOrphan(moves[0])).toBe(true);
+    expect(createsFrom(findBranchMoves("git switch --orphan feat main", "/sess")[0])).toBe("main");
   });
   it("flags a force-create as a creation that resets an existing branch", () => {
     // `switch -C`/`checkout -B` reset the branch when it already exists,
@@ -74,8 +102,8 @@ describe("findBranchMoves — git switch", () => {
     for (const cmd of ["git switch -C feat", "git switch --force-create feat", "git checkout -B feat"]) {
       const moves = findBranchMoves(cmd, "/sess");
       expect(moves.length, cmd).toBe(1);
-      expect(moves[0].creates, cmd).toBe("feat");
-      expect(moves[0].createsForced, cmd).toBe(true);
+      expect(creates(moves[0]), cmd).toBe("feat");
+      expect(createsForced(moves[0]), cmd).toBe(true);
     }
   });
   it("flags switch to the previous branch", () => {
@@ -102,7 +130,7 @@ describe("findBranchMoves — git switch", () => {
     for (const branch of ["main", "master", "release", "refs/heads/main"]) {
       const moves = findBranchMoves(`git switch ${branch}`, "/sess");
       expect(moves).toHaveLength(1);
-      expect(moves[0].landsOnProtected).toBe(branch.replace("refs/heads/", ""));
+      expect(landsOnProtected(moves[0])).toBe(branch.replace("refs/heads/", ""));
     }
   });
   it("fails closed on indirection in the target", () => {
@@ -189,8 +217,8 @@ describe("findBranchMoves — git checkout", () => {
     const moves = findBranchMoves("git checkout refs/heads/main", "/sess");
     expect(moves).toHaveLength(1);
     expect(moves[0].target).toBe("detached HEAD");
-    expect(moves[0].landsOnProtected).toBe(null);
-    expect(findBranchMoves("git checkout main", "/sess")[0].landsOnProtected).toBe("main");
+    expect(landsOnProtected(moves[0])).toBe(null);
+    expect(landsOnProtected(findBranchMoves("git checkout main", "/sess")[0])).toBe("main");
   });
   it("fails closed on rev-suffix spellings real git rejects", () => {
     // Verified against real git: `switch 'refs/heads/main^{}'` and
@@ -199,7 +227,7 @@ describe("findBranchMoves — git checkout", () => {
     // character, so the whole rev suffix reaches the scanner: a plain
     // blocking move, which is fail-closed. `~`/`^`/`@{` are illegal in
     // branch names, so no real landing is missed.
-    expect(findBranchMoves("git switch main@{0}", "/sess")[0].landsOnProtected).toBe(null);
+    expect(landsOnProtected(findBranchMoves("git switch main@{0}", "/sess")[0])).toBe(null);
     expect(findBranchMoves("git switch main@{0}", "/sess")[0].target).toBe("main@{0}");
   });
   it("allows the path-restore forms (HEAD never moves)", () => {
@@ -263,8 +291,8 @@ describe("findBranchMoves — shell redirections and comments", () => {
     // from HEAD, not from a branch named `2>`.
     const moves = findBranchMoves("git switch --orphan feat 2>&1", "/sess");
     expect(moves).toHaveLength(1);
-    expect(moves[0].creates).toBe("feat");
-    expect(moves[0].createsFrom).toBe(undefined);
+    expect(creates(moves[0])).toBe("feat");
+    expect(createsFrom(moves[0])).toBe(undefined);
   });
   it("keeps a quoted or escaped > in the name", () => {
     // A quoted or escaped `>` is part of the name, not a redirection.
@@ -384,7 +412,7 @@ describe("findBranchMoves — context and wrappers", () => {
   it("sees -C repos and resolves them against the segment cwd", () => {
     const moves = findBranchMoves("git -C ./other switch feat", "/sess");
     expect(moves).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/sess/other" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/sess/other" } },
     ]);
     expect(findBranchMoves("git -C ./other status", "/sess")).toEqual([]);
   });
@@ -473,13 +501,13 @@ describe("findBranchMoves — context and wrappers", () => {
     // OCR high: --git-dir names the metadata dir; the branch lookup must
     // run with that global instead of cwd-ing into .git.
     expect(findBranchMoves("git --git-dir /r/.git switch feat", "/sess")).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
     ]);
     expect(findBranchMoves("git --git-dir=/r/.git switch feat", "/sess")).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
     ]);
     expect(findBranchMoves("GIT_DIR=/r/.git git switch feat", "/sess")).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/sess", gitDir: "/r/.git" } },
     ]);
     expect(findBranchMoves("git --git-dir /r/.git status", "/sess")).toEqual([]);
   });
@@ -534,10 +562,10 @@ describe("findBranchMoves — context and wrappers", () => {
     // `env` wrapping git (directly or under sudo) must not drop the
     // assignment: it selects the repo the move runs against.
     expect(findBranchMoves("env GIT_DIR=/proj/.git git switch feat", "/featrepo")).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
     ]);
     expect(findBranchMoves("sudo env GIT_DIR=/proj/.git git switch feat", "/featrepo")).toEqual([
-      { target: "feat", landsOnProtected: null, landsOn: "feat", repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
+      { kind: "switch", to: "feat", target: "feat", repo: { cwd: "/featrepo", gitDir: "/proj/.git" } },
     ]);
   });
   it("honours env -u/-i unsetting a carried GIT_DIR", () => {
@@ -827,7 +855,7 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
       findBranchMoves("git update-ref -d refs/heads/feat-task", "/featrepo"),
       () => null,
       "/featrepo",
-      () => "feat-task",
+      () => ({ kind: "branch", name: "feat-task" }),
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) expect(decision.reason).toContain('"feat-task"');
@@ -840,10 +868,47 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
       findBranchMoves("git switch feat", "/featrepo"),
       branchAt,
       "/featrepo",
-      () => UNREADABLE_REGISTRY,
+      () => ({ kind: "unreadable" }),
     );
     expect(decision.blocked).toBe(true);
     if (decision.blocked) expect(decision.reason).toContain("registry could not be read");
+  });
+  it("fails closed on a force-create when the pin cannot be resolved", async () => {
+    // `/proj` is on `main`, so `switch -C main` takes the force-create
+    // shortcut (it rewrites the tip of the branch HEAD already names).
+    // The shortcut must not skip the pin lookup that every other move
+    // performs, or an unreadable registry would let a pinned checkout
+    // move as if it carried no pin.
+    for (const kind of ["unresolved", "unreadable"] as const) {
+      const decision = await decideBranchGuard(
+        findBranchMoves("git switch -C main", "/proj"),
+        branchAt,
+        "/proj",
+        () => ({ kind }),
+      );
+      expect(decision.blocked).toBe(true);
+    }
+  });
+  it("blocks a force-create away from the branch this checkout is pinned to", async () => {
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch -C main", "/proj"),
+      branchAt,
+      "/proj",
+      () => ({ kind: "branch", name: "feature-x" }),
+    );
+    expect(decision.blocked).toBe(true);
+    if (decision.blocked) expect(decision.reason).toContain('"feature-x"');
+  });
+  it("allows a force-create of the branch HEAD is on when nothing is pinned", async () => {
+    // On trunk with no pin, rewriting the tip of the branch this checkout
+    // stands on is ordinary work, not a branch move.
+    const decision = await decideBranchGuard(
+      findBranchMoves("git switch -C main", "/proj"),
+      branchAt,
+      "/proj",
+      () => null,
+    );
+    expect(decision).toEqual({ blocked: false });
   });
   it("blocks a move that transits through trunk in one command", async () => {
     // OCR high: `switch main && switch feat` from feature must block on the
@@ -1041,14 +1106,14 @@ describe("decideBranchGuard — branch-conditional verdicts", () => {
   it("protects every configured trunk branch", async () => {
     for (const branch of PROTECTED_BRANCHES) {
       const d = await decideBranchGuard(
-        [{ target: "feat", landsOnProtected: null, repo: { cwd: "/anywhere" } } as BranchMove],
+        [{ kind: "switch", to: "feat", target: "feat", repo: { cwd: "/anywhere" } } as BranchMove],
         () => branch,
         "/anywhere",
       );
       expect(d.blocked, branch).toBe(true);
     }
     const d = await decideBranchGuard(
-      [{ target: "feat", landsOnProtected: null, repo: { cwd: "/anywhere" } }],
+      [{ kind: "switch", to: "feat", target: "feat", repo: { cwd: "/anywhere" } }],
       () => "feature-x",
       "/anywhere",
     );
@@ -1103,7 +1168,7 @@ describe("findBranchMoves — git symbolic-ref (bypass vector)", () => {
   it("recognizes landing on a protected branch", () => {
     const moves = findBranchMoves("git symbolic-ref HEAD refs/heads/main");
     expect(moves.length).toBe(1);
-    expect(moves[0].landsOnProtected).toBe("main");
+    expect(landsOnProtected(moves[0])).toBe("main");
   });
   it("flags opaque new values (fail-closed)", () => {
     expect(targetOf("git symbolic-ref HEAD $TARGET")).toBe("opaque target (indirection)");
@@ -1200,7 +1265,7 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
   });
 
   it("returns no records when the registry is absent", () => {
-    expect(readWorktreeRecords(join(registryDir(), "missing"))).toEqual([]);
+    expect(readWorktreeRecords(join(registryDir(), "missing"))).toEqual({ status: "ok", records: [] });
   });
   it("reports an unreadable registry as unknown rather than empty", () => {
     // A file that exists but cannot be parsed may hold live pins, and a
@@ -1208,12 +1273,12 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     // read the registry. The decision fails closed on an unknown pin.
     const dir = registryDir();
     writeFileSync(join(dir, "worktrees-registry.json"), "{not json");
-    expect(readWorktreeRecords(dir)).toBe(null);
+    expect(readWorktreeRecords(dir)).toEqual({ status: "unreadable" });
   });
   it("reports a registry that is not an array as unknown", () => {
     const dir = registryDir();
     writeFileSync(join(dir, "worktrees-registry.json"), JSON.stringify({ records: [] }));
-    expect(readWorktreeRecords(dir)).toBe(null);
+    expect(readWorktreeRecords(dir)).toEqual({ status: "unreadable" });
   });
   it("reports a registry holding a malformed row as unknown", () => {
     // A row that does not parse may be the pin for the checkout that is
@@ -1234,7 +1299,7 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
         { path: "/repo/.worktrees/f", branch: "feat-f" },
       ]),
     );
-    expect(readWorktreeRecords(dir)).toBe(null);
+    expect(readWorktreeRecords(dir)).toEqual({ status: "unreadable" });
   });
   it("keeps every row when they all parse", () => {
     const dir = registryDir();
@@ -1245,7 +1310,9 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
         { path: "/repo/.worktrees/f", branch: "feat-f", slug: "f" },
       ]),
     );
-    expect(readWorktreeRecords(dir)?.map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
+    const snapshot = readWorktreeRecords(dir);
+    const rows = snapshot.status === "ok" ? snapshot.records : [];
+    expect(rows.map((row) => ({ path: row.path, branch: row.branch }))).toEqual([
       { path: "/repo/.worktrees/a", branch: "feat-a" },
       { path: "/repo/.worktrees/f", branch: "feat-f" },
     ]);
@@ -1255,7 +1322,7 @@ describe("readWorktreeRecords / pinnedBranchIn", () => {
     // registry rather than an absent one: a pin may be hiding behind it.
     const dir = registryDir();
     symlinkSync("/nonexistent/target", join(dir, "worktrees-registry.json"));
-    expect(readWorktreeRecords(dir)).toBe(null);
+    expect(readWorktreeRecords(dir)).toEqual({ status: "unreadable" });
   });
   it("treats a row with an empty branch as no pin", () => {
     // A pin to an empty name could never be landed on, so the row is
@@ -1344,10 +1411,13 @@ describe("decideBranchGuard — pinned worktree", () => {
     }
     return null;
   };
-  const pinned = (pinnedBranch: string | null) => (): string | null => pinnedBranch;
+  const pinned = (pinnedBranch: string | null) => (): PinLookup | null =>
+    pinnedBranch === null ? null : { kind: "branch", name: pinnedBranch };
   /** Pins /task only, so the fail-open boundary is exercised too. */
-  const pinTask = (repo: Repo): string | null =>
-    repo.cwd === "/task" || repo.cwd.startsWith("/task/") ? "feature-task" : null;
+  const pinTask = (repo: Repo): PinLookup | null =>
+    repo.cwd === "/task" || repo.cwd.startsWith("/task/")
+      ? { kind: "branch", name: "feature-task" }
+      : null;
 
   it("blocks a move off the pinned branch, even a non-protected one", async () => {
     const decision = await decideBranchGuard(
@@ -1618,12 +1688,12 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
       "/proj",
     );
     expect(moves.length).toBe(1);
-    expect(moves[0].deletes).toBe("refs/heads/feat");
+    expect(deletes(moves[0])).toEqual(["refs/heads/feat"]);
   });
   it("detects branch -D as a delete (may target the pin)", () => {
     const moves = findBranchMoves("git branch -D feature-task", "/proj");
     expect(moves.length).toBe(1);
-    expect(moves[0].deletes).toBe("feature-task");
+    expect(deletes(moves[0])).toEqual(["feature-task"]);
   });
   it("carries env -C through to the git parsing", () => {
     // env -C /target git switch feat targets /target, not the session cwd.
@@ -1674,7 +1744,7 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
       "/proj",
     );
     expect(moves.length).toBe(1);
-    expect(moves[0].deletes).toBe("refs/heads/feat");
+    expect(deletes(moves[0])).toEqual(["refs/heads/feat"]);
   });
   it("fails closed on multiple branch -D operands", () => {
     // git branch -D unrelated feature-task deletes both. The guard cannot
@@ -1683,8 +1753,7 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     // is opaque so it fails closed.
     const moves = findBranchMoves("git branch -D unrelated feature-task", "/proj");
     expect(moves.length).toBe(1);
-    expect(moves[0].deletes).toBe(OPAQUE_REF);
-    expect(moves[0].deletesAll).toEqual(["unrelated", "feature-task"]);
+    expect(deletes(moves[0])).toEqual(["unrelated", "feature-task"]);
   });
   it("fails closed on a multiple-operand delete that names a protected branch", async () => {
     // An unpinned feature checkout cannot judge a delete by the current
@@ -1724,9 +1793,9 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     // The scanner should detect this as a rename to a protected branch.
     // The move.landsOnProtected should be "main".
     expect(moves.length).toBe(1);
-    expect(moves[0].landsOnProtected).toBe("main");
-    expect(moves[0].creates).toBe("main");
-    expect(moves[0].createsForced).toBe(true);
+    expect(landsOnProtected(moves[0])).toBe("main");
+    expect(creates(moves[0])).toBe("main");
+    expect(createsForced(moves[0])).toBe(true);
   });
   it("fails closed on opaque delete that may target a pin", async () => {
     // git branch -D "$REF" cannot be checked against pins.
@@ -1784,8 +1853,8 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     for (const payload of ["$CMD", "$(cat /tmp/x)", "`cat /tmp/x`"]) {
       const moves = findBranchMoves(`eval "${payload}"`, "/proj");
       expect(moves.length).toBe(1);
-      expect(moves[0].unknownLanding).toBe(true);
-      expect(moves[0].landsOnProtected).toBe(null);
+      expect(unknownLanding(moves[0])).toBe(true);
+      expect(landsOnProtected(moves[0])).toBe(null);
     }
   });
   it("keeps an unresolved location unresolved through an opaque payload", () => {
@@ -1793,7 +1862,7 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     // the branch anywhere — the move must carry the unresolved marker so
     // the decision step fails closed instead of judging /proj's branch.
     const moves = findBranchMoves('cd "$D"; eval "$E"', "/proj");
-    const opaque = moves.find((m) => m.unknownLanding === true);
+    const opaque = moves.find((m) => unknownLanding(m));
     expect(opaque?.unresolvedCwd).toBeDefined();
   });
   it("blocks an opaque eval payload off a protected branch", async () => {
@@ -1837,7 +1906,7 @@ describe("findBranchMoves — round-11 bypass fixes", () => {
     ]) {
       const moves = findBranchMoves(cmd, "/proj");
       expect(moves.length).toBeGreaterThan(0);
-      const opaque = moves.find((m) => m.unknownLanding === true);
+      const opaque = moves.find((m) => unknownLanding(m));
       if (!opaque) throw new Error(`expected an opaque landing for: ${cmd}`);
       expect(opaque.target).toContain("eval payload");
     }

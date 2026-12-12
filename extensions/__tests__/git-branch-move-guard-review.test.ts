@@ -209,7 +209,7 @@ describe("the registered handler — the pin follows the git dir", () => {
         return Promise.resolve({ code: 0, stdout: "refs/heads/feature-task\n", stderr: "" });
       },
     };
-    protectBranchSwitching(pi as never, () => []);
+    protectBranchSwitching(pi as never, () => ({ status: "ok", records: [] }));
 
     const decision = await handler?.(
       {
@@ -260,7 +260,7 @@ describe("the registered handler — a path restore asks git", () => {
       }
       return Promise.resolve({ code: 0, stdout: "refs/heads/main\n", stderr: "" });
     };
-    protectBranchSwitching(pi as never, () => [], runGit as never);
+    protectBranchSwitching(pi as never, () => ({ status: "ok", records: [] }), runGit as never);
     return { handler, calls };
   };
 
@@ -331,7 +331,12 @@ describe("a force-create onto the branch HEAD is already on", () => {
     expect(moves).toHaveLength(1);
     const onMain = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
     expect(onMain.blocked).toBe(false);
-    const pinned = await decideBranchGuard(moves, async () => "main", "/sess", async () => "main");
+    const pinned = await decideBranchGuard(
+      moves,
+      async () => "main",
+      "/sess",
+      async () => ({ kind: "branch", name: "main" }),
+    );
     expect(pinned.blocked).toBe(false);
   });
   it("is still a move when it names another branch", async () => {
@@ -347,7 +352,8 @@ describe("a forced rename", () => {
     // the create recipe (which refuses an existing branch) would not run.
     const moves = findBranchMoves("git branch -M main feature", "/sess");
     expect(moves).toHaveLength(1);
-    expect(moves[0].createsForced).toBe(true);
+    expect(moves[0].kind).toBe("rename");
+    if (moves[0].kind === "rename") expect(moves[0].forced).toBe(true);
     const decision = await decideBranchGuard(moves, async () => "main", "/sess", async () => null);
     expect(decision.blocked).toBe(true);
     expect(decision.blocked && decision.reason).toContain("switch -C feature");
@@ -363,7 +369,8 @@ describe("a one-positional checkout", () => {
     // about the ref before the path.
     const moves = findBranchMoves("git checkout README.md", "/sess");
     expect(moves).toHaveLength(1);
-    expect(moves[0].pathTarget).toBe("README.md");
+    expect(moves[0].kind).toBe("switch");
+    if (moves[0].kind === "switch") expect(moves[0].pathTarget).toBe("README.md");
     const asPath = await decideBranchGuard(
       moves,
       async () => "main",
@@ -403,8 +410,11 @@ describe("an orphan creation", () => {
     // worktree there.
     const moves = findBranchMoves("git checkout --orphan feat main", "/sess");
     expect(moves).toHaveLength(1);
-    expect(moves[0].createsOrphan).toBe(true);
-    expect(moves[0].createsFrom).toBe("main");
+    expect(moves[0].kind).toBe("create");
+    if (moves[0].kind === "create") {
+      expect(moves[0].orphan).toBe(true);
+      expect(moves[0].from).toBe("main");
+    }
     const decision = await decideBranchGuard(moves, async () => "main", "/sess");
     expect(decision.blocked).toBe(true);
     expect(decision.blocked && decision.reason).toContain(

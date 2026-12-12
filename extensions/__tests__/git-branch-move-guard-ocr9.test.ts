@@ -2,8 +2,13 @@ import { describe, expect, it } from "bun:test";
 import {
   decideBranchGuard,
   findBranchMoves,
-  OPAQUE_REF,
+  PROTECTED_BRANCHES,
+  type BranchMove,
 } from "../git-branch-move-guard.ts";
+
+function deletes(m: BranchMove): string[] | undefined {
+  return m.kind === "delete" ? m.refs : undefined;
+}
 
 // Regression pins for the OCR review round on the candidate that closed the
 // nested-eval bypass. Each case below was reported as a live bypass; the ones
@@ -18,7 +23,7 @@ async function decide(cmd: string, branch: () => string, pinned: string | null =
     findBranchMoves(cmd, "/proj"),
     async () => branch(),
     "/proj",
-    async () => pinned,
+    async () => (pinned === null ? null : { kind: "branch", name: pinned }),
     async () => false,
     () => false,
   );
@@ -73,8 +78,7 @@ describe("OCR round-9 findings", () => {
   it("preserves every operand of a multiple-operand delete", () => {
     const moves = findBranchMoves("git branch -D other main", "/proj");
     expect(moves.length).toBe(1);
-    expect(moves[0].deletes).toBe(OPAQUE_REF);
-    expect(moves[0].deletesAll).toEqual(["other", "main"]);
+    expect(deletes(moves[0])).toEqual(["other", "main"]);
   });
 
   it("sees a switch behind a quoted comment inside an eval payload", async () => {
@@ -166,8 +170,11 @@ describe("OCR round-9 findings", () => {
     // onto trunk would be judged as an unresolved landing instead of a return.
     const moves = findBranchMoves("bash <<'EOF'\ngit switch main\nEOF", "/proj");
     expect(moves.length).toBe(1);
-    expect(moves[0].landsOnProtected).toBe("main");
-    expect(moves[0].landsOn).toBe("main");
+    expect(moves[0].kind).toBe("switch");
+    if (moves[0].kind === "switch") {
+      expect(moves[0].to).toBe("main");
+      expect(PROTECTED_BRANCHES.has(moves[0].to)).toBe(true);
+    }
   });
 
   it("reads the shell behind a redirection on the here-document line", async () => {

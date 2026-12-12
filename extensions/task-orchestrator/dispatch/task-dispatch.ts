@@ -1,19 +1,9 @@
 // task-dispatch.ts
 //
-// One dispatch module behind the bg_task/subagent seam (C3, Q4 + Q8).
-// Both dispatch paths — bg_task `start` (index.ts) and subagent
-// `runSingleAgentBackground` (subagent.ts) — share verbatim logic:
-// after/priority/delay parsing, label assembly, the noteDispatch →
-// stamp → waiter → catchUp post-add sequence. Before C3
-// that logic was duplicated and subagent.ts reached back into index.ts
-// via dynamic `await import("../index.ts")` (the fallow-confirmed
-// index.ts ↔ subagent.ts cycle). Both callers cross one dispatchTask
-// interface with injected runners; Delivery/pueue specifics stay inside.
-//
-// Depth notes: callers learn dispatchTask + the runner types. Label
-// grammar, after-gating, and the post-add delivery sequence stay inside.
-// Tests drive the interface with fake runners;
-// no daemon, no extension host required.
+// One dispatch module behind the bg_task/subagent seam: both callers cross
+// dispatchTask with injected runners. The label codec lives in
+// model/task-label.ts; after-gating and the post-add delivery sequence stay
+// here, and no daemon or extension host is required.
 
 import {
 	encode,
@@ -36,10 +26,6 @@ import { dirname, join } from "node:path";
 import { mintRunControlInbox } from "../subagents/control-inbox.ts";
 import { defaultPlacementProbe, validateWorktreeSlug, worktreeBranchName } from "./worktree.ts";
 import { resolveWorktreePlacement, type PlacementProbe } from "./worktree-placement.ts";
-
-// DispatchWake lives in task-label.ts beside CompletionMode, so the wide and
-// narrow unions cannot drift; re-exported here for existing importers.
-export type { DispatchWake };
 
 /** Label fields shared by both dispatch paths. `extra` carries the
  * path-specific segments (subagent agent/model/task markers); the shell
@@ -146,11 +132,6 @@ export function formatDispatchRejection(
 	return parts.join(" ");
 }
 
-/** Chain-middle receipt NOTE (№5): standalone silent never queues
- * (plan refusal above), so this renders only for chain middles — the
- * sole deliberate silent shape. One composer beside
- * formatDispatchRejection; both dispatch paths call it verbatim instead
- * of branching on silent state with per-tool sentences. */
 /** Chain-middle receipt NOTE: takes silent completion (not the
  * standalone flag — standalone never queues post-refusal, so gating on
  * it renders nothing). Both dispatch paths pass their effective silent
@@ -188,12 +169,7 @@ export function guardDispatch(input: {
 	return formatDispatchRejection(rejections, input.tone, input.fallbackReason);
 }
 
-/** Resolved dispatch plan: everything the runners need, computed pure. */
-/** U6: the resolved worktree dir for the holder check, or undefined
- * when no block applies (selector omitted, or an absolute path — the
- * caller's own cwd stays uncapped as today; ephemeral trees are single
- * holder by construction via the U4b claim). */
-/** U4b-reorder: rewrite --working-directory in pueue add args to the
+/** Rewrite --working-directory in pueue add args to the
  * pre-created ephemeral tree dir. Pure function (tested); the caller
  * guarantees the flag exists exactly once (planDispatch always emits
  * it). No silent fallback — absence throws rather than running the task
@@ -208,7 +184,7 @@ export function withWorkingDirectory(addArgs: string[], dir: string): string[] {
 	return next;
 }
 
-/** U4b stashed-shape: insert `--stashed` right after `add` (never append:
+/** Insert `--stashed` right after `add` (never append:
  * plan.addArgs ends with `-- <command>`, so a trailing flag would leak into
  * the task's own argv). Pure function, tested. */
 export function withStashed(addArgs: string[]): string[] {
@@ -225,10 +201,6 @@ export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeE
 
 export type DispatchPlan = {
 	afterList: number[];
-	// chains++: kept as compat shape (always undefined for new plans;
-	// legacy blobs/labels may still carry them via decode-tolerant reads).
-	chainId: string | undefined;
-	isTail: boolean;
 	effectiveOnCompletion: CompletionMode;
 	suppressedNote: string;
 	label: string;
@@ -246,7 +218,7 @@ export type DispatchArgsInput = {
 	priority?: number;
 };
 
-/** U1 (Phase 1): validated-path selector. Parses `worktree:<path>` into an
+/** Validated-path selector. Parses `worktree:<path>` into an
  * absolute directory or a loud failure. create/resume/GC are Phase 2;
  * this unit only answers "where" — never creates anything. */
 export type WorktreeSelector =
@@ -257,7 +229,7 @@ export type WorktreeSelector =
 	// refusal and report the wrong cause.
 	| { ok: false; error: string; refused?: true };
 
-/** U2 (Phase 2a, R10-named): route a selector to a directory. Absolute
+/** Route a selector to a directory. Absolute
  * paths keep the U1 validated-path behavior; bare names resolve a named
  * worktree synchronously against the canonical root (`team:` reserved as
  * a documented no-op). Creation itself is async and lives in worktree.ts;
@@ -273,8 +245,6 @@ export function resolveWorktreeSelector(
 		const trimmed = value.trim().replace(/;/g, ",");
 		if (trimmed && !trimmed.startsWith("/")) {
 			if (trimmed === "ephemeral" || trimmed.startsWith("ephemeral:")) {
-				// U4b: ephemeral defers to the lifecycle hooks — plan-time
-				// gate lives in planDispatch (hooks present?), not here.
 				return { ok: true, directory: "" };
 			}
 			if (trimmed === "team" || trimmed.startsWith("team:")) {
@@ -321,7 +291,6 @@ export function resolveWorktreePathSelector(
 	const trimmed = value.trim().replace(/;/g, ",");
 	if (!trimmed) return { ok: true, directory: "" };
 	if (trimmed.includes("\0")) return { ok: false, error: "worktree path contains NUL." };
-	// Phase 1 accepts absolute paths only (named/ephemeral selectors are Phase 2).
 	if (!trimmed.startsWith("/")) {
 		return { ok: false, error: `worktree must be an absolute path (got ${JSON.stringify(trimmed.slice(0, 80))}).` };
 	}
@@ -341,8 +310,6 @@ export function resolveWorktreePathSelector(
 	return { ok: true, directory: seen.canonical };
 }
 
-/** Injected runners (Q8): pueue add, group-run wrapper, delivery hooks.
- * Prod wires the real daemon + Delivery; tests inject scripts. */
 export type DispatchListedTask = {
 	id: number;
 	command?: unknown;
@@ -351,7 +318,7 @@ export type DispatchListedTask = {
 	path?: unknown;
 };
 
-/** U6 (Phase 2c, R6): holder-block input. `directory` is the resolved
+/** Holder-block input. `directory` is the resolved
  * worktree dir (empty = no worktree, skip); `afterList` carries the
  * dispatch's own after-deps so after-gated successors of the current
  * holder pass (dep-aware exemption — pure running-only would false-block
@@ -430,8 +397,7 @@ export type DispatchOutcome =
 	| { ok: false; duplicateReason: string }
 	| { ok: true; numericId: number; plan: DispatchPlan; ephemeral?: EphemeralClaim };
 
-/** Pure plan: chain-mint, label assembly, add-args. No I/O. */
-/** N1: classify the worktree selector for the stashed-shape lifecycle.
+/** Classify the worktree selector for the stashed-shape lifecycle.
  * `ephemeral` → per-task tree under a minted pending slug (renamed to
  * `pi-agent-<id>` at settle). A bare `name` (validated slug, not a path,
  * not `team:`) → persistent named tree under its STABLE slug (no rename).
@@ -479,35 +445,13 @@ export function planDispatch(
 	explicitWorktreeDir: string | null = null,
 ): DispatchPlan {
 	const afterList = parseAfterIds(input.after);
-	// chains++ (Step 1): no mint/join. `chain` still parses (migration
-	// error for stale callers); `tail` is accepted-and-ignored so old
-	// call sites keep typechecking while the marker carries no semantics —
-	// the waking link is simply the last `follow-up` link. Silence is
-	// explicit per link (no KTD2 forcing): middle links pass silent.
 	parseChainParam(input.chain);
-	const chainId: string | undefined = undefined;
-	const isTail = false;
 	const effectiveOnCompletion = input.onCompletion ?? onCompletionDefault;
 	const suppressedNote = "";
-	// Standalone-silent guardrail: silent is legitimate for chain middles
-	// (after-gated) and long-runners the caller never wants woken for —
-	// but a silent task with no deps is unrecoverable without manual
-	// polling, and the LLM tends to reach for it. Flag it here (single
-	// seam, both tools) so the receipt can carry the cost visibly.
 	const isStandaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
-	// Chain-only silent (strict): standalone `silent` (no after: deps) is a
-	// plan error, not a guard opt-out — planDispatch is the single seam
-	// every caller crosses (dispatchTask refuses on plan error below), so
-	// no execute layer, direct caller, or raw label can bypass it. There is
-	// no confirmation param: the only question is afterList.length.
 	const silentPlanError = isStandaloneSilent
 		? `onCompletion "silent" requires after: deps (chain middle) — standalone silent never wakes and is refused. Re-dispatch with onCompletion:"follow-up" to be woken.`
 		: undefined;
-	// №4: label assembly crosses the codec seam once — planDispatch builds
-	// the record, encode owns sanitize/caps/delimiters. No hand-rolled
-	// note:/chain: strings beside the codec (grammar leaked across the
-	// seam, readers held both files). `extra` stays a caller escape hatch
-	// for path-specific segments the codec has no typed field for.
 	const label = encode({
 		sessionId: input.sessionId,
 		completion: effectiveOnCompletion,
@@ -518,11 +462,6 @@ export function planDispatch(
 	const delayExpr = parseDelay(input.delay);
 	const wt = resolveWorktreeSelector(input.worktree, args.workingDirectory, probe, undefined, explicitWorktreeDir);
 	const kind = worktreeKindFor(input.worktree);
-	// N1: BOTH ephemeral and named need creation (named create-or-resume).
-	// The plan-time `wt.directory` for named is only the predicted path
-	// (the tree may not exist yet) — dispatchTask claims/creates it, and
-	// the --working-directory rewrite points at the claimed dir. A named
-	// dir that already exists resolves normally (resume).
 	const worktreeNeedsCreate = kind !== undefined && input.worktree !== undefined;
 	const hooksPresent = runnersForCreate !== undefined && (
 		runnersForCreate.claimEphemeral !== undefined ||
@@ -531,12 +470,11 @@ export function planDispatch(
 		runnersForCreate.settleEphemeral !== undefined
 	);
 	const worktreeRunnerMissing = worktreeNeedsCreate && !hooksPresent;
-	// OCR R2-A (HIGH security, true positive): the named exception must not
-	// swallow slug validation — `../foo` must still refuse at plan time.
-	// Tolerate ONLY the missing-dir-yet case: selector valid (wt.ok) OR
-	// (named + lifecycle present + slug itself valid). claimNamedDir's
-	// occupied-check + validateWorktreeSlug-backed path derivation remain
-	// the second gate at claim time.
+	// The named exception must not swallow slug validation — `../foo` must
+	// still refuse at plan time. Tolerate ONLY the missing-dir-yet case:
+	// selector valid (wt.ok) OR (named + lifecycle present + slug itself
+	// valid). claimNamedDir's occupied-check + validateWorktreeSlug-backed
+	// path derivation remain the second gate at claim time.
 	const namedSlugValid = kind?.kind === "named" && validateWorktreeSlug(kind.slug) === undefined;
 	const worktreeError = worktreeRunnerMissing
 		? `worktree:${typeof input.worktree === "string" ? input.worktree : "ephemeral"} needs the worktree lifecycle (runners missing).`
@@ -546,15 +484,7 @@ export function planDispatch(
 		: !wt.ok && !(kind?.kind === "named" && namedSlugValid && wt.refused !== true)
 			? wt.error
 			: undefined;
-	// U4b-reorder: the plan-time tree dir for ephemeral is UNKNOWN (the
-	// tree is created at dispatch, after planning). plan.addArgs carries
-	// the session cwd as a placeholder; dispatchTask rewrites
-	// --working-directory to the real tree dir before the add. The
-	// rewrite is explicit and tested — never silently run unisolated.
 	const effectiveWorkingDirectory = wt.ok && wt.directory ? wt.directory : args.workingDirectory;
-	// U6: any resolved worktree dir participates in the holder block
-	// (named today; ephemeral re-roots onto its real dir at settle).
-	// Omitted selectors stay uncapped (session cwd as today).
 	const worktreeDir = wt.ok && wt.directory ? wt.directory : undefined;
 	const addArgs = [
 		"add", "--print-task-id", "--group", args.groupName, "--working-directory", effectiveWorkingDirectory,
@@ -563,10 +493,10 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(fullLabel ? ["--label", fullLabel] : []), "--", args.command,
 	];
-	return { afterList, chainId, isTail, effectiveOnCompletion, suppressedNote, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
+	return { afterList, effectiveOnCompletion, suppressedNote, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
 }
 
-/** Default Phase 1 probe: realpath-canonicalize, stat, and walk up for
+/** Default probe: realpath-canonicalize, stat, and walk up for
  * `.git`. Pure fs reads; no subprocess, no side effects. */
 export function defaultWorktreeProbe(dir: string): { canonical: string; isDir: boolean; inGitRepo: boolean } | null {
 	let canonical: string;
@@ -652,37 +582,15 @@ export async function dispatchTask(
 				}
 			: undefined,
 	);
-	// U1 (Phase 1): a failed worktree selector fails the dispatch loudly —
-	// the task is never queued and no partial state is adopted.
 	if (plan.worktreeError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.worktreeError}` };
 	}
 	// Chain-only silent enforcement: the plan error refuses standalone
-	// silent for EVERY caller (execute layers, direct dispatchTask users,
-	// tests) — no confirmation param exists to bypass it.
+	// silent for EVERY caller — no confirmation param exists to bypass it.
 	if (plan.silentError !== undefined) {
 		return { ok: false, duplicateReason: `bg_task refused: ${plan.silentError}` };
 	}
-	// #98: only the subagent path asks for a run inbox — a shell task has no
-	// model turn to steer, so minting one would be dead weight.
 	const wantsInbox = extra.controlInbox === true;
-	// U4b (ephemeral creation, stashed-shape): pueue pins
-	// --working-directory at spawn, so the task MUST be Stashed while
-	// slow git runs, then started explicitly. Full order: claim (lock,
-	// reserves placeholder + returns tree dir; the dir is mkdir'd before
-	// pueue ever sees it) → add --stashed (lock) → create (slow, no lock,
-	// task Stashed so nothing starts) → start → settle or rollback. The
-	// numeric id is known right after the add, so settle renames the
-	// record to pi-agent-<id> (+ taskId stamp); the TREE DIR stays under
-	// the provisional name (dirs are never moved). Rollback on every
-	// failure path removes the placeholder AND the pre-created tree
-	// (never run unisolated, never leak a tree).
-	// N1: stashed-shape covers ephemeral AND named. Ephemeral mints a
-	// pending slug (renamed to pi-agent-<id> at settle); named reuses its
-	// stable slug (claim adopts the existing row = resume). Both claim
-	// INSIDE the lock (fast, registry-only + mkdir, no git), create OUTSIDE
-	// (slow git, task Stashed), settle after start. Rollback on every
-	// failure path (never run unisolated, never leak a tree).
 	const worktreeKind = worktreeKindFor(labelInput.worktree);
 	const ephemeral = worktreeKind?.kind === "ephemeral" ? { pendingSlug: worktreeKind.pendingSlug } : undefined;
 	const named = worktreeKind?.kind === "named" ? { slug: worktreeKind.slug } : undefined;
@@ -693,10 +601,6 @@ export async function dispatchTask(
 		if (!runners.claimEphemeral || !runners.createEphemeral || !runners.removeEphemeral) {
 			return { ok: false, duplicateReason: `bg_task refused: worktree:${ephemeral !== undefined ? "ephemeral" : named!.slug} needs the worktree lifecycle (runners missing).` };
 		}
-		// Claim INSIDE the lock (fast, registry-only + mkdir, no git):
-		// reserves the placeholder row and returns the tree dir. Named
-		// resume adopts the existing row (claimNamedDir) instead of
-		// denying — the holder block below is the concurrency control.
 		const claimed = await runners.groupRun(groupName, async () =>
 			runners.claimEphemeral!(claimSlug!, "", ""),
 		extra.signal,
@@ -790,18 +694,10 @@ export async function dispatchTask(
 			if (managed && claimSlug !== undefined && !pendingEphemeral?.resumed) runners.settleEphemeral?.(claimSlug, undefined, pendingEphemeral?.path);
 			return { raced } as const;
 		}
-		// U4b-reorder: swap the placeholder --working-directory for the
-		// REAL pre-created tree dir before the add. N1: named trees KEEP
-		// the U6 holder check (shared dir across dispatches — the claim
-		// adopts, so it can't be the concurrency control); ephemeral trees
-		// skip it (single holder by construction via the pending claim).
-		// U6 (Phase 2c, R6): holder block inside the same lock — a second
-		// concurrent dispatch against one named tree is refused. Dep-aware:
-		// after-gated successors of the current holder pass (pure
-		// running-only would false-block upfront chains dispatched while
-		// the predecessor still runs). Queued/stashed holders never block
-		// (grill Q7). Omitted/absolute-path selectors skip (directory ""
-		// or a non-worktree dir is the caller's own cwd, uncapped as today).
+		// Named trees keep the holder check (the claim adopts, so it cannot be
+		// the concurrency control); ephemeral trees skip it (single holder by
+		// construction). Dep-aware: after-gated successors of the current
+		// holder pass, so upfront chains are not false-blocked.
 		if (named !== undefined && plan.worktreeError === undefined && pendingEphemeral !== undefined) {
 			const holder = runners.findHolderConflict({
 				directory: pendingEphemeral.path,
@@ -820,14 +716,10 @@ export async function dispatchTask(
 			}, liveSnapshot);
 			if (holder) return { held: holder } as const;
 		}
-		// Ephemeral adds ride Stashed: the tree does not exist yet, so
-		// nothing may spawn. The --working-directory rewrite points at
-		// the claimed (mkdir'd, not yet git) dir; create fills it in
-		// after the add, start releases the task.
-		// Delay + ephemeral are mutually exclusive for now: a delayed
-		// task would sit Stashed past its date expression, and `start`
-		// releases it immediately (killing the delay). Fail loud rather
-		// than silently dropping the user's delay.
+		// Ephemeral adds ride Stashed (the tree does not exist yet); the
+		// --working-directory rewrite points at the claimed dir and create
+		// fills it in after the add. Delay is refused: `start` would release
+		// the delayed task immediately.
 		if (managed && plan.delayExpr !== undefined) {
 			if (pendingEphemeral !== undefined && !pendingEphemeral.resumed && runners.removeEphemeral && claimSlug !== undefined) {
 				await runners.removeEphemeral(claimSlug, pendingEphemeral.path);
@@ -836,19 +728,7 @@ export async function dispatchTask(
 			const what = ephemeral !== undefined ? "worktree:ephemeral" : `worktree:${named!.slug}`;
 			return { refused: `bg_task refused: ${what} cannot be combined with delay: (start would release the delayed task immediately).` } as const;
 		}
-		// `managed` and the claimed tree are assigned together in the claim
-		// block above, so the pairing is an invariant, not a coincidence.
-		// Narrow it instead of re-testing it: the old guard read
-		// `managed && pendingEphemeral`, which implied a managed dispatch
-		// could fall through to bare addArgs and queue the task in the
-		// session cwd — the exact outcome withWorkingDirectory refuses to
-		// allow. Unreachable today; this makes it loud if that ever changes.
 		const claimedTree = managed ? pendingEphemeral : undefined;
-		if (managed && claimedTree === undefined) {
-			throw new Error(
-				"bg_task internal: managed dispatch reached add without a claimed worktree (refusing to run unisolated)",
-			);
-		}
 		// Inbox dispatches ride the same Stashed window as worktree ones:
 		// the numeric id exists while the task cannot yet spawn, which is
 		// the only moment PI_AGENT_INBOX can be injected (#98).
@@ -936,8 +816,6 @@ export async function dispatchTask(
 		command: (extra.commandPreview ?? command).slice(0, 200),
 		queuedAt: Date.now(),
 		chainAfter: plan.afterList,
-		// chains++: no chainId/isTail written (compat fields stay on the
-		// entry type for legacy blob reads).
 		completionInstruction: labelInput.completionInstruction,
 		...(extra.subagentAgent ? { subagentAgent: extra.subagentAgent } : {}),
 		...(plan.delayExpr !== undefined ? { delay: plan.delayExpr } : {}),
