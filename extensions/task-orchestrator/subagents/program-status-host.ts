@@ -36,9 +36,6 @@ export function isTerminalRecordWipe(data: string): boolean {
 
 /** What the installed wrapper needs to stay correct across /reload,
  * which re-evaluates this module in the same process: the reporter it
- * invalidates must be the CURRENT module's, not the one it captured. */
-/** What the installed wrapper needs to stay correct across /reload,
- * which re-evaluates this module in the same process: the reporter it
  * invalidates must be the CURRENT module's, and the snapshot it re-sends
  * must be the current session's. */
 type TerminalWatch = { reporter: ProgramStatusReporter; tasks: ProgramStatusTask[] };

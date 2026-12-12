@@ -2,7 +2,8 @@
 
 Status: accepted (2026-12-05)
 Scope: `task-orchestrator` extension — the subagent status channel
-(`subagents/program-status.ts`, `subagents/program-status-reporter.ts`)
+(`subagents/program-status.ts`, `subagents/program-status-reporter.ts`,
+`subagents/program-status-host.ts`)
 
 ## Context
 

@@ -2,7 +2,7 @@
 // tasks the reporter wants.
 
 import { describe, expect, test } from "bun:test";
-import { bindProgramStatus, isTerminalRecordWipe, programStatusTasks } from "./program-status-host.ts";
+import { bindProgramStatus, clearProgramStatus, isTerminalRecordWipe, programStatusTasks } from "./program-status-host.ts";
 
 const SUBAGENT_LABEL = "pi-session:s1;completion:follow-up;subagent:scout";
 const SHELL_LABEL = "pi-session:s1;completion:follow-up";
@@ -45,7 +45,13 @@ describe("terminal record wipe detection", () => {
 			bindProgramStatus(true);
 			expect(process.stdout.write).toBe(once);
 		} finally {
+			// Unbind before restoring stdout: clearProgramStatus drops the
+			// SIGCONT listener and disables the reporter, and the watch state
+			// on globalThis must go too or the next bind would skip
+			// reinstalling the wrapper this test just removed.
+			clearProgramStatus();
 			process.stdout.write = original;
+			delete (globalThis as Record<symbol, unknown>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
 		}
 	});
 
