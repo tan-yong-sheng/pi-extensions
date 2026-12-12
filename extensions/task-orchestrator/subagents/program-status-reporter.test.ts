@@ -60,9 +60,14 @@ describe("program status reporter", () => {
 	test("a finished run reports once, then leaves the list", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		const done = { numericId: 42, state: "done", result: "success" } as const;
 		rep.sync([{ numericId: 42, state: "running" }]);
-		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
-		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(1);
+		rep.sync([done]);
+		expect(written.length).toBe(2);
+		rep.sync([done]);
+		expect(written.length).toBe(3);
+		rep.sync([done]);
 		expect(written.length).toBe(3);
 		expect(written[0]).toContain("state=working");
 		expect(written[1]).toContain("state=done");
