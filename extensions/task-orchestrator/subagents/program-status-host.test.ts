@@ -91,4 +91,23 @@ describe("the host always syncs", () => {
 			delete (globalThis as Record<symbol, unknown>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
 		}
 	});
+
+	test("ending the session empties the snapshot the wipe handler restores", () => {
+		// clearProgramStatus is the only thing that runs between one session
+		// and the next. If it left watch.tasks populated, a TUI stop in the
+		// new session would restore the OLD session's subagent rows.
+		const original = process.stdout.write;
+		const key = Symbol.for("task-orchestrator.osc7501-stdout-watch");
+		try {
+			bindProgramStatus(true);
+			syncProgramStatus([{ id: 11, status: { Running: {} }, label: SUBAGENT_LABEL }]);
+			clearProgramStatus();
+			const watch = (globalThis as Record<symbol, { tasks?: unknown[] }>)[key];
+			expect(watch?.tasks).toEqual([]);
+		} finally {
+			clearProgramStatus();
+			process.stdout.write = original;
+			delete (globalThis as Record<symbol, unknown>)[key];
+		}
+	});
 });
