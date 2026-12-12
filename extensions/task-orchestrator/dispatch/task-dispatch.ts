@@ -202,7 +202,6 @@ export function effectiveWorktreeDirForBlock(plan: Pick<DispatchPlan, "worktreeE
 export type DispatchPlan = {
 	afterList: number[];
 	effectiveOnCompletion: CompletionMode;
-	suppressedNote: string;
 	label: string;
 	delayExpr: string | undefined;
 	worktreeError: string | undefined;
@@ -447,7 +446,6 @@ export function planDispatch(
 	const afterList = parseAfterIds(input.after);
 	parseChainParam(input.chain);
 	const effectiveOnCompletion = input.onCompletion ?? onCompletionDefault;
-	const suppressedNote = "";
 	const isStandaloneSilent = effectiveOnCompletion === "silent" && afterList.length === 0;
 	const silentPlanError = isStandaloneSilent
 		? `onCompletion "silent" requires after: deps (chain middle) — standalone silent never wakes and is refused. Re-dispatch with onCompletion:"follow-up" to be woken.`
@@ -493,7 +491,7 @@ export function planDispatch(
 		...delayArgs(delayExpr),
 		...(fullLabel ? ["--label", fullLabel] : []), "--", args.command,
 	];
-	return { afterList, effectiveOnCompletion, suppressedNote, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
+	return { afterList, effectiveOnCompletion, label: fullLabel, delayExpr, worktreeError, silentError: silentPlanError, worktreeDir, addArgs };
 }
 
 /** Default probe: realpath-canonicalize, stat, and walk up for
