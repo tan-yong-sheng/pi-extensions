@@ -21,6 +21,7 @@
  *   bun run lib/sdk-watch.ts            # diff against the stored snapshot
  *   bun run lib/sdk-watch.ts --accept   # accept the current SDK as the baseline
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,8 +263,14 @@ function capture(surface: Surface): Snapshot {
         } catch (e) {
           shape = `<error: ${e instanceof Error ? e.message : String(e)}>`;
         }
-        if (shape.length > 6000) shape = shape.slice(0, 6000) + " ...(truncated)";
-        bag[el.name.text] = `${normalizeContractText(shape)}  // ${where}`;
+        // Bound the stored text, but keep a hash of the FULL shape: a
+        // change past the cut would otherwise be invisible to the diff.
+        const normalized = normalizeContractText(shape);
+        const bounded =
+          normalized.length > 6000
+            ? `${normalized.slice(0, 6000)} ...[sha256:${createHash("sha256").update(normalized).digest("hex").slice(0, 16)}]`
+            : normalized;
+        bag[el.name.text] = `${bounded}  // ${where}`;
       }
     }
     if (spec) symbols[spec] = bag;
