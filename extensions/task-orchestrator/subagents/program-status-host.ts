@@ -34,22 +34,33 @@ export function isTerminalRecordWipe(data: string): boolean {
 	return data.includes(ROOT_RECORD_CLEAR);
 }
 
+/** What the installed wrapper needs to stay correct across /reload,
+ * which re-evaluates this module in the same process: the reporter it
+ * invalidates must be the CURRENT module's, not the one it captured. */
+type TerminalWatch = { reporter: ProgramStatusReporter };
+
 const WATCH_KEY = Symbol.for("task-orchestrator.osc7501-stdout-watch");
 
 /** Patch stdout once per process so a TUI stop invalidates the reporter's
  * difference cache; the next poll then re-writes every record. Idempotent
- * across /reload, which re-evaluates this module in the same process. */
+ * across /reload: the existing wrapper is kept and re-pointed at the new
+ * reporter, because the old module's reporter is no longer consulted. */
 function watchTerminalRecords(): void {
 	const g = globalThis as Record<symbol, unknown>;
-	if (g[WATCH_KEY]) return;
+	const existing = g[WATCH_KEY] as TerminalWatch | undefined;
+	if (existing) {
+		existing.reporter = reporter;
+		return;
+	}
+	const watch: TerminalWatch = { reporter };
 	try {
 		const original = process.stdout.write;
 		process.stdout.write = function (this: NodeJS.WriteStream, ...args: unknown[]) {
 			const chunk = args[0];
-			if (typeof chunk === "string" && isTerminalRecordWipe(chunk)) reporter.invalidate();
+			if (typeof chunk === "string" && isTerminalRecordWipe(chunk)) watch.reporter.invalidate();
 			return (original as (...a: unknown[]) => boolean).apply(process.stdout, args);
 		} as typeof process.stdout.write;
-		g[WATCH_KEY] = true;
+		g[WATCH_KEY] = watch;
 	} catch {
 		// A runtime that refuses the patch loses the re-send, not the reports.
 	}

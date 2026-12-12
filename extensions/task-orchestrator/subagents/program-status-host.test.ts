@@ -2,7 +2,7 @@
 // tasks the reporter wants.
 
 import { describe, expect, test } from "bun:test";
-import { programStatusTasks, isTerminalRecordWipe } from "./program-status-host.ts";
+import { bindProgramStatus, isTerminalRecordWipe, programStatusTasks } from "./program-status-host.ts";
 
 const SUBAGENT_LABEL = "pi-session:s1;completion:follow-up;subagent:scout";
 const SHELL_LABEL = "pi-session:s1;completion:follow-up";
@@ -36,6 +36,18 @@ describe("program status tasks", () => {
 });
 
 describe("terminal record wipe detection", () => {
+	test("a repeated bind keeps one stdout wrapper", () => {
+		const original = process.stdout.write;
+		try {
+			bindProgramStatus(true);
+			const once = process.stdout.write;
+			bindProgramStatus(true);
+			expect(process.stdout.write).toBe(once);
+		} finally {
+			process.stdout.write = original;
+		}
+	});
+
 	test("Pi's no-id clear of the whole record set is a wipe", () => {
 		expect(isTerminalRecordWipe("\x1b]7501;state=clear\x1b\\")).toBe(true);
 	});
