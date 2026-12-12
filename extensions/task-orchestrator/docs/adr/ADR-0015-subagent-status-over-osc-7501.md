@@ -44,8 +44,10 @@ integration is added.**
 3. The record never carries prompt text, model output, or any other
    content the terminal grid is not for. It carries the agent name and a
    fixed one-line state message.
-4. A record whose task left the snapshot is explicitly cleared, so a
-   finished run does not linger in the terminal's status list.
+4. A finished run is reported once and then cleared: the daemon keeps a
+   finished task in the snapshot for a long time, and one record per run
+   would fill the terminal's status list with history. A record whose
+   task left the snapshot is cleared the same way.
 5. Reporting is off outside the interactive TUI, off on a non-terminal,
    and off with `PI_PROGRAM_STATUS=0` — the same switch that turns Pi's
    own root report off.
@@ -56,10 +58,11 @@ integration is added.**
    dialog: Pi's `ProcessTerminal.stop()` writes one no-id
    `state=clear`, which the protocol reads as "remove every record".
    No extension API reports that stop, so the host observes the exact
-   sequence on stdout and invalidates the reporter's difference cache;
-   the next poll (or the session-start reconcile) re-writes every
-   record. Pi restores only its own root record on start — the children
-   are this extension's to restore.
+   sequence on stdout and, once it has been forwarded, invalidates the
+   difference cache and re-writes every record from the last snapshot —
+   the footer poll may be idle, so nothing else would restore them. Pi
+   restores only its own root record on start; the children are this
+   extension's to restore.
 
 ## Consequences
 

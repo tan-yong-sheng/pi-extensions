@@ -37,30 +37,44 @@ export function isTerminalRecordWipe(data: string): boolean {
 /** What the installed wrapper needs to stay correct across /reload,
  * which re-evaluates this module in the same process: the reporter it
  * invalidates must be the CURRENT module's, not the one it captured. */
-type TerminalWatch = { reporter: ProgramStatusReporter };
+/** What the installed wrapper needs to stay correct across /reload,
+ * which re-evaluates this module in the same process: the reporter it
+ * invalidates must be the CURRENT module's, and the snapshot it re-sends
+ * must be the current session's. */
+type TerminalWatch = { reporter: ProgramStatusReporter; tasks: ProgramStatusTask[] };
 
 const WATCH_KEY = Symbol.for("task-orchestrator.osc7501-stdout-watch");
 
-/** Patch stdout once per process so a TUI stop invalidates the reporter's
- * difference cache; the next poll then re-writes every record. Idempotent
- * across /reload: the existing wrapper is kept and re-pointed at the new
- * reporter, because the old module's reporter is no longer consulted. */
+function watchState(): TerminalWatch | undefined {
+	return (globalThis as Record<symbol, unknown>)[WATCH_KEY] as TerminalWatch | undefined;
+}
+
+/** Patch stdout once per process so a TUI stop re-sends the records: the
+ * stop clears the whole set and no poll is running while an editor owns
+ * the terminal. Idempotent across /reload: the existing wrapper is kept
+ * and re-pointed at the new reporter's state. */
 function watchTerminalRecords(): void {
-	const g = globalThis as Record<symbol, unknown>;
-	const existing = g[WATCH_KEY] as TerminalWatch | undefined;
+	const existing = watchState();
 	if (existing) {
 		existing.reporter = reporter;
 		return;
 	}
-	const watch: TerminalWatch = { reporter };
+	const watch: TerminalWatch = { reporter, tasks: [] };
 	try {
 		const original = process.stdout.write;
 		process.stdout.write = function (this: NodeJS.WriteStream, ...args: unknown[]) {
 			const chunk = args[0];
-			if (typeof chunk === "string" && isTerminalRecordWipe(chunk)) watch.reporter.invalidate();
-			return (original as (...a: unknown[]) => boolean).apply(process.stdout, args);
+			const forwarded = (original as (...a: unknown[]) => boolean).apply(process.stdout, args);
+			if (typeof chunk === "string" && isTerminalRecordWipe(chunk)) {
+				// The set is gone: forget the cache and write it again, because
+				// the footer poll may be idle and nothing else would restore it.
+				// Forwarded first: the clear would wipe a record written before it.
+				watch.reporter.invalidate();
+				watch.reporter.sync(watch.tasks);
+			}
+			return forwarded;
 		} as typeof process.stdout.write;
-		g[WATCH_KEY] = watch;
+		(globalThis as Record<symbol, unknown>)[WATCH_KEY] = watch;
 	} catch {
 		// A runtime that refuses the patch loses the re-send, not the reports.
 	}
@@ -86,9 +100,14 @@ export function programStatusTasks(tasks: readonly PueueTask[]): ProgramStatusTa
 	return out;
 }
 
-/** Report the subagent runs of a daemon snapshot. */
+/** Report the subagent runs of a daemon snapshot. The mapped list is also
+ * kept where the wipe handler can reach it, so a cleared set is restored
+ * without waiting for the next poll. */
 export function syncProgramStatus(tasks: readonly PueueTask[]): void {
-	reporter.sync(programStatusTasks(tasks));
+	const mapped = programStatusTasks(tasks);
+	const watch = watchState();
+	if (watch) watch.tasks = mapped;
+	reporter.sync(mapped);
 }
 
 /** Re-send the records after a suspend. A suspended terminal drops the

@@ -41,6 +41,7 @@ describe("terminal record wipe detection", () => {
 		try {
 			bindProgramStatus(true);
 			const once = process.stdout.write;
+			expect(once).not.toBe(original);
 			bindProgramStatus(true);
 			expect(process.stdout.write).toBe(once);
 		} finally {

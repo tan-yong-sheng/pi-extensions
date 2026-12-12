@@ -92,6 +92,9 @@ export class ProgramStatusReporter {
 	private readonly env: Record<string, string | undefined>;
 	/** Last report written per record id, so only differences go out. */
 	private readonly sent = new Map<string, string>();
+	/** Runs whose final report has been written. The next sync clears the
+	 * record: a finished run flashes its outcome, then leaves the list. */
+	private readonly flashed = new Set<string>();
 
 	constructor(options: ProgramStatusReporterOptions = {}) {
 		this.write = options.write ?? ((data: string) => { process.stdout.write(data); });
@@ -117,23 +120,33 @@ export class ProgramStatusReporter {
 	}
 
 	/** Recompute every child record from the snapshot and write the
-	 * differences. `tasks` are the subagent tasks of the current session. */
+	 * differences. `tasks` are the subagent tasks of the current session.
+	 *
+	 * A finished run is reported once and then cleared: the snapshot keeps
+	 * finished daemon tasks for a long time, and one record per finished
+	 * run would fill the terminal's status list with history. */
 	sync(tasks: readonly ProgramStatusTask[]): void {
 		if (!this.enabled) return;
 		const liveIds = new Set<string>();
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
-			liveIds.add(id);
 			const state = programStatusStateOf(task);
+			const finished = state === "done" || state === "error";
+			// Left out of liveIds, so the sweep below clears the record.
+			if (finished && this.flashed.has(id)) continue;
+			if (!finished) this.flashed.delete(id);
+			liveIds.add(id);
 			const title = task.agent ? `subagent ${task.agent}` : "subagent";
 			const report = formatProgramStatus({ state, id, title, msg: programStatusMessage(task, state) });
 			if (this.sent.get(id) === report) continue;
 			this.sent.set(id, report);
+			if (finished) this.flashed.add(id);
 			this.write(report);
 		}
-		// Records whose task left the snapshot: clear them, so the terminal
-		// does not keep a stale entry. `clear` removes the record and its
-		// descendants — the children are siblings, so one clear is enough.
+		// Records whose task left the snapshot or finished: clear them, so
+		// the terminal does not keep a stale entry. `clear` removes the
+		// record and its descendants — the children are siblings, so one
+		// clear is enough.
 		for (const id of [...this.sent.keys()]) {
 			if (liveIds.has(id)) continue;
 			this.sent.delete(id);

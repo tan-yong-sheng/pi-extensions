@@ -56,6 +56,27 @@ describe("program status reporter", () => {
 		expect(written[1]).toContain("state=done");
 	});
 
+	test("a finished run reports once, then leaves the list", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		const done = { numericId: 42, state: "done", result: "success" } as const;
+		rep.sync([done]);
+		rep.sync([done]);
+		rep.sync([done]);
+		expect(written.length).toBe(2);
+		expect(written[0]).toContain("state=done");
+		expect(written[1]).toContain("state=clear");
+	});
+
+	test("a restarted run reports again", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		rep.sync([{ numericId: 42, state: "running" }]);
+		expect(written[2]).toContain("state=working");
+	});
+
 	test("a task that left the snapshot is cleared", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
