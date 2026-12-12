@@ -299,7 +299,7 @@ export class ProgramStatusReporter {
 			}
 			this.records.delete(id);
 		}
-		this.capRecords();
+		this.capRecords(presentIds);
 	}
 
 	/** Keep the memory of this reporter bounded. The daemon keeps finished
@@ -309,20 +309,42 @@ export class ProgramStatusReporter {
 	 *
 	 * The oldest record is evicted first, and a run whose outcome was
 	 * already shown goes into `reported` so its outcome is not flashed a
-	 * second time. A run that is still going is evicted last: dropping it
-	 * only means the next poll writes its row again. */
-	private capRecords(): void {
-		// Two passes, so the window is enforced without a rotation loop:
-		// the finished runs go first, then (if that was not enough) the
-		// oldest running ones.
-		for (const live of [false, true]) {
+	 * second time. A row that is still on the terminal is cleared before
+	 * its entry is dropped: the entry is the only thing that remembers the
+	 * row exists, so dropping it without a clear would leave the row in the
+	 * terminal's status list for good. A run that is still going is
+	 * evicted last, and needs no clear: the next poll finds the task
+	 * running with no entry and writes its row again.
+	 */
+	private capRecords(presentIds: Set<string>): void {
+		// Four passes, oldest first within each, so the window is enforced
+		// without a rotation loop. The cheapest eviction comes first: a
+		// record the snapshot no longer knows is pure garbage, a cleared
+		// row is already off the terminal, a flashed row costs one clear,
+		// and a running row costs a rewrite on the next poll.
+		const passes: ((id: string, entry: RecordEntry) => boolean)[] = [
+			(id) => !presentIds.has(id),
+			(_id, entry) => entry.state === "cleared",
+			(_id, entry) => entry.state === "flashed" || entry.state === "restore",
+			(_id, entry) => entry.state === "live",
+		];
+		for (const matches of passes) {
 			for (const [id, entry] of [...this.records]) {
 				if (this.records.size <= MAX_RECORDS) return;
-				if ((entry.state === "live") !== live) continue;
+				if (!matches(id, entry)) continue;
 				this.records.delete(id);
-				if (entry.state === "cleared" || entry.state === "flashed") {
+				if (entry.state !== "live") {
+					// The outcome was already shown, so the next poll must
+					// not show it again.
 					this.rememberReported(id);
 				}
+				// A row that is still on the terminal is cleared before its
+				// entry is dropped: this entry is the only memory of the row,
+				// and dropping it silently would leave a row that nothing can
+				// ever clear (the run leaves the snapshot later and its entry
+				// is already gone). A running run writes its row again on the
+				// next poll if it is still going.
+				if (entry.onScreen) this.write(formatProgramStatus({ state: "clear", id }));
 			}
 		}
 		while (this.reported.size > MAX_REPORTED) {

@@ -327,6 +327,27 @@ describe("program status reporter", () => {
 		expect(clears.length).toBe(1);
 	});
 
+	test("an evicted on-screen row is cleared, not leaked", () => {
+		// The daemon keeps finished tasks, so a run whose outcome is on the
+		// terminal can fall out of the window. Its entry is the only memory
+		// that the row exists, so it has to be cleared before the entry is
+		// dropped — otherwise nothing can ever clear it again.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		// Run 1 finishes and its outcome row stays on screen (the sweep that
+		// would clear it never runs, because the task is still in the
+		// snapshot as done).
+		rep.sync([{ numericId: 1, state: "running" }]);
+		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
+		// The window overflows with later runs, all still in the snapshot.
+		const snapshot: { numericId: number; state: "running" }[] = [];
+		for (let n = 2; n <= 90; n++) snapshot.push({ numericId: n, state: "running" });
+		rep.sync([{ numericId: 1, state: "done", result: "success" }, ...snapshot]);
+		// Run 1's row was cleared when its entry was evicted.
+		const clears = written.filter((w) => /state=clear:id=subagents\/1\u001b/.test(w));
+		expect(clears.length).toBe(1);
+	});
+
 	test("leaving the interactive mode stops the reports", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
