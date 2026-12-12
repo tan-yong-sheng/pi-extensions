@@ -1,4 +1,4 @@
-// skill-inline-autocomplete.ts — inline /skill completion anywhere in the prompt.
+// skill-inline-autocomplete.ts -- inline /skill completion anywhere in the prompt.
 //
 // Pi's built-in slash menu only opens on line 0. This stacks a provider that
 // suggests skills when you type "/" in ordinary text ("fix this /zer") and
@@ -7,7 +7,8 @@
 // Derived from zereight/pi-skill-inline-autocomplete (MIT) for the skill-only
 // scope, and from datspike/pi-inline-slash-extension for reading the command
 // catalog through pi.getCommands() instead of re-resolving skill paths.
-// Unlike that extension, this one does not offer file/folder path completion.
+// Path-shaped slash tokens ("/", "/dir/", "/.env") delegate to core's file
+// completion, and single-segment tokens with no skill match fall back to it.
 //
 // Local file: updates are not handled by `pi update --extensions`. Re-check
 // against the host SDK after Pi upgrades.
@@ -36,7 +37,7 @@ function editorFeatures(factory: EditorFactory | undefined): ReadonlySet<string>
   return (factory as ComposedEditorFactory | undefined)?.[EDITOR_FEATURES] ?? new Set();
 }
 
-type SkillEntry = { name: string; description: string };
+export type SkillEntry = { name: string; description: string };
 
 /**
  * Text before the cursor, split into the token the cursor sits in. Mirrors the
@@ -57,14 +58,31 @@ function currentToken(textBeforeCursor: string): string {
   return token;
 }
 
-/** The token is a slash token this provider owns (skills only, never core paths). */
-function extractPrefix(textBeforeCursor: string): string | undefined {
+/** The token is a slash token this provider may own (skills or paths). */
+export function extractPrefix(textBeforeCursor: string): string | undefined {
   const token = currentToken(textBeforeCursor);
   return token.startsWith("/") ? token : undefined;
 }
 
-function isCoreSlashContext(cursorLine: number, textBeforeCursor: string): boolean {
-  return cursorLine === 0 && textBeforeCursor.trimStart().startsWith("/");
+/**
+ * True when the cursor sits inside the FIRST token of line 0 and that token
+ * starts with "/" -- the slash-command name itself. Later "/" tokens on the
+ * same line ("/loop fix /sk") are inline tokens, not command context, so
+ * skills and paths still complete after a leading command.
+ */
+export function isLeadingSlashToken(cursorLine: number, textBeforeCursor: string): boolean {
+  return cursorLine === 0 && /^\s*\/\S*$/.test(textBeforeCursor);
+}
+
+/**
+ * Path-shaped slash tokens delegate to core's file/folder completion: the
+ * bare "/", anything with a second "/" ("/dir/", "/dir/file"), and dotfile
+ * roots ("/.", "/.env"). Single-segment words stay skill territory so "/s"
+ * keeps suggesting skills.
+ */
+export function isPathShapedSlashToken(prefix: string): boolean {
+  const rest = prefix.slice(1);
+  return rest === "" || rest.startsWith(".") || rest.includes("/");
 }
 
 /** Skill commands are named "skill:<name>"; keep the short name for matching. */
@@ -89,41 +107,63 @@ function suggestionsFor(skills: SkillEntry[], query: string): AutocompleteItem[]
     .map(toItem);
 }
 
-function createProvider(current: AutocompleteProvider, getSkills: () => SkillEntry[]): AutocompleteProvider {
+export function createProvider(current: AutocompleteProvider, getSkills: () => SkillEntry[]): AutocompleteProvider {
   return {
     // Without this the editor never asks for suggestions mid-line while typing.
     triggerCharacters: ["/"],
 
     async getSuggestions(lines, cursorLine, cursorCol, options): Promise<AutocompleteSuggestions | null> {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      if (isCoreSlashContext(cursorLine, beforeCursor)) {
+      const firstPrefix = extractPrefix(beforeCursor);
+      if (isLeadingSlashToken(cursorLine, beforeCursor)) {
+        // A path-shaped first token ("/etc/", "/.env") is a file path, not a
+        // command name. Bare "/" and single segments ("/s") keep the
+        // command menu -- they are indistinguishable from command names.
+        if (firstPrefix !== undefined && firstPrefix !== "/" && isPathShapedSlashToken(firstPrefix)) {
+          return current.getSuggestions(lines, cursorLine, cursorCol, { ...options, force: true });
+        }
         return current.getSuggestions(lines, cursorLine, cursorCol, options);
       }
 
-      const prefix = extractPrefix(beforeCursor);
+      const prefix = firstPrefix;
       if (prefix === undefined) {
         return current.getSuggestions(lines, cursorLine, cursorCol, options);
       }
 
-      // The token starts with "/": this provider owns it. Never delegate, so
-      // core's file/folder path suggestions (extractPathPrefix) never appear
-      // for a slash token.
+      // Path-shaped tokens ("/", "/dir/", "/.env") are core's file/folder
+      // completion. force skips core's command branch, which would otherwise
+      // swallow any line-0-leading "/" before extractPathPrefix runs.
+      if (isPathShapedSlashToken(prefix)) {
+        return current.getSuggestions(lines, cursorLine, cursorCol, { ...options, force: true });
+      }
+
       if (options.signal.aborted) return null;
 
       const skills = getSkills();
-      if (skills.length === 0) return null;
-
       const query = prefix.startsWith("/skill:") ? prefix.slice("/skill:".length) : prefix.slice(1);
       const items = suggestionsFor(skills, query);
-      if (items.length === 0) return null;
+      // No skill match: fall back to core path completion so mid-line
+      // "/etc"-style tokens still complete files like stock pi does.
+      if (items.length === 0) {
+        return current.getSuggestions(lines, cursorLine, cursorCol, { ...options, force: true });
+      }
       return { items, prefix };
     },
 
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      // Inline skill token: replace just the token. Core would insert a second
-      // "/" for tokens at the start of a line ("/sk" -> "//skill:name").
-      if (!isCoreSlashContext(cursorLine, beforeCursor) && extractPrefix(beforeCursor) === prefix) {
+      const token = extractPrefix(beforeCursor);
+      // Replace-just-the-token for items whose prefix IS the raw token.
+      // Skill items take it everywhere except the leading command token
+      // (core would insert a second "/"). Leading path-shaped tokens
+      // ("/etc/", "/.env") take it too: core's applyCompletion misreads
+      // "/."-rooted single segments as command names and prepends "/".
+      // Other delegated file items go to core untouched.
+      const replaceToken = token === prefix && (
+        (item.value.startsWith("/skill:") && !isLeadingSlashToken(cursorLine, beforeCursor))
+        || (isLeadingSlashToken(cursorLine, beforeCursor) && prefix !== "/" && isPathShapedSlashToken(prefix))
+      );
+      if (replaceToken) {
         const currentLine = lines[cursorLine] ?? "";
         const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
         const afterCursor = currentLine.slice(cursorCol);
@@ -189,7 +229,7 @@ function snapshotChanged(before: Snapshot, after: Snapshot): boolean {
 function isInlineSlashToken(editor: EditorLike, snapshot: Snapshot): boolean {
   const lines = editor.getLines();
   const beforeCursor = (lines[snapshot.cursorLine] ?? "").slice(0, snapshot.cursorCol);
-  if (isCoreSlashContext(snapshot.cursorLine, beforeCursor)) return false;
+  if (isLeadingSlashToken(snapshot.cursorLine, beforeCursor)) return false;
   const prefix = extractPrefix(beforeCursor);
   // Require at least one character after "/" so prose like "a / b" stays quiet.
   return prefix !== undefined && prefix.length > 1;
