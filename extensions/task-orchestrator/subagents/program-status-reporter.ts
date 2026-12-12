@@ -158,17 +158,22 @@ export class ProgramStatusReporter {
 	 * finished daemon tasks for a long time, and one record per finished
 	 * run would fill the terminal's status list with history. */
 	sync(tasks: readonly ProgramStatusTask[]): void {
-		if (!this.enabled) return;
 		const liveIds = new Set<string>();
 		const finishedIds = new Set<string>();
+		const presentIds = new Set<string>();
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
 			if (id === undefined) continue;
+			presentIds.add(id);
 			if (task.state === "done") finishedIds.add(id);
 		}
 		// The first snapshot is the baseline: whatever was finished by then
-		// belongs to a previous session.
+		// belongs to a previous session. The baseline is taken even while
+		// the reporter is disabled, so a reporter that starts disabled (a
+		// non-terminal, or the interactive mode turned on later) still
+		// knows which runs were already finished when the session began.
 		if (this.historyIds === undefined) this.historyIds = finishedIds;
+		if (!this.enabled) return;
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
 			if (id === undefined) continue;
@@ -208,18 +213,27 @@ export class ProgramStatusReporter {
 		}
 		// `flashed` remembers which runs already reported their outcome, so
 		// a finished run is not reported twice. It grows by one entry per
-		// finished run, so it is capped; the oldest entries go first.
-		while (this.flashed.size > MAX_FLASHED) {
-			const oldest = this.flashed.values().next();
-			if (oldest.done) break;
-			this.flashed.delete(oldest.value);
-		}
+		// finished run, so it is capped; the oldest entries go first. A run
+		// that is STILL in the snapshot keeps its mark: dropping it would
+		// make the next poll report the same finished run again.
+		this.capSeen(this.flashed, presentIds);
 		// `seenLive` grows by one entry per run the process watched. Only
 		// the recent ones can still be reported, so the window is capped.
-		while (this.seenLive.size > MAX_FLASHED) {
-			const oldest = this.seenLive.values().next();
-			if (oldest.done) break;
-			this.seenLive.delete(oldest.value);
+		// A run that is still live keeps its mark for the same reason: the
+		// mark is what tells a finish from history.
+		this.capSeen(this.seenLive, presentIds);
+	}
+
+	/** Drop the oldest entries of `marks` until the set is within the
+	 * window. An entry whose id is still in `presentIds` is kept: it
+	 * belongs to a run the snapshot still knows about, and dropping it
+	 * would make the next poll treat that run as never seen. */
+	private capSeen(marks: Set<string>, presentIds: Set<string>): void {
+		if (marks.size <= MAX_FLASHED) return;
+		for (const id of marks) {
+			if (marks.size <= MAX_FLASHED) break;
+			if (presentIds.has(id)) continue;
+			marks.delete(id);
 		}
 	}
 

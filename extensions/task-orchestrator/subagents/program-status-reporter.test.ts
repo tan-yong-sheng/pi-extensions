@@ -130,6 +130,36 @@ describe("program status reporter", () => {
 		expect(written.length).toBe(0);
 	});
 
+	test("a reporter that starts disabled still takes the history baseline", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: false, env: {} });
+		// The reporter starts disabled, so nothing is written, but the
+		// baseline must still be taken: a run that finished before the
+		// session began is history and must not flash when the reporter
+		// turns on later.
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+		rep.setInteractive(true);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+	});
+
+	test("a finished run keeps its mark when the window overflows", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		// Run 1 finishes first, so it is the OLDEST entry of the mark
+		// sets. The window then overflows with later runs, and the cap has
+		// to skip run 1 because the snapshot still knows about it.
+		rep.sync([{ numericId: 1, state: "running" }]);
+		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
+		for (let i = 2; i <= 90; i++) {
+			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "running" }]);
+			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "done", result: "success" }]);
+		}
+		const doneReports = written.filter((w) => /:id=subagents\/1:/.test(w) && w.includes("state=done"));
+		expect(doneReports.length).toBe(1);
+	});
+
 	test("leaving the interactive mode stops the reports", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
