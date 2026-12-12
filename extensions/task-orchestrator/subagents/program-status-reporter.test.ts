@@ -60,22 +60,45 @@ describe("program status reporter", () => {
 	test("a finished run reports once, then leaves the list", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
-		const done = { numericId: 42, state: "done", result: "success" } as const;
-		rep.sync([done]);
-		rep.sync([done]);
-		rep.sync([done]);
-		expect(written.length).toBe(2);
-		expect(written[0]).toContain("state=done");
-		expect(written[1]).toContain("state=clear");
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(3);
+		expect(written[0]).toContain("state=working");
+		expect(written[1]).toContain("state=done");
+		expect(written[2]).toContain("state=clear");
+	});
+
+	test("a run finished before this process saw it is not reported", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+	});
+
+	test("a killed run reports once, then leaves the list", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "killed" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "killed" }]);
+		expect(written.length).toBe(3);
+		expect(written[1]).toContain("state=idle");
+		expect(written[2]).toContain("state=clear");
 	});
 
 	test("a restarted run reports again", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
 		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
 		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
 		rep.sync([{ numericId: 42, state: "running" }]);
-		expect(written[2]).toContain("state=working");
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.map((w) => w.includes("state=") ? w.slice(w.indexOf("state="), w.indexOf(":id=")) : w)).toEqual([
+			"state=working", "state=done", "state=clear", "state=working", "state=done",
+		]);
 	});
 
 	test("a task that left the snapshot is cleared", () => {

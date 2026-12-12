@@ -46,7 +46,11 @@ type TerminalWatch = { reporter: ProgramStatusReporter; tasks: ProgramStatusTask
 const WATCH_KEY = Symbol.for("task-orchestrator.osc7501-stdout-watch");
 
 function watchState(): TerminalWatch | undefined {
-	return (globalThis as Record<symbol, unknown>)[WATCH_KEY] as TerminalWatch | undefined;
+	// The key survives /reload, so the value may predate this module's shape.
+	const value = (globalThis as Record<symbol, unknown>)[WATCH_KEY] as Partial<TerminalWatch> | undefined;
+	if (!value || typeof value.reporter !== "object" || typeof value.reporter?.sync !== "function") return undefined;
+	if (!Array.isArray(value.tasks)) value.tasks = [];
+	return value as TerminalWatch;
 }
 
 /** Patch stdout once per process so a TUI stop re-sends the records: the
@@ -133,4 +137,8 @@ export function bindProgramStatus(interactive: boolean): void {
 export function clearProgramStatus(): void {
 	process.removeListener("SIGCONT", onSigcont);
 	reporter.clearAll();
+	// The session is over: a later TUI stop must not resurrect its records.
+	reporter.setInteractive(false);
+	const watch = watchState();
+	if (watch) watch.tasks = [];
 }

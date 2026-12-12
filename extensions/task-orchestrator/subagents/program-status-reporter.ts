@@ -130,12 +130,18 @@ export class ProgramStatusReporter {
 		const liveIds = new Set<string>();
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
-			const state = programStatusStateOf(task);
-			const finished = state === "done" || state === "error";
-			// Left out of liveIds, so the sweep below clears the record.
-			if (finished && this.flashed.has(id)) continue;
-			if (!finished) this.flashed.delete(id);
+			const finished = task.state === "done";
+			if (finished) {
+				// Never seen live in this process (history from before this
+				// session): no row and no flash.
+				if (!this.sent.has(id)) continue;
+				// Already flashed: left out of liveIds so the sweep clears it.
+				if (this.flashed.has(id)) continue;
+			} else {
+				this.flashed.delete(id);
+			}
 			liveIds.add(id);
+			const state = programStatusStateOf(task);
 			const title = task.agent ? `subagent ${task.agent}` : "subagent";
 			const report = formatProgramStatus({ state, id, title, msg: programStatusMessage(task, state) });
 			if (this.sent.get(id) === report) continue;
