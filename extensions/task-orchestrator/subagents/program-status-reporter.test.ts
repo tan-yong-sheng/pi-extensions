@@ -214,6 +214,75 @@ describe("program status reporter", () => {
 		expect(doneReports.length).toBe(1);
 	});
 
+	test("a restarted run with the same id reports its new outcome", () => {
+		// The daemon reuses numeric ids. A run that finished, had its row
+		// cleared, and then comes back under the same id is a NEW run: its
+		// outcome must be reported, not suppressed by the old run's mark.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		// The next poll clears the row.
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		// The id comes back, running.
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		const doneRows = written.filter((w) => /:id=subagents\/42:/.test(w) && w.includes("state=done"));
+		expect(doneRows.length).toBe(2);
+	});
+
+	test("a restarted run reports its outcome after a wipe", () => {
+		// The same restart, but the terminal is wiped in between: the wipe
+		// must not leave the old run's mark behind and swallow the new
+		// run's outcome.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		rep.invalidate();
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		const doneRows = written.filter((w) => /:id=subagents\/42:/.test(w) && w.includes("state=done"));
+		expect(doneRows.length).toBe(2);
+	});
+
+	test("the reporter's memory stays bounded over many runs", () => {
+		// The daemon keeps finished tasks in its list, so the number of ids
+		// the reporter has seen grows with every run. The memory of the
+		// reporter must not.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		for (let i = 1; i <= 300; i++) {
+			rep.sync([{ numericId: i, state: "running" }]);
+			rep.sync([{ numericId: i, state: "done", result: "success" }]);
+		}
+		const doneRows = written.filter((w) => w.includes("state=done"));
+		// Every run reported its outcome exactly once.
+		expect(doneRows.length).toBe(300);
+		// The internal state is bounded: the reporter does not grow with
+		// the number of runs.
+		const size = (rep as unknown as { records: Map<string, unknown>; reported: Set<string> });
+		expect(size.records.size).toBeLessThanOrEqual(64);
+		expect(size.reported.size).toBeLessThanOrEqual(64);
+	});
+
+	test("an evicted run does not report its outcome twice", () => {
+		// A run whose record was evicted from the window still has to be
+		// known as "outcome already shown", or the next poll would flash it
+		// a second time.
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 1, state: "running" }]);
+		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
+		// The window overflows with later runs.
+		for (let i = 2; i <= 90; i++) {
+			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "running" }]);
+			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "done", result: "success" }]);
+		}
+		const doneRows = written.filter((w) => /:id=subagents\/1:/.test(w) && w.includes("state=done"));
+		expect(doneRows.length).toBe(1);
+	});
+
 	test("leaving the interactive mode stops the reports", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
