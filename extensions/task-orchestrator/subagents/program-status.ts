@@ -28,9 +28,14 @@ export type ProgramStatusKind = "permission" | "question" | "auth";
  * allows `[A-Za-z0-9_.+-]{1,32}`. */
 export const PROGRAM_STATUS_APP = "pi-bg-tasks";
 
-/** Root segment of every child record. The parent owns the root record;
- * children live under this segment so a `clear` of the parent's own
- * record never touches them. */
+/** Root segment of every child record.
+ *
+ * The prefix does NOT isolate the children from a clear of the root
+ * record: the protocol gives records a parent-child relation by `/`, and
+ * a clear removes the addressed record and every record beneath it. Pi's
+ * own root report has no id, so its clear removes EVERY record on the
+ * terminal, children included - which is why the host watches stdout for
+ * that sequence and rewrites the records afterwards. */
 export const PROGRAM_STATUS_ROOT = "subagents";
 
 /** Decoded `title` limit (protocol: base64 UTF-8 single-line label). */
@@ -93,12 +98,35 @@ export function isValidProgramStatusId(id: string): boolean {
 	return segments.every((segment) => ID_SEGMENT_PATTERN.test(segment));
 }
 
-/** Build the record id for one child run. The run key is sanitized into a
- * valid single segment, so a pueue id or a hashed run id can be used
- * directly. */
-export function programStatusId(runKey: string): string {
-	const segment = runKey.replace(/[^A-Za-z0-9_.+-]/g, "-").slice(0, MAX_ID_SEGMENT_CHARS);
-	return `${PROGRAM_STATUS_ROOT}/${segment}`;
+/** Build the record id for one child run.
+ *
+ * The run key must be representable as ONE protocol segment
+ * (`[A-Za-z0-9_.+-]{1,32}`). The segment alphabet has no escape, so a
+ * key that does not fit cannot be encoded losslessly: rewriting it
+ * (`pueue:42` -> `pueue-42`) makes two distinct runs share one id, and
+ * a shared id means one run's report overwrites another's record and one
+ * run's clear erases another. So an unrepresentable key is REFUSED
+ * (undefined) and the caller skips the run. A caller that needs an id
+ * for an arbitrary key can hash it first: a digest is a valid segment.
+ *
+ * Refusing is also the answer to an empty key: `subagents/` is not a
+ * valid id, so building it here would only move the failure to the
+ * encoder, which throws. */
+export function programStatusId(runKey: string): string | undefined {
+	if (!ID_SEGMENT_PATTERN.test(runKey)) return undefined;
+	return `${PROGRAM_STATUS_ROOT}/${runKey}`;
+}
+
+/** True when `id` addresses a CHILD record of this extension's
+ * namespace: `subagents/<run>`, at least one segment below the
+ * namespace root.
+ *
+ * The namespace root itself (`subagents`) is not a valid target. The
+ * protocol gives records a parent-child relation by `/`, and a clear
+ * removes the addressed record AND everything beneath it, so clearing
+ * `subagents` would erase every child record at once. */
+export function isChildProgramStatusId(id: string): boolean {
+	return isValidProgramStatusId(id) && id.startsWith(`${PROGRAM_STATUS_ROOT}/`) && id.split("/").length >= 2;
 }
 
 /** Encode one report. Returns the escape sequence with no trailing
@@ -106,11 +134,19 @@ export function programStatusId(runKey: string): string {
  * terminal grid. */
 export function formatProgramStatus(fields: ProgramStatusFields): string {
 	const pairs = [`state=${fields.state}`];
-	if (!isValidProgramStatusId(fields.id)) throw new Error(`invalid program-status id: ${fields.id}`);
+	// Only a child id of this namespace is emitted. The protocol
+	// discards a malformed id, and falling back to the root record would
+	// let a bad id overwrite the parent's own record.
+	if (!isChildProgramStatusId(fields.id)) throw new Error(`invalid program-status id: ${fields.id}`);
 	pairs.push(`id=${fields.id}`);
 	if (fields.state !== "clear") pairs.push(`app=${PROGRAM_STATUS_APP}`);
 	if (fields.state === "blocked" && fields.kind) pairs.push(`kind=${fields.kind}`);
-	if (fields.title !== undefined) pairs.push(`title=${encodeProgramStatusText(fields.title, MAX_TITLE_BYTES)}`);
-	if (fields.msg !== undefined) pairs.push(`msg=${encodeProgramStatusText(fields.msg, MAX_MSG_BYTES)}`);
+	// A clear removes the record and everything beneath it, so text on it
+	// is meaningless. It is dropped rather than encoded: a caller that
+	// passes a title by mistake must not put a label on a removal.
+	if (fields.state !== "clear") {
+		if (fields.title !== undefined) pairs.push(`title=${encodeProgramStatusText(fields.title, MAX_TITLE_BYTES)}`);
+		if (fields.msg !== undefined) pairs.push(`msg=${encodeProgramStatusText(fields.msg, MAX_MSG_BYTES)}`);
+	}
 	return `\x1b]7501;${pairs.join(":")}\x1b\\`;
 }

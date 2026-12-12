@@ -31,10 +31,11 @@ describe("program status encoding", () => {
 	});
 
 	test("a clear record carries no app and no text", () => {
-		const report = formatProgramStatus({ state: "clear", id: "subagents/42" });
+		const report = formatProgramStatus({ state: "clear", id: "subagents/42", title: "scout", msg: "Running" });
 		expect(report).toContain("state=clear");
 		expect(report).toContain("id=subagents/42");
 		expect(report).not.toContain("app=");
+		expect(report).not.toContain("title=");
 		expect(report).not.toContain("msg=");
 	});
 
@@ -62,13 +63,44 @@ describe("program status encoding", () => {
 		expect(isValidProgramStatusId(`subagents/${"x".repeat(32)}`)).toBe(true);
 	});
 
+	test("the whole-id byte limit is enforced", () => {
+		// A segment is at most 32 bytes, so the 128-byte whole-id limit is
+		// only reachable with several segments. This id is exactly 128
+		// bytes: "s/" + 32 + "/" + 32 + "/" + 32 + "/" + 27.
+		const atLimit = `s/${"x".repeat(32)}/${"y".repeat(32)}/${"z".repeat(32)}/${"w".repeat(27)}`;
+		expect(Buffer.byteLength(atLimit, "utf8")).toBe(128);
+		expect(isValidProgramStatusId(atLimit)).toBe(true);
+		expect(isValidProgramStatusId(`${atLimit}w`)).toBe(false);
+	});
+
+	test("the depth limit is enforced", () => {
+		// Eight segments are allowed: the namespace root plus seven below.
+		const seven = Array.from({ length: 7 }, () => "s").join("/");
+		const eight = Array.from({ length: 8 }, () => "s").join("/");
+		expect(isValidProgramStatusId(`subagents/${seven}`)).toBe(true);
+		expect(isValidProgramStatusId(`subagents/${eight}`)).toBe(false);
+	});
+
 	test("an invalid id is refused", () => {
 		expect(() => formatProgramStatus({ state: "working", id: "bad id" })).toThrow(/invalid program-status id/);
 	});
 
-	test("the run key is sanitized into a valid segment", () => {
+	test("only a child id of the namespace is emitted", () => {
+		// The namespace root alone is not a valid target: a clear removes
+		// the addressed record AND everything beneath it, so clearing
+		// "subagents" would erase every child record at once.
+		expect(() => formatProgramStatus({ state: "clear", id: "subagents" })).toThrow(/invalid program-status id/);
+		expect(() => formatProgramStatus({ state: "working", id: "other/42" })).toThrow(/invalid program-status id/);
+	});
+
+	test("an unrepresentable run key is refused", () => {
+		// The segment alphabet has no escape, so a key that does not fit
+		// cannot be encoded losslessly. Rewriting it would make two
+		// distinct runs share one record id.
 		expect(programStatusId("42")).toBe("subagents/42");
-		expect(programStatusId("pueue:42")).toBe("subagents/pueue-42");
-		expect(isValidProgramStatusId(programStatusId("x".repeat(80)))).toBe(true);
+		expect(programStatusId("pueue:42")).toBeUndefined();
+		expect(programStatusId("")).toBeUndefined();
+		expect(programStatusId("x".repeat(33))).toBeUndefined();
+		expect(programStatusId("x".repeat(32))).toBe("subagents/" + "x".repeat(32));
 	});
 });
