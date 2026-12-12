@@ -230,9 +230,14 @@ export class ProgramStatusReporter {
 				const live = this.records.get(id);
 				if (live === undefined) continue;
 				if (live.onScreen && live.report === report) continue;
+				// The write comes FIRST: if it throws, the entry still says
+				// "nothing on screen", so the next poll writes the row again.
+				// The other way round the reporter would believe a row it
+				// never managed to write, and the run would have no row at
+				// all.
+				this.write(report);
 				live.report = report;
 				live.onScreen = true;
-				this.write(report);
 				continue;
 			}
 			if (entry === undefined) {
@@ -248,27 +253,33 @@ export class ProgramStatusReporter {
 					this.records.set(id, { state: "cleared", report: "", onScreen: false });
 					continue;
 				}
-				this.records.set(id, { state: "flashed", report, onScreen: true });
 				this.write(report);
+				this.records.set(id, { state: "flashed", report, onScreen: true });
 				continue;
 			}
 			switch (entry.state) {
 				case "live":
 				case "restore":
 					// The outcome row: flash it once. `restore` means the row
-					// was lost to a wipe, so it is written again.
+					// was lost to a wipe, so it is written again. The write
+					// comes first for the same reason as above: a failed
+					// write leaves the entry unchanged, so the next poll
+					// tries again.
+					this.write(report);
 					entry.state = "flashed";
 					entry.report = report;
 					entry.onScreen = true;
-					this.write(report);
 					break;
 				case "flashed":
-					// The outcome was shown; the row leaves the list now.
+					// The outcome was shown; the row leaves the list now. The
+					// clear is written before the entry is updated: if it
+					// throws, the terminal still has the row and the entry
+					// still says so, so the next poll clears it again.
+					this.write(formatProgramStatus({ state: "clear", id }));
 					entry.state = "cleared";
 					entry.report = "";
 					entry.onScreen = false;
-					this.reported.add(id);
-					this.write(formatProgramStatus({ state: "clear", id }));
+					this.rememberReported(id);
 					break;
 				case "cleared":
 					// The terminal has no row for this run any more, and the

@@ -283,6 +283,50 @@ describe("program status reporter", () => {
 		expect(doneRows.length).toBe(1);
 	});
 
+	test("a write that throws is retried on the next poll", () => {
+		// A failing write must not leave the reporter believing the row is
+		// on screen: the next poll has to write it again.
+		const written: string[] = [];
+		let fail = true;
+		const rep = new ProgramStatusReporter({
+			write: (data: string) => {
+				if (fail) throw new Error("terminal gone");
+				written.push(data);
+			},
+			isTTY: true,
+			env: {},
+		});
+		expect(() => rep.sync([{ numericId: 42, state: "running" }])).toThrow();
+		// The terminal comes back.
+		fail = false;
+		rep.sync([{ numericId: 42, state: "running" }]);
+		expect(written.filter((w) => w.includes("id=subagents/42:")).length).toBe(1);
+	});
+
+	test("a clear that throws is retried on the next poll", () => {
+		// Same for the clear: if it fails, the terminal still has the row,
+		// so the reporter has to try again.
+		const written: string[] = [];
+		let failClear = false;
+		const rep = new ProgramStatusReporter({
+			write: (data: string) => {
+				if (failClear && data.includes("state=clear")) throw new Error("terminal gone");
+				written.push(data);
+			},
+			isTTY: true,
+			env: {},
+		});
+		const done = { numericId: 42, state: "done", result: "success" } as const;
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([done]);
+		failClear = true;
+		expect(() => rep.sync([done])).toThrow();
+		failClear = false;
+		rep.sync([done]);
+		const clears = written.filter((w) => w.includes("id=subagents/42") && w.includes("state=clear"));
+		expect(clears.length).toBe(1);
+	});
+
 	test("leaving the interactive mode stops the reports", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
