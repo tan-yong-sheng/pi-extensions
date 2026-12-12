@@ -10,13 +10,11 @@ import {
 } from "./program-status.ts";
 
 describe("program status encoding", () => {
-	test("a working record carries state, id and app", () => {
+	test("a working record carries state, id, app, title and msg in order", () => {
 		const report = formatProgramStatus({ state: "working", id: "subagents/42", title: "scout", msg: "Running" });
-		expect(report).toStartWith("\x1b]7501;");
-		expect(report).toEndWith("\x1b\\");
-		expect(report).toContain("state=working");
-		expect(report).toContain("id=subagents/42");
-		expect(report).toContain("app=pi-bg-tasks");
+		expect(report).toBe(
+			"\x1b]7501;state=working:id=subagents/42:app=pi-bg-tasks:title=c2NvdXQ=:msg=UnVubmluZw==\x1b\\",
+		);
 	});
 
 	test("title and msg are base64 UTF-8", () => {
