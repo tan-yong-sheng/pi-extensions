@@ -76,7 +76,7 @@ export function isLeadingSlashToken(cursorLine: number, textBeforeCursor: string
 
 /**
  * Path-shaped slash tokens delegate to core's file/folder completion: the
- * bare "/", anything with a second "/" ("/dir", "/dir/file"), and dotfile
+ * bare "/", anything with a second "/" ("/dir/", "/dir/file"), and dotfile
  * roots ("/.", "/.env"). Single-segment words stay skill territory so "/s"
  * keeps suggesting skills.
  */
@@ -114,11 +114,18 @@ export function createProvider(current: AutocompleteProvider, getSkills: () => S
 
     async getSuggestions(lines, cursorLine, cursorCol, options): Promise<AutocompleteSuggestions | null> {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
+      const firstPrefix = extractPrefix(beforeCursor);
       if (isLeadingSlashToken(cursorLine, beforeCursor)) {
+        // A path-shaped first token ("/etc/", "/.env") is a file path, not a
+        // command name. Bare "/" and single segments ("/s") keep the
+        // command menu -- they are indistinguishable from command names.
+        if (firstPrefix !== undefined && firstPrefix !== "/" && isPathShapedSlashToken(firstPrefix)) {
+          return current.getSuggestions(lines, cursorLine, cursorCol, { ...options, force: true });
+        }
         return current.getSuggestions(lines, cursorLine, cursorCol, options);
       }
 
-      const prefix = extractPrefix(beforeCursor);
+      const prefix = firstPrefix;
       if (prefix === undefined) {
         return current.getSuggestions(lines, cursorLine, cursorCol, options);
       }
@@ -145,11 +152,18 @@ export function createProvider(current: AutocompleteProvider, getSkills: () => S
 
     applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
       const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
-      // Inline skill token: replace just the token. Only our own items take
-      // this branch -- delegated file suggestions must reach core's
-      // applyCompletion untouched. Core would insert a second "/" for tokens
-      // at the start of a line ("/sk" -> "//skill:name").
-      if (item.value.startsWith("/skill:") && !isLeadingSlashToken(cursorLine, beforeCursor) && extractPrefix(beforeCursor) === prefix) {
+      const token = extractPrefix(beforeCursor);
+      // Replace-just-the-token for items whose prefix IS the raw token.
+      // Skill items take it everywhere except the leading command token
+      // (core would insert a second "/"). Leading path-shaped tokens
+      // ("/etc/", "/.env") take it too: core's applyCompletion misreads
+      // "/."-rooted single segments as command names and prepends "/".
+      // Other delegated file items go to core untouched.
+      const replaceToken = token === prefix && (
+        (item.value.startsWith("/skill:") && !isLeadingSlashToken(cursorLine, beforeCursor))
+        || (isLeadingSlashToken(cursorLine, beforeCursor) && prefix !== "/" && isPathShapedSlashToken(prefix))
+      );
+      if (replaceToken) {
         const currentLine = lines[cursorLine] ?? "";
         const beforePrefix = currentLine.slice(0, cursorCol - prefix.length);
         const afterCursor = currentLine.slice(cursorCol);

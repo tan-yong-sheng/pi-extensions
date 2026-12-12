@@ -25,10 +25,13 @@ function fakeCurrent(result: AutocompleteSuggestions | null = { items: [{ value:
 			return result;
 		},
 		applyCompletion: (lines, cursorLine, cursorCol, item, prefix) => {
-			const line = (lines[cursorLine] ?? "").slice(0, cursorCol - prefix.length) + item.value;
+			const line = lines[cursorLine] ?? "";
+			const head = line.slice(0, cursorCol - prefix.length);
+			const tail = line.slice(cursorCol);
+			const newLine = head + item.value + tail;
 			const newLines = [...lines];
-			newLines[cursorLine] = line;
-			return { lines: newLines, cursorLine, cursorCol: line.length };
+			newLines[cursorLine] = newLine;
+			return { lines: newLines, cursorLine, cursorCol: head.length + item.value.length };
 		},
 	};
 	return { provider, calls };
@@ -127,6 +130,24 @@ describe("createProvider.getSuggestions", () => {
 		expect(result?.prefix).toBe("/etc");
 		expect(calls).toEqual([{ force: true }]);
 	});
+
+	test("path-shaped FIRST token on line 0 delegates with force", async () => {
+		const { provider, calls } = providerWith();
+		await provider.getSuggestions(["/etc/"], 0, 5, OPTS);
+		expect(calls).toEqual([{ force: true }]);
+	});
+
+	test("bare slash first token keeps the command menu", async () => {
+		const { provider, calls } = providerWith();
+		await provider.getSuggestions(["/"], 0, 1, OPTS);
+		expect(calls).toEqual([{ force: undefined }]);
+	});
+
+	test("single-segment first token keeps command context", async () => {
+		const { provider, calls } = providerWith();
+		await provider.getSuggestions(["/s"], 0, 2, OPTS);
+		expect(calls).toEqual([{ force: undefined }]);
+	});
 });
 
 describe("createProvider.applyCompletion", () => {
@@ -140,8 +161,22 @@ describe("createProvider.applyCompletion", () => {
 	test("non-skill item delegates to core applyCompletion", () => {
 		const { provider } = providerWith();
 		const item: AutocompleteItem = { value: "/etc/passwd", label: "passwd" };
-		const out = provider.applyCompletion(["see /etc/pa"], 0, 11, item, "/etc/pa");
-		// Fake core replaces the prefix with the item value.
-		expect(out.lines[0]).toBe("see /etc/passwd");
+		const out = provider.applyCompletion(["see /etc/pa tail"], 0, 11, item, "/etc/pa");
+		// Fake core replaces the prefix and preserves the suffix.
+		expect(out.lines[0]).toBe("see /etc/passwd tail");
+	});
+
+	test("leading path-shaped item replaces the token without a second slash", () => {
+		const { provider } = providerWith();
+		const item: AutocompleteItem = { value: "/.env", label: ".env" };
+		const out = provider.applyCompletion(["/.e"], 0, 3, item, "/.e");
+		expect(out.lines[0]).toBe("/.env");
+	});
+
+	test("leading path-shaped item keeps the suffix", () => {
+		const { provider } = providerWith();
+		const item: AutocompleteItem = { value: "/etc/passwd", label: "passwd" };
+		const out = provider.applyCompletion(["/etc/pa and more"], 0, 7, item, "/etc/pa");
+		expect(out.lines[0]).toBe("/etc/passwd and more");
 	});
 });
