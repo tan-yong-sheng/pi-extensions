@@ -2,7 +2,7 @@
 // tasks the reporter wants.
 
 import { describe, expect, test } from "bun:test";
-import { bindProgramStatus, clearProgramStatus, isTerminalRecordWipe, programStatusTasks } from "./program-status-host.ts";
+import { bindProgramStatus, clearProgramStatus, isTerminalRecordWipe, programStatusTasks, syncProgramStatus } from "./program-status-host.ts";
 
 const SUBAGENT_LABEL = "pi-session:s1;completion:follow-up;subagent:scout";
 const SHELL_LABEL = "pi-session:s1;completion:follow-up";
@@ -65,5 +65,30 @@ describe("terminal record wipe detection", () => {
 
 	test("a no-id report is not a wipe", () => {
 		expect(isTerminalRecordWipe("\x1b]7501;state=working:app=pi\x1b\\")).toBe(false);
+	});
+});
+
+describe("the host always syncs", () => {
+	test("the snapshot reaches the reporter even when reporting is off", () => {
+		const original = process.stdout.write;
+		try {
+			// The host always syncs; the reporter decides whether to write.
+			// If the host skipped the sync, a run that had already finished
+			// would flash as new once the interactive mode turned on, because
+			// the reporter would latch its history baseline late.
+			bindProgramStatus(true);
+			syncProgramStatus([{ id: 11, status: { Running: {} }, label: SUBAGENT_LABEL }]);
+			bindProgramStatus(false);
+			syncProgramStatus([{ id: 12, status: { Running: {} }, label: SUBAGENT_LABEL }]);
+			// The mapped snapshot is kept where the wipe handler can reach
+			// it, so the second sync (the one with reporting off) is
+			// observable: it reached the reporter.
+			const watch = (globalThis as Record<symbol, { tasks?: unknown[] }>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
+			expect(watch?.tasks).toEqual([{ numericId: 12, agent: "scout", state: "running" }]);
+		} finally {
+			clearProgramStatus();
+			process.stdout.write = original;
+			delete (globalThis as Record<symbol, unknown>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
+		}
 	});
 });
