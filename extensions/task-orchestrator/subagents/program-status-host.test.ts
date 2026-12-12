@@ -1,0 +1,63 @@
+// program-status-host.test.ts — the mapping from a daemon snapshot to the
+// tasks the reporter wants.
+
+import { describe, expect, test } from "bun:test";
+import { bindProgramStatus, isTerminalRecordWipe, programStatusTasks } from "./program-status-host.ts";
+
+const SUBAGENT_LABEL = "pi-session:s1;completion:follow-up;subagent:scout";
+const SHELL_LABEL = "pi-session:s1;completion:follow-up";
+
+describe("program status tasks", () => {
+	test("a subagent task becomes a report task", () => {
+		const tasks = programStatusTasks([{ id: 7, status: { Running: {} }, label: SUBAGENT_LABEL }]);
+		expect(tasks).toEqual([{ numericId: 7, agent: "scout", state: "running" }]);
+	});
+
+	test("a shell task is not a program", () => {
+		expect(programStatusTasks([{ id: 7, status: { Running: {} }, label: SHELL_LABEL }])).toEqual([]);
+	});
+
+	test("a done task carries its result", () => {
+		const tasks = programStatusTasks([{ id: 8, status: { Done: { result: "Success" } }, label: SUBAGENT_LABEL }]);
+		expect(tasks[0]).toMatchObject({ state: "done", result: "success" });
+	});
+
+	test("a failed task carries its result", () => {
+		const tasks = programStatusTasks([{ id: 9, status: { Done: { result: "Failed(1)" } }, label: SUBAGENT_LABEL }]);
+		expect(tasks[0]).toMatchObject({ state: "done", result: "failed(1)" });
+	});
+
+	test("an object result carries the exit code", () => {
+		const tasks = programStatusTasks([
+			{ id: 10, status: { Done: { result: { Failed: { exit_code: 1 } } } }, label: SUBAGENT_LABEL },
+		]);
+		expect(tasks[0]).toMatchObject({ state: "done", result: "failed", exitCode: 1 });
+	});
+});
+
+describe("terminal record wipe detection", () => {
+	test("a repeated bind keeps one stdout wrapper", () => {
+		const original = process.stdout.write;
+		try {
+			bindProgramStatus(true);
+			const once = process.stdout.write;
+			expect(once).not.toBe(original);
+			bindProgramStatus(true);
+			expect(process.stdout.write).toBe(once);
+		} finally {
+			process.stdout.write = original;
+		}
+	});
+
+	test("Pi's no-id clear of the whole record set is a wipe", () => {
+		expect(isTerminalRecordWipe("\x1b]7501;state=clear\x1b\\")).toBe(true);
+	});
+
+	test("a clear of one child record is not a wipe", () => {
+		expect(isTerminalRecordWipe("\x1b]7501;state=clear:id=subagents%2F7\x1b\\")).toBe(false);
+	});
+
+	test("a no-id report is not a wipe", () => {
+		expect(isTerminalRecordWipe("\x1b]7501;state=working:app=pi\x1b\\")).toBe(false);
+	});
+});
