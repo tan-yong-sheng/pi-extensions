@@ -50,7 +50,7 @@ export const MAX_ID_BYTES = 128;
 export const MAX_ID_DEPTH = 8;
 
 /** A record id segment: `[A-Za-z0-9_.+-]{1,32}` per the protocol. */
-const ID_SEGMENT_PATTERN = /^[A-Za-z0-9_.+-]{1,32}$/;
+const ID_SEGMENT_PATTERN = new RegExp(`^[A-Za-z0-9_.+-]{1,${MAX_ID_SEGMENT_CHARS}}$`);
 
 export type ProgramStatusFields = {
 	state: ProgramStatusState;
