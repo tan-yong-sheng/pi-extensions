@@ -132,6 +132,9 @@ type RecordEntry = {
 export class ProgramStatusReporter {
 	private readonly write: (data: string) => void;
 	private readonly isTTY: boolean;
+	/** `bun test` has no TTY, so a test that needs the write path sets this.
+	 * `undefined` means "use the real stream". */
+	private isTTYOverride: boolean | undefined;
 	private readonly env: Record<string, string | undefined>;
 	/** One entry per record id the snapshot holds. The entry IS the state:
 	 * it replaces the separate `sent` / `flashed` / `retired` / `seenLive`
@@ -163,12 +166,25 @@ export class ProgramStatusReporter {
 		this.interactive = interactive;
 	}
 
+	/** Tests run without a TTY; this lets one exercise the write path. */
+	setIsTTY(isTTY: boolean): void {
+		this.isTTYOverride = isTTY;
+	}
+
+	/** Forget every record and the history baseline. Called when a session
+	 * ends: the daemon may hand the same numeric id to a new run, and the
+	 * next session must not inherit this one's finished runs as history. */
+	reset(): void {
+		this.records.clear();
+		this.historyIds = undefined;
+	}
+
 	/** Reporting is opt-out and only on a real terminal: `PI_PROGRAM_STATUS=0`
 	 * turns it off, the way it turns Pi's own root report off. */
 	get enabled(): boolean {
 		if (!this.interactive) return false;
 		if (this.env.PI_PROGRAM_STATUS === "0") return false;
-		return this.isTTY;
+		return this.isTTYOverride ?? this.isTTY;
 	}
 
 	/** Recompute every child record from the snapshot and write the

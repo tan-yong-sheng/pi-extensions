@@ -19,6 +19,15 @@ import { ProgramStatusReporter, type ProgramStatusTask } from "./program-status-
  * so only differences go to the terminal. */
 const reporter = new ProgramStatusReporter();
 
+/** The session the records belong to. A `/new` reuses this process and
+ * this extension, so a change here means the previous session's records
+ * and wipe-restore list are not this session's. */
+let boundSessionId: string | undefined;
+
+/** The reporter this host reports through. Exported so a test can drive
+ * the write path, which `bun test` (no TTY) otherwise never reaches. */
+export const programStatusReporter = reporter;
+
 /** Pi's TUI owns the root record AND the terminal lifecycle. When the TUI
  * stops — external editor, dialog, suspend — ProcessTerminal.stop() writes
  * ONE no-id `state=clear`, which the protocol reads as "remove every
@@ -119,8 +128,12 @@ function onSigcont(): void {
 }
 
 /** Bind the reporter to this session: the mode decides whether there is a
- * terminal at all, and the resume handler re-sends the records. */
-export function bindProgramStatus(interactive: boolean): void {
+ * terminal at all, and the resume handler re-sends the records. A new
+ * session id drops the previous session's state first, whether or not
+ * session_shutdown ran (`/new` may not fire it). */
+export function bindProgramStatus(interactive: boolean, sessionId?: string): void {
+	if (sessionId !== undefined && boundSessionId !== undefined && boundSessionId !== sessionId) clearProgramStatus();
+	if (sessionId !== undefined) boundSessionId = sessionId;
 	reporter.setInteractive(interactive);
 	if (interactive) watchTerminalRecords();
 	if (process.platform === "win32") return;
@@ -134,8 +147,10 @@ export function bindProgramStatus(interactive: boolean): void {
 export function clearProgramStatus(): void {
 	process.removeListener("SIGCONT", onSigcont);
 	reporter.clearAll();
-	// The session is over: a later TUI stop must not resurrect its records.
+	// The session is over: a later TUI stop must not resurrect its records,
+	// and the next session must not inherit its runs as history.
 	reporter.setInteractive(false);
+	reporter.reset();
 	const watch = watchState();
 	if (watch) watch.tasks = [];
 }

@@ -1611,7 +1611,9 @@ export default function (pi: ExtensionAPI) {
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
 		// Only the interactive TUI has a terminal to report to; the rpc /
 		// json / print modes would get the escape bytes in their output.
-		bindProgramStatus(ctx.mode === "tui");
+		// The session id lets the host drop the previous session's records:
+		// `/new` reuses this process.
+		bindProgramStatus(ctx.mode === "tui", sessionId);
 		footerSessionId = sessionId;
 		const missingPueue = !getPueueBin();
 		const missingPueued = !getPueuedBin();

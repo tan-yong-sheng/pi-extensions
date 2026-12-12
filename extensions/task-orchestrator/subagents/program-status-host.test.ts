@@ -2,7 +2,7 @@
 // tasks the reporter wants.
 
 import { describe, expect, test } from "bun:test";
-import { bindProgramStatus, clearProgramStatus, isTerminalRecordWipe, programStatusTasks, syncProgramStatus } from "./program-status-host.ts";
+import { bindProgramStatus, clearProgramStatus, isTerminalRecordWipe, programStatusReporter, programStatusTasks, syncProgramStatus } from "./program-status-host.ts";
 
 const SUBAGENT_LABEL = "pi-session:s1;completion:follow-up;subagent:scout";
 const SHELL_LABEL = "pi-session:s1;completion:follow-up";
@@ -87,6 +87,38 @@ describe("the host always syncs", () => {
 			expect(watch?.tasks).toEqual([{ numericId: 12, agent: "scout", state: "running" }]);
 		} finally {
 			clearProgramStatus();
+			process.stdout.write = original;
+			delete (globalThis as Record<symbol, unknown>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
+		}
+	});
+
+	test("a new session does not flash the previous session's finished runs", () => {
+		// Session 1 starts with nothing finished, so its history baseline is
+		// empty. Session 2 starts while the daemon still lists session 1's
+		// finished run: that run is history for session 2 and must not
+		// flash. Without a reset the reporter keeps session 1's EMPTY
+		// baseline, so the finished run looks new.
+		const original = process.stdout.write;
+		const writes: string[] = [];
+		process.stdout.write = ((chunk: unknown) => {
+			writes.push(String(chunk));
+			return true;
+		}) as typeof process.stdout.write;
+		// `bun test` has no TTY, so the write path is off unless asked for.
+		programStatusReporter.setIsTTY(true);
+		try {
+			bindProgramStatus(true, "s1");
+			syncProgramStatus([{ id: 8, status: { Running: {} }, label: SUBAGENT_LABEL }]);
+			syncProgramStatus([{ id: 8, status: { Done: { result: "Success" } }, label: SUBAGENT_LABEL }]);
+			// `/new`: same process, new session id. The bind drops session
+			// 1's records and history baseline before the first sync.
+			bindProgramStatus(true, "s2");
+			writes.length = 0;
+			syncProgramStatus([{ id: 7, status: { Done: { result: "Success" } }, label: SUBAGENT_LABEL }]);
+			expect(writes.join("")).not.toContain("state=done");
+		} finally {
+			clearProgramStatus();
+			programStatusReporter.setIsTTY(false);
 			process.stdout.write = original;
 			delete (globalThis as Record<symbol, unknown>)[Symbol.for("task-orchestrator.osc7501-stdout-watch")];
 		}

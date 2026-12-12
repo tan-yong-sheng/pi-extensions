@@ -51,10 +51,12 @@ integration is added.**
    fixed one-line state message.
 4. A finished run is reported once and then cleared: the daemon keeps a
    finished task in the snapshot for a long time, and one record per run
-   would fill the terminal's status list with history. A run that
-   finished before this process saw it live is not reported at all, so a
-   session start does not flash the whole history. A record whose task
-   left the snapshot is cleared the same way.
+   would fill the terminal's status list with history. A run that was
+   already finished in the FIRST snapshot this process saw is history and
+   is not reported, so a session start does not flash the whole history; a
+   run that finishes while this process is watching is reported even when
+   it finished between two polls. A record whose task left the snapshot
+   is cleared the same way.
 5. Reporting is off outside the interactive TUI, off on a non-terminal,
    and off with `PI_PROGRAM_STATUS=0` — the same switch that turns Pi's
    own root report off.
