@@ -27,21 +27,6 @@
 import { formatProgramStatus, programStatusId, type ProgramStatusState } from "./program-status.ts";
 import { isStoppedResult } from "../model/task-state.ts";
 
-/** How many records the reporter keeps at once. The daemon keeps finished
- * tasks in its list for a long time, so the number of ids this reporter
- * has seen is NOT bounded by the snapshot: it grows with every run the
- * session starts. The window is therefore bounded on its own, and the
- * ids that fall out of it are remembered in `reported` (below) so their
- * outcome is not flashed a second time. */
-const MAX_RECORDS = 64;
-
-/** How many finished runs the reporter remembers as "outcome already
- * shown". This is what survives the eviction of a record: a run whose
- * record was dropped is still known to have reported already, so the
- * next poll does not write its outcome again. Bounded for the same
- * reason as `MAX_RECORDS`. */
-const MAX_REPORTED = 64;
-
 /** What the reporter needs to know about one subagent task. The caller
  * owns the daemon shape; this module never reads the daemon. */
 export type ProgramStatusTask = {
@@ -148,15 +133,14 @@ export class ProgramStatusReporter {
 	private readonly write: (data: string) => void;
 	private readonly isTTY: boolean;
 	private readonly env: Record<string, string | undefined>;
-	/** One entry per record id this reporter has written. The entry IS the
-	 * state: it replaces the separate `sent` / `flashed` / `retired` /
-	 * `seenLive` sets, which had to be kept in sync with each other and
-	 * grew by a separate copy of the same ids. */
+	/** One entry per record id the snapshot holds. The entry IS the state:
+	 * it replaces the separate `sent` / `flashed` / `retired` / `seenLive`
+	 * sets, which had to be kept in sync with each other and grew by a
+	 * separate copy of the same ids. The map needs no window of its own:
+	 * an entry is deleted in the same poll that drops its id from the
+	 * snapshot, so the memory is bounded by the snapshot the caller
+	 * already holds. */
 	private readonly records = new Map<string, RecordEntry>();
-	/** The ids whose outcome was already written. Holds the runs whose
-	 * record was evicted from `records`, so the eviction does not turn
-	 * into a second flash. Bounded: the oldest entry is dropped first. */
-	private readonly reported = new Set<string>();
 	/** The ids that were ALREADY FINISHED in the first snapshot of this
 	 * process. Those are runs from a previous session: no row and no
 	 * flash. A run that finished between two polls was NOT in this set
@@ -221,9 +205,6 @@ export class ProgramStatusReporter {
 				// A run this process sees going. A run that comes back with
 				// the same id (the daemon reuses numbers) starts a fresh row:
 				// its previous lifecycle must not suppress the new one.
-				// The "outcome already shown" memory is dropped for the
-				// same reason: a run that is going again is a new run.
-				this.reported.delete(id);
 				if (!entry || entry.state !== "live") {
 					this.records.set(id, { state: "live", report: "", onScreen: false });
 				}
@@ -247,12 +228,6 @@ export class ProgramStatusReporter {
 				// polls (a fast failure, a spawn error) and its outcome is
 				// worth reporting.
 				if (this.historyIds.has(id)) continue;
-				// The record was evicted after its outcome was shown. The
-				// outcome does not go on screen a second time.
-				if (this.reported.has(id)) {
-					this.records.set(id, { state: "cleared", report: "", onScreen: false });
-					continue;
-				}
 				this.write(report);
 				this.records.set(id, { state: "flashed", report, onScreen: true });
 				continue;
@@ -279,7 +254,6 @@ export class ProgramStatusReporter {
 					entry.state = "cleared";
 					entry.report = "";
 					entry.onScreen = false;
-					this.rememberReported(id);
 					break;
 				case "cleared":
 					// The terminal has no row for this run any more, and the
@@ -288,77 +262,19 @@ export class ProgramStatusReporter {
 					break;
 			}
 		}
-		// A run that left the snapshot: its row is stale, so clear it. The
-		// entry is dropped too — the daemon no longer knows the run, and
-		// the entry is what would stop a later appearance from being
-		// reported.
+		// A run that left the snapshot: its row is stale, so clear it, then
+		// drop the entry. Nothing is remembered afterwards, which is what
+		// keeps this map bounded by the snapshot: the daemon keeps finished
+		// tasks for a long time, so the ids present are the whole bound, and
+		// the caller already holds exactly those ids in the snapshot it
+		// passes in.
 		for (const [id, entry] of [...this.records]) {
 			if (presentIds.has(id)) continue;
-			if (entry.onScreen) {
-				this.write(formatProgramStatus({ state: "clear", id }));
-			}
+			// The write comes first, so a throw leaves the entry in place
+			// and the next poll clears the row again.
+			if (entry.onScreen) this.write(formatProgramStatus({ state: "clear", id }));
 			this.records.delete(id);
 		}
-		this.capRecords(presentIds);
-	}
-
-	/** Keep the memory of this reporter bounded. The daemon keeps finished
-	 * tasks in its list, so the number of ids seen during a session grows
-	 * with every run it starts; without a window the reporter would grow
-	 * with it.
-	 *
-	 * The oldest record is evicted first, and a run whose outcome was
-	 * already shown goes into `reported` so its outcome is not flashed a
-	 * second time. A row that is still on the terminal is cleared before
-	 * its entry is dropped: the entry is the only thing that remembers the
-	 * row exists, so dropping it without a clear would leave the row in the
-	 * terminal's status list for good. A run that is still going is
-	 * evicted last, and needs no clear: the next poll finds the task
-	 * running with no entry and writes its row again.
-	 */
-	private capRecords(presentIds: Set<string>): void {
-		// Four passes, oldest first within each, so the window is enforced
-		// without a rotation loop. The cheapest eviction comes first: a
-		// record the snapshot no longer knows is pure garbage, a cleared
-		// row is already off the terminal, a flashed row costs one clear,
-		// and a running row costs a rewrite on the next poll.
-		const passes: ((id: string, entry: RecordEntry) => boolean)[] = [
-			(id) => !presentIds.has(id),
-			(_id, entry) => entry.state === "cleared",
-			(_id, entry) => entry.state === "flashed" || entry.state === "restore",
-			(_id, entry) => entry.state === "live",
-		];
-		for (const matches of passes) {
-			for (const [id, entry] of [...this.records]) {
-				if (this.records.size <= MAX_RECORDS) return;
-				if (!matches(id, entry)) continue;
-				this.records.delete(id);
-				if (entry.state !== "live") {
-					// The outcome was already shown, so the next poll must
-					// not show it again.
-					this.rememberReported(id);
-				}
-				// A row that is still on the terminal is cleared before its
-				// entry is dropped: this entry is the only memory of the row,
-				// and dropping it silently would leave a row that nothing can
-				// ever clear (the run leaves the snapshot later and its entry
-				// is already gone). A running run writes its row again on the
-				// next poll if it is still going.
-				if (entry.onScreen) this.write(formatProgramStatus({ state: "clear", id }));
-			}
-		}
-		while (this.reported.size > MAX_REPORTED) {
-			const oldest = this.reported.values().next();
-			if (oldest.done) break;
-			this.reported.delete(oldest.value);
-		}
-	}
-
-	/** Remember that a run's outcome was already shown, keeping the set
-	 * within its window. */
-	private rememberReported(id: string): void {
-		this.reported.delete(id);
-		this.reported.add(id);
 	}
 
 	/** Forget every record this reporter believes it sent.

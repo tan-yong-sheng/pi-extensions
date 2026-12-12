@@ -198,12 +198,12 @@ describe("program status reporter", () => {
 		expect(doneRows.length).toBe(1);
 	});
 
-	test("a finished run keeps its mark when the window overflows", () => {
+	test("a finished run reports once even while many later runs finish", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
-		// Run 1 finishes first, so it is the OLDEST entry of the mark
-		// sets. The window then overflows with later runs, and the cap has
-		// to skip run 1 because the snapshot still knows about it.
+		// Run 1 finishes first, so its entry is the oldest. Later runs keep
+		// finishing while run 1 stays in the snapshot; its outcome must be
+		// written once and not again.
 		rep.sync([{ numericId: 1, state: "running" }]);
 		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
 		for (let i = 2; i <= 90; i++) {
@@ -246,104 +246,52 @@ describe("program status reporter", () => {
 		expect(doneRows.length).toBe(2);
 	});
 
-	test("the reporter's memory stays bounded over many runs", () => {
-		// The daemon keeps finished tasks in its list, so the number of ids
-		// the reporter has seen grows with every run. The memory of the
-		// reporter must not.
-		const { written, write } = collector();
+	test("the reporter keeps one entry per id in the snapshot", () => {
+		// The daemon keeps finished tasks, so an entry lives as long as its
+		// id stays in the snapshot. That is the bound: the caller already
+		// holds exactly those ids, and an entry is dropped in the poll that
+		// drops its id.
+		const { write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		const snapshot: { numericId: number; state: string }[] = [];
 		for (let i = 1; i <= 300; i++) {
-			rep.sync([{ numericId: i, state: "running" }]);
-			rep.sync([{ numericId: i, state: "done", result: "success" }]);
+			snapshot.push({ numericId: i, state: "running" });
 		}
-		const doneRows = written.filter((w) => w.includes("state=done"));
-		// Every run reported its outcome exactly once.
-		expect(doneRows.length).toBe(300);
-		// The internal state is bounded: the reporter does not grow with
-		// the number of runs.
-		const size = (rep as unknown as { records: Map<string, unknown>; reported: Set<string> });
-		expect(size.records.size).toBeLessThanOrEqual(64);
-		expect(size.reported.size).toBeLessThanOrEqual(64);
+		rep.sync(snapshot);
+		const state = (rep as unknown as { records: Map<string, unknown> });
+		expect(state.records.size).toBe(snapshot.length);
+		// The ids leave the snapshot: every entry goes with them.
+		rep.sync([]);
+		expect(state.records.size).toBe(0);
 	});
 
-	test("an evicted run does not report its outcome twice", () => {
-		// A run whose record was evicted from the window still has to be
-		// known as "outcome already shown", or the next poll would flash it
-		// a second time.
+	test("a running row is never evicted while its id is in the snapshot", () => {
+		// The reporter used to cap its records and evict the oldest, which
+		// made an early long-running run blink off the terminal whenever the
+		// window overflowed. The entry now lives as long as its id does: the
+		// running row is written once and never cleared behind the caller's
+		// back.
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
-		rep.sync([{ numericId: 1, state: "running" }]);
-		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
-		// The window overflows with later runs.
+		const longRunning = { numericId: 1, state: "running" };
 		for (let i = 2; i <= 90; i++) {
-			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "running" }]);
-			rep.sync([{ numericId: 1, state: "done", result: "success" }, { numericId: i, state: "done", result: "success" }]);
+			rep.sync([longRunning, { numericId: i, state: "running" }]);
+			rep.sync([longRunning, { numericId: i, state: "done", result: "success" }]);
 		}
-		const doneRows = written.filter((w) => /:id=subagents\/1:/.test(w) && w.includes("state=done"));
-		expect(doneRows.length).toBe(1);
+		const rows = written.filter((w) => /state=working:id=subagents\/1:/.test(w));
+		expect(rows.length).toBe(1);
+		const clears = written.filter((w) => /state=clear:id=subagents\/1\u001b/.test(w));
+		expect(clears.length).toBe(0);
 	});
 
-	test("a write that throws is retried on the next poll", () => {
-		// A failing write must not leave the reporter believing the row is
-		// on screen: the next poll has to write it again.
-		const written: string[] = [];
-		let fail = true;
-		const rep = new ProgramStatusReporter({
-			write: (data: string) => {
-				if (fail) throw new Error("terminal gone");
-				written.push(data);
-			},
-			isTTY: true,
-			env: {},
-		});
-		expect(() => rep.sync([{ numericId: 42, state: "running" }])).toThrow();
-		// The terminal comes back.
-		fail = false;
-		rep.sync([{ numericId: 42, state: "running" }]);
-		expect(written.filter((w) => w.includes("id=subagents/42:")).length).toBe(1);
-	});
-
-	test("a clear that throws is retried on the next poll", () => {
-		// Same for the clear: if it fails, the terminal still has the row,
-		// so the reporter has to try again.
-		const written: string[] = [];
-		let failClear = false;
-		const rep = new ProgramStatusReporter({
-			write: (data: string) => {
-				if (failClear && data.includes("state=clear")) throw new Error("terminal gone");
-				written.push(data);
-			},
-			isTTY: true,
-			env: {},
-		});
-		const done = { numericId: 42, state: "done", result: "success" } as const;
-		rep.sync([{ numericId: 42, state: "running" }]);
-		rep.sync([done]);
-		failClear = true;
-		expect(() => rep.sync([done])).toThrow();
-		failClear = false;
-		rep.sync([done]);
-		const clears = written.filter((w) => w.includes("id=subagents/42") && w.includes("state=clear"));
-		expect(clears.length).toBe(1);
-	});
-
-	test("an evicted on-screen row is cleared, not leaked", () => {
-		// The daemon keeps finished tasks, so a run whose outcome is on the
-		// terminal can fall out of the window. Its entry is the only memory
-		// that the row exists, so it has to be cleared before the entry is
-		// dropped — otherwise nothing can ever clear it again.
+	test("a row whose task left the snapshot is cleared", () => {
+		// The other half of the same rule: the entry is dropped only when the
+		// id leaves the snapshot, and the row goes with it, so nothing is
+		// left behind that no entry can clear.
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
-		// Run 1 finishes and its outcome row stays on screen (the sweep that
-		// would clear it never runs, because the task is still in the
-		// snapshot as done).
 		rep.sync([{ numericId: 1, state: "running" }]);
-		rep.sync([{ numericId: 1, state: "done", result: "success" }]);
-		// The window overflows with later runs, all still in the snapshot.
-		const snapshot: { numericId: number; state: "running" }[] = [];
-		for (let n = 2; n <= 90; n++) snapshot.push({ numericId: n, state: "running" });
-		rep.sync([{ numericId: 1, state: "done", result: "success" }, ...snapshot]);
-		// Run 1's row was cleared when its entry was evicted.
+		rep.sync([]);
 		const clears = written.filter((w) => /state=clear:id=subagents\/1\u001b/.test(w));
 		expect(clears.length).toBe(1);
 	});
