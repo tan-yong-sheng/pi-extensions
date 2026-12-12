@@ -21,6 +21,7 @@ describe("program status reporter", () => {
 		expect(programStatusStateOf({ numericId: 1, state: "done", result: "success" })).toBe("done");
 		expect(programStatusStateOf({ numericId: 1, state: "done", result: "failed(1)", exitCode: 1 })).toBe("error");
 		expect(programStatusStateOf({ numericId: 1, state: "done", result: "killed" })).toBe("idle");
+		expect(programStatusStateOf({ numericId: 1, state: "done", result: "cancelled" })).toBe("idle");
 	});
 
 	test("messages never carry prompt text", () => {
