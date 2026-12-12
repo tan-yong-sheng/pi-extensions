@@ -6,8 +6,13 @@
 // which differences are written to the terminal.
 //
 // One record per background subagent run, addressed `subagents/<run>`.
-// The parent Pi session owns the root record, so the children live under
-// their own segment and are never touched by the parent's own reports.
+// The parent Pi session owns the root record. The children live under
+// their own segment, but that prefix is GROUPING, not protection: the
+// protocol gives records a parent-child relation by `/`, and a clear
+// removes the addressed record and everything beneath it. Pi's own root
+// report carries no id, so its clear removes every record on the
+// terminal, children included. The host compensates by rewriting the
+// records when it sees that sequence.
 //
 // A record is recomputed from the snapshot on every sync and only the
 // DIFFERENCE is written: a poll every few seconds must not rewrite the
@@ -21,6 +26,12 @@
 
 import { formatProgramStatus, programStatusId, type ProgramStatusState } from "./program-status.ts";
 import { isStoppedResult } from "../model/task-state.ts";
+
+/** How many finished runs the reporter remembers as "already reported".
+ * A run is reported once and then leaves the list; the memory of that is
+ * only needed to keep the next poll from reporting it again, so a small
+ * window is enough. */
+const MAX_FLASHED = 64;
 
 /** What the reporter needs to know about one subagent task. The caller
  * owns the daemon shape; this module never reads the daemon. */
@@ -50,6 +61,10 @@ export function programStatusStateOf(task: ProgramStatusTask): ProgramStatusStat
 		case "running":
 		case "queued":
 		case "stashed":
+			// The state stays `working` for all three: the protocol's
+			// `blocked` means "cannot continue until the USER does
+			// something", and a queued run waits on a daemon slot, not on
+			// the user. The message carries the difference.
 			return "working";
 		case "paused":
 			return "idle";
@@ -72,8 +87,14 @@ export function programStatusStateOf(task: ProgramStatusTask): ProgramStatusStat
 export function programStatusMessage(task: ProgramStatusTask, state: ProgramStatusState): string {
 	switch (state) {
 		case "working":
+			// Only a running task is "Running". A queued or stashed one
+			// waits for a daemon slot, and saying "Running" for it would
+			// tell the user a subagent is busy when it has not started.
+			if (task.state === "queued") return "Queued";
+			if (task.state === "stashed") return "Stashed";
 			return "Running";
 		case "blocked":
+			// Only the protocol's own user-blocked case reaches here.
 			return "Waiting for a reply";
 		case "done":
 			return "Finished";
@@ -95,6 +116,17 @@ export class ProgramStatusReporter {
 	/** Runs whose final report has been written. The next sync clears the
 	 * record: a finished run flashes its outcome, then leaves the list. */
 	private readonly flashed = new Set<string>();
+	/** Runs this process has seen RUNNING. Kept apart from `sent`,
+	 * because `invalidate` clears `sent` (the terminal lost the records)
+	 * and a run that was running at that moment must still report its
+	 * outcome when it finishes. */
+	private readonly seenLive = new Set<string>();
+	/** The ids that were ALREADY FINISHED in the first snapshot of this
+	 * process. Those are runs from a previous session: no row and no
+	 * flash. A run that finished between two polls was NOT in this set
+	 * (it was still running, or absent) and its outcome is worth
+	 * reporting. */
+	private historyIds: Set<string> | undefined;
 
 	constructor(options: ProgramStatusReporterOptions = {}) {
 		this.write = options.write ?? ((data: string) => { process.stdout.write(data); });
@@ -128,17 +160,33 @@ export class ProgramStatusReporter {
 	sync(tasks: readonly ProgramStatusTask[]): void {
 		if (!this.enabled) return;
 		const liveIds = new Set<string>();
+		const finishedIds = new Set<string>();
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
+			if (id === undefined) continue;
+			if (task.state === "done") finishedIds.add(id);
+		}
+		// The first snapshot is the baseline: whatever was finished by then
+		// belongs to a previous session.
+		if (this.historyIds === undefined) this.historyIds = finishedIds;
+		for (const task of tasks) {
+			const id = programStatusId(String(task.numericId));
+			if (id === undefined) continue;
 			const finished = task.state === "done";
 			if (finished) {
-				// Never seen live in this process (history from before this
-				// session): no row and no flash.
-				if (!this.sent.has(id)) continue;
 				// Already flashed: left out of liveIds so the sweep clears it.
 				if (this.flashed.has(id)) continue;
+				// Finished before this process ever saw it running, and
+				// finished by the time of the first snapshot: history from a
+				// previous session. No row and no flash.
+				if (!this.seenLive.has(id) && this.historyIds.has(id)) continue;
+				// Otherwise it finished between two polls (a fast failure,
+				// a spawn error) and its outcome is worth reporting.
 			} else {
+				// Running (or queued): this process has seen it live. A new
+				// run with the same number may report its outcome again.
 				this.flashed.delete(id);
+				this.seenLive.add(id);
 			}
 			liveIds.add(id);
 			const state = programStatusStateOf(task);
@@ -157,6 +205,21 @@ export class ProgramStatusReporter {
 			if (liveIds.has(id)) continue;
 			this.sent.delete(id);
 			this.write(formatProgramStatus({ state: "clear", id }));
+		}
+		// `flashed` remembers which runs already reported their outcome, so
+		// a finished run is not reported twice. It grows by one entry per
+		// finished run, so it is capped; the oldest entries go first.
+		while (this.flashed.size > MAX_FLASHED) {
+			const oldest = this.flashed.values().next();
+			if (oldest.done) break;
+			this.flashed.delete(oldest.value);
+		}
+		// `seenLive` grows by one entry per run the process watched. Only
+		// the recent ones can still be reported, so the window is capped.
+		while (this.seenLive.size > MAX_FLASHED) {
+			const oldest = this.seenLive.values().next();
+			if (oldest.done) break;
+			this.seenLive.delete(oldest.value);
 		}
 	}
 

@@ -130,6 +130,54 @@ describe("program status reporter", () => {
 		expect(written.length).toBe(0);
 	});
 
+	test("leaving the interactive mode stops the reports", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		expect(written.length).toBe(1);
+		rep.setInteractive(false);
+		rep.sync([{ numericId: 42, state: "running" }]);
+		expect(written.length).toBe(1);
+		rep.setInteractive(true);
+		rep.sync([{ numericId: 42, state: "running" }]);
+		// The record is unchanged, so it is not written twice.
+		expect(written.length).toBe(1);
+	});
+
+	test("a run that finished between two polls is reported", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		// The first snapshot does not have the run at all: it started and
+		// finished between the two polls, so the outcome must show.
+		rep.sync([{ numericId: 1, state: "running" }]);
+		rep.sync([
+			{ numericId: 1, state: "running" },
+			{ numericId: 2, state: "done", result: "success" },
+		]);
+		expect(written.length).toBe(2);
+		expect(written[1]).toContain("state=done");
+		expect(written[1]).toContain("subagents/2");
+	});
+
+	test("a run that finished before the first poll is history", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(0);
+	});
+
+	test("a run seen running before the wipe still reports its outcome", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		// The terminal lost the records (the TUI restarted): the reporter
+		// forgets them, but the run was seen live and must still report.
+		rep.invalidate();
+		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
+		expect(written.length).toBe(2);
+		expect(written[1]).toContain("state=done");
+	});
+
 	test("clearAll clears every record", () => {
 		const { written, write } = collector();
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
