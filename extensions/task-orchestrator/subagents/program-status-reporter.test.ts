@@ -132,16 +132,70 @@ describe("program status reporter", () => {
 
 	test("a reporter that starts disabled still takes the history baseline", () => {
 		const { written, write } = collector();
-		const rep = new ProgramStatusReporter({ write, isTTY: false, env: {} });
-		// The reporter starts disabled, so nothing is written, but the
-		// baseline must still be taken: a run that finished before the
-		// session began is history and must not flash when the reporter
-		// turns on later.
+		// A real terminal, but the reporter is switched off before the
+		// first sync: nothing is written, but the baseline must still be
+		// taken. A run that finished before the session began is history
+		// and must not flash when the reporter turns on later.
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.setInteractive(false);
 		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
 		expect(written.length).toBe(0);
 		rep.setInteractive(true);
 		rep.sync([{ numericId: 42, state: "done", result: "success" }]);
 		expect(written.length).toBe(0);
+	});
+
+	test("a queued or stashed run is not labelled Running", () => {
+		expect(programStatusMessage({ numericId: 1, state: "queued" }, "working")).toBe("Queued");
+		expect(programStatusMessage({ numericId: 1, state: "stashed" }, "working")).toBe("Stashed");
+		expect(programStatusMessage({ numericId: 1, state: "running" }, "working")).toBe("Running");
+		// The protocol STATE stays `working` for all three: `blocked`
+		// means "waiting on the user", and a queued run waits on a daemon
+		// slot, not on the user.
+		expect(programStatusStateOf({ numericId: 1, state: "queued" })).toBe("working");
+		expect(programStatusStateOf({ numericId: 1, state: "stashed" })).toBe("working");
+		expect(programStatusStateOf({ numericId: 1, state: "running" })).toBe("working");
+	});
+
+	test("a finished run without a result is not a success", () => {
+		// The daemon can report a finished task with no result. The task
+		// list treats that as a failure (`isFailedTask`), so the record
+		// must not read as a success either.
+		expect(programStatusStateOf({ numericId: 1, state: "done" })).toBe("error");
+		expect(programStatusStateOf({ numericId: 1, state: "done", result: "success" })).toBe("done");
+		expect(programStatusStateOf({ numericId: 1, state: "done", result: "killed" })).toBe("idle");
+		expect(programStatusStateOf({ numericId: 1, state: "done", result: "failed" })).toBe("error");
+	});
+
+	test("a wipe during the flash window loses no outcome row", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		const done = { numericId: 42, state: "done", result: "success" } as const;
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([done]);
+		expect(written.length).toBe(2);
+		// The terminal is wiped BEFORE the sweep cleared the row: the
+		// terminal loses the outcome row, so the reporter must write it
+		// again.
+		rep.invalidate();
+		rep.sync([done]);
+		const doneRows = written.filter((w) => /:id=subagents\/42:/.test(w) && w.includes("state=done"));
+		expect(doneRows.length).toBe(2);
+	});
+
+	test("a retired run is not written again after a wipe", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		const done = { numericId: 42, state: "done", result: "success" } as const;
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.sync([done]);
+		// The next poll clears the row: the terminal has no row for it
+		// any more, so a later wipe has nothing to restore.
+		rep.sync([done]);
+		rep.invalidate();
+		rep.sync([done]);
+		const doneRows = written.filter((w) => /:id=subagents\/42:/.test(w) && w.includes("state=done"));
+		expect(doneRows.length).toBe(1);
 	});
 
 	test("a finished run keeps its mark when the window overflows", () => {

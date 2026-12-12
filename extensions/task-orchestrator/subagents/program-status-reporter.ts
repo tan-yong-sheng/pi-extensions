@@ -69,12 +69,17 @@ export function programStatusStateOf(task: ProgramStatusTask): ProgramStatusStat
 		case "paused":
 			return "idle";
 		case "done": {
-			const result = (task.result ?? "success").toLowerCase();
+			const result = (task.result ?? "").toLowerCase();
 			if (result === "success") return "done";
 			// A stopped run is not a failure: it was cancelled on purpose.
 			// The canonical list lives in the model, so this extension and
 			// the task list cannot disagree about what "stopped" means.
 			if (isStoppedResult(result)) return "idle";
+			// A missing result is NOT a success. The daemon can report a
+			// finished task without one, and the task list treats that as a
+			// failure (`isFailedTask`), so this must not read as success
+			// here either.
+			if (result === "") return "error";
 			return "error";
 		}
 		default:
@@ -116,6 +121,10 @@ export class ProgramStatusReporter {
 	/** Runs whose final report has been written. The next sync clears the
 	 * record: a finished run flashes its outcome, then leaves the list. */
 	private readonly flashed = new Set<string>();
+	/** Runs whose record has been CLEARED after the flash. The terminal
+	 * does not have these rows any more, so a later wipe does not lose
+	 * anything: there is nothing to restore. */
+	private readonly retired = new Set<string>();
 	/** Runs this process has seen RUNNING. Kept apart from `sent`,
 	 * because `invalidate` clears `sent` (the terminal lost the records)
 	 * and a run that was running at that moment must still report its
@@ -179,8 +188,15 @@ export class ProgramStatusReporter {
 			if (id === undefined) continue;
 			const finished = task.state === "done";
 			if (finished) {
-				// Already flashed: left out of liveIds so the sweep clears it.
-				if (this.flashed.has(id)) continue;
+				// Already flashed. The record is still on the terminal only
+				// while `sent` holds it: the sweep clears it right after.
+				// A wipe in between empties `sent`, and then the outcome
+				// row is gone from the terminal for good, so it is written
+				// again. A run that was already RETIRED (cleared) is not
+				// written again: the terminal has no row for it.
+				if (this.flashed.has(id)) {
+					if (this.retired.has(id) || this.sent.has(id)) continue;
+				}
 				// Finished before this process ever saw it running, and
 				// finished by the time of the first snapshot: history from a
 				// previous session. No row and no flash.
@@ -209,6 +225,9 @@ export class ProgramStatusReporter {
 		for (const id of [...this.sent.keys()]) {
 			if (liveIds.has(id)) continue;
 			this.sent.delete(id);
+			// The record is cleared, so the terminal has no row for it any
+			// more. A later wipe has nothing to restore.
+			this.retired.add(id);
 			this.write(formatProgramStatus({ state: "clear", id }));
 		}
 		// `flashed` remembers which runs already reported their outcome, so
@@ -222,6 +241,10 @@ export class ProgramStatusReporter {
 		// A run that is still live keeps its mark for the same reason: the
 		// mark is what tells a finish from history.
 		this.capSeen(this.seenLive, presentIds);
+		// `retired` grows the same way. A retired run that is still in the
+		// snapshot keeps its mark for the same reason as the other two: the
+		// mark is what stops its outcome from flashing again.
+		this.capSeen(this.retired, presentIds);
 	}
 
 	/** Drop the oldest entries of `marks` until the set is within the
