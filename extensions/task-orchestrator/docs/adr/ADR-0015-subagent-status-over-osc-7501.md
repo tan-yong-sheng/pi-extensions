@@ -36,9 +36,13 @@ Herdr Core and Herdr App without a Herdr-specific code path.
 integration is added.**
 
 1. The parent session owns the root record — that is Pi's own reporter,
-   unchanged. The children live under their own segment, `subagents/<run>`,
-   so the parent's reports never disturb them and a `clear` of one does
-   not clear the other.
+   unchanged. The children live under their own segment, `subagents/<run>`.
+   A `clear` of a CHILD record is scoped to that record and its descendants,
+   so the children do not disturb each other. A `clear` of the PARENT's
+   record carries no id, and the protocol reads that as "remove every record
+   on this terminal": the children go with it. The `subagents/` prefix is
+   grouping, not isolation. The host therefore watches stdout for that
+   sequence and rewrites the child records afterwards (decision 7).
 2. One record per background subagent run, recomputed from the daemon
    snapshot on every poll. Only the difference is written: a poll every
    few seconds must not rewrite the same bytes.
