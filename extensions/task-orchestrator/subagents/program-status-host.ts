@@ -19,6 +19,42 @@ import { ProgramStatusReporter, type ProgramStatusTask } from "./program-status-
  * so only differences go to the terminal. */
 const reporter = new ProgramStatusReporter();
 
+/** Pi's TUI owns the root record AND the terminal lifecycle. When the TUI
+ * stops — external editor, dialog, suspend — ProcessTerminal.stop() writes
+ * ONE no-id `state=clear`, which the protocol reads as "remove every
+ * record on this terminal": the child records included. Nothing in the
+ * extension API reports that stop, and the reporter's difference cache
+ * would then suppress every re-send forever. The wipe is therefore
+ * observed where it is written: on stdout. Every record this reporter
+ * writes carries an `id=`, so its own writes never match. */
+const ROOT_RECORD_CLEAR = "\x1b]7501;state=clear\x1b\\";
+
+/** True when `data` holds Pi's no-id clear of the whole record set. */
+export function isTerminalRecordWipe(data: string): boolean {
+	return data.includes(ROOT_RECORD_CLEAR);
+}
+
+const WATCH_KEY = Symbol.for("task-orchestrator.osc7501-stdout-watch");
+
+/** Patch stdout once per process so a TUI stop invalidates the reporter's
+ * difference cache; the next poll then re-writes every record. Idempotent
+ * across /reload, which re-evaluates this module in the same process. */
+function watchTerminalRecords(): void {
+	const g = globalThis as Record<symbol, unknown>;
+	if (g[WATCH_KEY]) return;
+	try {
+		const original = process.stdout.write;
+		process.stdout.write = function (this: NodeJS.WriteStream, ...args: unknown[]) {
+			const chunk = args[0];
+			if (typeof chunk === "string" && isTerminalRecordWipe(chunk)) reporter.invalidate();
+			return (original as (...a: unknown[]) => boolean).apply(process.stdout, args);
+		} as typeof process.stdout.write;
+		g[WATCH_KEY] = true;
+	} catch {
+		// A runtime that refuses the patch loses the re-send, not the reports.
+	}
+}
+
 /** The subagent tasks of a snapshot, in the shape the reporter wants.
  * Shell tasks are excluded: the protocol describes programs, and only the
  * subagent runs are this extension's programs. */
@@ -55,6 +91,7 @@ function onSigcont(): void {
  * terminal at all, and the resume handler re-sends the records. */
 export function bindProgramStatus(interactive: boolean): void {
 	reporter.setInteractive(interactive);
+	if (interactive) watchTerminalRecords();
 	if (process.platform === "win32") return;
 	if (process.listeners("SIGCONT").includes(onSigcont)) return;
 	process.on("SIGCONT", onSigcont);

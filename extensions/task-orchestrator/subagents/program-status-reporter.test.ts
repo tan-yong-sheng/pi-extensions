@@ -20,7 +20,7 @@ describe("program status reporter", () => {
 		expect(programStatusStateOf({ numericId: 1, state: "paused" })).toBe("idle");
 		expect(programStatusStateOf({ numericId: 1, state: "done", result: "success" })).toBe("done");
 		expect(programStatusStateOf({ numericId: 1, state: "done", result: "failed(1)", exitCode: 1 })).toBe("error");
-		expect(programStatusStateOf({ numericId: 1, state: "done", result: "stopped" })).toBe("idle");
+		expect(programStatusStateOf({ numericId: 1, state: "done", result: "killed" })).toBe("idle");
 	});
 
 	test("messages never carry prompt text", () => {
@@ -95,6 +95,16 @@ describe("program status reporter", () => {
 		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
 		rep.sync([{ numericId: 42, state: "running" }]);
 		rep.resend();
+		expect(written.length).toBe(2);
+		expect(written[1]).toBe(written[0]);
+	});
+
+	test("invalidate makes the next sync re-write every record", () => {
+		const { written, write } = collector();
+		const rep = new ProgramStatusReporter({ write, isTTY: true, env: {} });
+		rep.sync([{ numericId: 42, state: "running" }]);
+		rep.invalidate();
+		rep.sync([{ numericId: 42, state: "running" }]);
 		expect(written.length).toBe(2);
 		expect(written[1]).toBe(written[0]);
 	});

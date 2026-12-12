@@ -39,6 +39,10 @@ export const MAX_TITLE_BYTES = 192;
 export const MAX_MSG_BYTES = 2048;
 /** One segment of a record id may not exceed 32 characters. */
 export const MAX_ID_SEGMENT_CHARS = 32;
+/** The whole id may not exceed 128 bytes, and may not be deeper than 8
+ * segments. The protocol discards a report that breaks a limit. */
+export const MAX_ID_BYTES = 128;
+export const MAX_ID_DEPTH = 8;
 
 /** A record id segment: `[A-Za-z0-9_.+-]{1,32}` per the protocol. */
 const ID_SEGMENT_PATTERN = /^[A-Za-z0-9_.+-]{1,32}$/;
@@ -55,9 +59,15 @@ export type ProgramStatusFields = {
 };
 
 /** Replace control characters: terminals discard a report whose text
- * contains them, and a newline would break the single-line grammar. */
+ * contains them, and a newline would break the single-line grammar.
+ *
+ * C0 (`\u0000-\u001f`) and DEL (`\u007f`) are replaced, plus the C1
+ * range (`\u0080-\u009f`), U+2028 and U+2029. A C1 byte survives the
+ * base64 round trip as a control character in the decoded title, and the
+ * protocol says a terminal MUST refuse a report whose decoded text
+ * contains one — the whole report would be dropped, not just the text. */
 export function sanitizeProgramStatusText(text: string): string {
-	return text.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+	return text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
 }
 
 /** Truncate to a byte budget on a UTF-8 boundary, then base64 it. */
@@ -71,10 +81,16 @@ export function encodeProgramStatusText(text: string, maxBytes: number): string 
 	return bytes.subarray(0, end).toString("base64");
 }
 
-/** True when every segment of `id` is valid under the protocol grammar. */
+/** True when `id` is valid under the protocol grammar: every segment
+ * matches the segment pattern, the whole id fits the byte budget, and it
+ * is not deeper than the level limit. A report that breaks a limit is
+ * discarded whole by the terminal, so the check belongs here. */
 export function isValidProgramStatusId(id: string): boolean {
 	if (id.length === 0) return false;
-	return id.split("/").every((segment) => ID_SEGMENT_PATTERN.test(segment));
+	if (Buffer.byteLength(id, "utf8") > MAX_ID_BYTES) return false;
+	const segments = id.split("/");
+	if (segments.length > MAX_ID_DEPTH) return false;
+	return segments.every((segment) => ID_SEGMENT_PATTERN.test(segment));
 }
 
 /** Build the record id for one child run. The run key is sanitized into a

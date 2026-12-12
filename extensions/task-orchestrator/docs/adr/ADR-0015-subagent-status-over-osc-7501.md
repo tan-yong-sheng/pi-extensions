@@ -52,6 +52,14 @@ integration is added.**
 6. On resume after a suspend the records are sent again: the terminal
    drops the whole record set while suspended and the runtime that
    replaces this one cannot restore it.
+7. The same wipe happens when the TUI stops for an external editor or
+   dialog: Pi's `ProcessTerminal.stop()` writes one no-id
+   `state=clear`, which the protocol reads as "remove every record".
+   No extension API reports that stop, so the host observes the exact
+   sequence on stdout and invalidates the reporter's difference cache;
+   the next poll (or the session-start reconcile) re-writes every
+   record. Pi restores only its own root record on start — the children
+   are this extension's to restore.
 
 ## Consequences
 
@@ -62,5 +70,7 @@ integration is added.**
   explicitly not required by this decision. It would be a second channel
   for the same facts, not a replacement.
 - Because the terminal owns the record set, this process must clear its
-  records when it ends. A hard kill leaves them behind until the next
-  session clears them.
+  records when it ends. A hard kill cannot clear them, but the protocol
+  drops `working` records at process exit; `done`/`error` records linger
+  until the next session clears them or the user interacts with the
+  status list.

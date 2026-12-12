@@ -605,6 +605,7 @@ async function reconcileSession(ctx: FooterContext, sessionId: string, notifyAct
 		const active = tasks.filter(isActiveTask);
 		performEffects(deliveryHost().observe(tasks, sessionId, "reconcile", false));
 		applyFooter(tasks);
+		syncProgramStatus(tasks);
 		if (notifyActive && active.length > 0) {
 			ctx.ui.notify(
 				`bg-tasks: ${active.length} background task${active.length === 1 ? " is" : "s are"} still running from a previous Pi process. Use bg_task action=list to inspect them.`,

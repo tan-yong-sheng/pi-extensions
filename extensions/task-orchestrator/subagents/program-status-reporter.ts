@@ -20,6 +20,7 @@
 // code (no Herdr socket API).
 
 import { formatProgramStatus, programStatusId, type ProgramStatusState } from "./program-status.ts";
+import { isStoppedResult } from "../model/task-state.ts";
 
 /** What the reporter needs to know about one subagent task. The caller
  * owns the daemon shape; this module never reads the daemon. */
@@ -42,12 +43,7 @@ export type ProgramStatusReporterOptions = {
 	/** Only a real terminal shows these. Defaults to stdout's TTY flag. */
 	isTTY?: boolean;
 	env?: Record<string, string | undefined>;
-	/** How many child records are shown at once. */
-	maxRecords?: number;
 };
-
-/** A stopped run is not a failure: it was cancelled on purpose. */
-const STOPPED_RESULTS = new Set(["stopped", "killed", "interrupted", "signaled", "terminated"]);
 
 export function programStatusStateOf(task: ProgramStatusTask): ProgramStatusState {
 	switch (task.state) {
@@ -60,7 +56,10 @@ export function programStatusStateOf(task: ProgramStatusTask): ProgramStatusStat
 		case "done": {
 			const result = (task.result ?? "success").toLowerCase();
 			if (result === "success") return "done";
-			if (STOPPED_RESULTS.has(result)) return "idle";
+			// A stopped run is not a failure: it was cancelled on purpose.
+			// The canonical list lives in the model, so this extension and
+			// the task list cannot disagree about what "stopped" means.
+			if (isStoppedResult(result)) return "idle";
 			return "error";
 		}
 		default:
@@ -91,7 +90,6 @@ export class ProgramStatusReporter {
 	private readonly write: (data: string) => void;
 	private readonly isTTY: boolean;
 	private readonly env: Record<string, string | undefined>;
-	private readonly maxRecords: number;
 	/** Last report written per record id, so only differences go out. */
 	private readonly sent = new Map<string, string>();
 
@@ -99,7 +97,6 @@ export class ProgramStatusReporter {
 		this.write = options.write ?? ((data: string) => { process.stdout.write(data); });
 		this.isTTY = options.isTTY ?? process.stdout.isTTY === true;
 		this.env = options.env ?? process.env;
-		this.maxRecords = options.maxRecords ?? 64;
 	}
 
 	/** The session is not in an interactive terminal (rpc / json / print
@@ -123,9 +120,8 @@ export class ProgramStatusReporter {
 	 * differences. `tasks` are the subagent tasks of the current session. */
 	sync(tasks: readonly ProgramStatusTask[]): void {
 		if (!this.enabled) return;
-		const live = tasks.slice(0, this.maxRecords);
 		const liveIds = new Set<string>();
-		for (const task of live) {
+		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
 			liveIds.add(id);
 			const state = programStatusStateOf(task);
@@ -143,6 +139,18 @@ export class ProgramStatusReporter {
 			this.sent.delete(id);
 			this.write(formatProgramStatus({ state: "clear", id }));
 		}
+	}
+
+	/** Forget every record this reporter believes it sent.
+	 *
+	 * The terminal owns the records, not this process: a TUI restart
+	 * (the external editor does `stop()` then `start()`) drops them, and
+	 * the cached reports would make the next poll believe they are still
+	 * on screen. Forgetting the cache makes the next sync write every
+	 * record again.
+	 */
+	invalidate(): void {
+		this.sent.clear();
 	}
 
 	/** Re-send every record. Pi clears the whole OSC 7501 record set when
