@@ -1613,7 +1613,7 @@ export default function (pi: ExtensionAPI) {
 		// json / print modes would get the escape bytes in their output.
 		// The session id lets the host drop the previous session's records:
 		// `/new` reuses this process.
-		bindProgramStatus(ctx.mode === "tui", sessionId);
+		bindProgramStatus(ctx.mode === "tui", sessionId ?? undefined);
 		footerSessionId = sessionId;
 		const missingPueue = !getPueueBin();
 		const missingPueued = !getPueuedBin();

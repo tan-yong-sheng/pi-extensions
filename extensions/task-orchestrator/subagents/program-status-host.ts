@@ -80,7 +80,9 @@ function watchTerminalRecords(): void {
 				// the footer poll may be idle and nothing else would restore it.
 				// Forwarded first: the clear would wipe a record written before it.
 				watch.reporter.invalidate();
-				watch.reporter.sync(watch.tasks);
+				// The restore path, not a fresh look at the daemon: it must
+				// not latch the history baseline.
+				watch.reporter.sync(watch.tasks, { keepBaseline: true });
 			}
 			return forwarded;
 		} as typeof process.stdout.write;
@@ -131,9 +133,10 @@ function onSigcont(): void {
  * terminal at all, and the resume handler re-sends the records. A new
  * session id drops the previous session's state first, whether or not
  * session_shutdown ran (`/new` may not fire it). */
-export function bindProgramStatus(interactive: boolean, sessionId?: string): void {
-	if (sessionId !== undefined && boundSessionId !== undefined && boundSessionId !== sessionId) clearProgramStatus();
-	if (sessionId !== undefined) boundSessionId = sessionId;
+export function bindProgramStatus(interactive: boolean, sessionId?: string | null): void {
+	const id = sessionId ?? undefined;
+	if (id !== undefined && boundSessionId !== undefined && boundSessionId !== id) clearProgramStatus();
+	if (id !== undefined) boundSessionId = id;
 	reporter.setInteractive(interactive);
 	if (interactive) watchTerminalRecords();
 	if (process.platform === "win32") return;

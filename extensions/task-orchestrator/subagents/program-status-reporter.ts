@@ -192,8 +192,14 @@ export class ProgramStatusReporter {
 	 *
 	 * A finished run is reported once and then cleared: the snapshot keeps
 	 * finished daemon tasks for a long time, and one record per finished
-	 * run would fill the terminal's status list with history. */
-	sync(tasks: readonly ProgramStatusTask[]): void {
+	 * run would fill the terminal's status list with history.
+	 *
+	 * `keepBaseline` is for the restore path (the wipe handler): it
+	 * re-syncs the last known snapshot, which is NOT a fresh look at the
+	 * daemon. Latching the history baseline from it would take the
+	 * baseline from a snapshot that may be empty, and the next real poll
+	 * would then flash the previous session's finished runs. */
+	sync(tasks: readonly ProgramStatusTask[], options?: { keepBaseline?: boolean }): void {
 		const presentIds = new Set<string>();
 		const finishedIds = new Set<string>();
 		for (const task of tasks) {
@@ -207,7 +213,7 @@ export class ProgramStatusReporter {
 		// the reporter is disabled, so a reporter that starts disabled (a
 		// non-terminal, or the interactive mode turned on later) still
 		// knows which runs were already finished when the session began.
-		if (this.historyIds === undefined) this.historyIds = finishedIds;
+		if (this.historyIds === undefined && !options?.keepBaseline) this.historyIds = finishedIds;
 		if (!this.enabled) return;
 		for (const task of tasks) {
 			const id = programStatusId(String(task.numericId));
@@ -243,7 +249,7 @@ export class ProgramStatusReporter {
 				// no row and no flash. Otherwise it finished between two
 				// polls (a fast failure, a spawn error) and its outcome is
 				// worth reporting.
-				if (this.historyIds.has(id)) continue;
+				if (this.historyIds?.has(id)) continue;
 				this.write(report);
 				this.records.set(id, { state: "flashed", report, onScreen: true });
 				continue;
