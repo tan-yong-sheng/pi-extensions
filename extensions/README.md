@@ -140,7 +140,7 @@ binary either degrades or blocks.
 | `pr-ci-notice.ts` | Appends the CI-wait command after a push or `gh pr create` that touched a PR | a note appended to the tool result | `gh` for the push lookup, `lib/` helpers | create notices still work; push notices are absent |
 | `issue-template-gate.ts` | Observe mode: warns once per repo when `gh issue create` targets a repo with Issues enabled but no `.github/ISSUE_TEMPLATE/` files | a one-time steer warning | `gh`, `lib/` helpers | warns that it cannot check; creation allowed |
 | `dcg-guard.ts` | Blocks destructive shell commands via `dcg` (vendored from dcg's Pi recipe; dcg has no Pi installer) | a refusal on the command | `dcg` | warns, runs without (fails open) |
-| `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload` | `pueue` + `pueued` | startup warning, extension inert |
+| `task-orchestrator/` | Durable background shell tasks + subagents via `pueue` | a footer status; tasks survive `/reload`; subagent runs also appear as OSC 7501 program-status records (`subagents/<run>`) in terminals that support the protocol | `pueue` + `pueued` | startup warning, extension inert |
 | `sdk-presence.ts` | Startup check that the Pi SDK symbols used here exist at runtime | a warning listing any missing symbol | nothing | — |
 | `skill-inline-autocomplete.ts` | Completes `/skill:` inline (mid-sentence) with the loaded skill list; no file/folder suggestions for `/` | an autocomplete popup as you type | nothing | — |
 | `queue-steer/` | Queues and steers follow-up messages across compaction boundaries (vendored from `@tmustier/pi-queue-steer` v0.2.2) | a queue timeline widget; follow-ups sent in order | nothing | — |

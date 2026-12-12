@@ -59,6 +59,7 @@ import {
 	type DispatchWake,
 } from "./model/task-label.ts";
 import { resolveAgentRef } from "./dispatch/agent-ref.ts";
+import { bindProgramStatus, clearProgramStatus, syncProgramStatus } from "./subagents/program-status-host.ts";
 import { dispatchTask, guardDispatch, composeSilentNote } from "./dispatch/task-dispatch.ts";
 import {
 	rescueWorktreeIfOwned,
@@ -534,6 +535,7 @@ async function refreshFooter(): Promise<void> {
 		rememberSnapshot(sessionId, tasks);
 		performEffects(checkVanishEffects(tasks, sessionId));
 		applyFooter(tasks);
+		syncProgramStatus(tasks);
 		footerDebug(`poll tasks=${tasks.length} active=[${tasks.filter(isActiveTask).map((t) => t.id).join(",")}] timer=${footerTimer ? "alive" : "idle"}`);
 	} catch {
 	} finally {
@@ -625,6 +627,9 @@ function stopFooter(): void {
 	if (settleTimer) clearTimeout(settleTimer);
 	settleTimer = null;
 	lastFooterText = undefined;
+	// The records live in the terminal, not in this process: the runtime
+	// that replaces this one cannot clear them, so this one does.
+	clearProgramStatus();
 	footerContext?.ui.setStatus("bg-tasks", undefined);
 	footerContext = null;
 	footerSessionId = null;
@@ -1603,6 +1608,9 @@ export default function (pi: ExtensionAPI) {
 		}
 		bindHostGateway(pi);
 		footerContext = { ...(ctx as unknown as FooterContext), isIdle: () => ctx.isIdle() };
+		// Only the interactive TUI has a terminal to report to; the rpc /
+		// json / print modes would get the escape bytes in their output.
+		bindProgramStatus(ctx.mode === "tui");
 		footerSessionId = sessionId;
 		const missingPueue = !getPueueBin();
 		const missingPueued = !getPueuedBin();
