@@ -33,6 +33,7 @@ import {
 	type PublicPeer,
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
+import { createPublication } from "./publication.ts";
 import {
 	notifyFrame,
 	notifyInboxRow,
@@ -154,6 +155,8 @@ export type PeerService = {
 	start(): Promise<void>;
 	stop(): Promise<void>;
 	setPhase(phase: "idle" | "busy", status?: string): void;
+	/** Publish the name the user chose (ADR-0016). */
+	rename(name: string, explicit: boolean): void;
 	setInbound(mode: "accept" | "refuse"): void;
 	/** Clear the latched refusal after an observed cancellation. */
 	resume(): void;
@@ -456,6 +459,7 @@ export function createPeerService(opts: {
 
 	let current: Peer | null = null;
 	let phase: "idle" | "busy" = "idle";
+	const publication = createPublication({ registry, publish });
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
 	let shuttingDown = false;
@@ -967,6 +971,7 @@ export function createPeerService(opts: {
 			inbound = mode;
 			publish({ inbound: mode });
 		},
+		rename: publication.rename,
 		resume() {
 			stopped = false;
 			host.notify("Peer inbound resumed; latched refusals cleared.");

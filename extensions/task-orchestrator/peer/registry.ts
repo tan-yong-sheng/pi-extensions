@@ -27,7 +27,7 @@ import {
 	validInstance,
 	validId,
 } from "./protocol.ts";
-import { deriveFallbackName } from "./fallback-name.ts";
+import { createRequestedName } from "./requested-name.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -145,6 +145,8 @@ export type PeerRegistry = {
 	 * already holds it, so two sessions started in the same uuidv7 bucket
 	 * do not register the same name. */
 	registrationName(): string;
+	/** Replace this session's name after the user renamed it. */
+	rename(name: string, explicit: boolean): string;
 	writeRegistration(peer: Peer): void;
 	removePeer(peer: Pick<Peer, "instanceId">): void;
 	pruneDeadPeers(isAlive: (pid: number) => boolean): void;
@@ -188,10 +190,10 @@ export function createPeerRegistry(opts: {
 		pid: opts.session.pid,
 		startedAt: Date.now(),
 	};
-	// The registered name may differ from the requested one: a derived name
-	// gains a discriminator when another live peer already holds it. The
-	// registry owns the derivation, so `self.name` is the requested name and
-	// `registrationName()` is the name actually published.
+	// The requested name and whether the user chose it. A rename replaces
+	// both; `self.name` stays the requested name and `registrationName()`
+	// is the name actually published.
+	const requested = createRequestedName(opts.session.name, opts.session.nameExplicit);
 
 	return {
 		paths,
@@ -246,8 +248,6 @@ export function createPeerRegistry(opts: {
 		},
 
 		registrationName(): string {
-			// A chosen name is the user's choice and is never rewritten.
-			if (opts.session.nameExplicit !== false) return opts.session.name;
 			// A derived name is checked against live peers only: a dead
 			// session's name is reusable, and this session's own earlier
 			// registration never counts as a collision.
@@ -256,11 +256,13 @@ export function createPeerRegistry(opts: {
 				this.registeredPeers().some(
 					(peer) => peer.name === name && peer.instanceId !== self.instanceId && peer.id !== self.id,
 				);
-			return deriveFallbackName({
-				base: opts.session.name,
-				instanceId: self.instanceId,
-				isTaken: taken,
-			});
+			return requested.publish(self.instanceId, taken);
+		},
+
+		rename(name: string, explicit: boolean): string {
+			requested.rename(name, explicit);
+			self.name = name;
+			return this.registrationName();
 		},
 
 		writeRegistration(peer: Peer): void {

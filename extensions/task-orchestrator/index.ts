@@ -74,6 +74,7 @@ import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
 import { createCollisionHook } from "./peer/collision-hook.ts";
+import { registerPeerLifecycle } from "./peer/peer-lifecycle.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
@@ -1488,6 +1489,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", (event) => {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
+	});
+
+	registerPeerLifecycle(pi, {
+		getService: () => peerService,
 	});
 
 	pi.on("tool_execution_end", (event) => {
