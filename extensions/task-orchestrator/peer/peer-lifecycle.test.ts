@@ -80,11 +80,12 @@ describe("the peer lifecycle", () => {
 		registerPeerLifecycle(pi, { getService: () => service, cwd: () => "/tmp/work" });
 
 		// The live publication, before the turn settles: the path is
-		// there, and the peer can see the work while it runs.
+		// there, and the peer can see the work while it runs. It needs a
+		// label the peer already knows, so the assistant speaks first.
+		handlers.get("message_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "reading it" }] } });
 		handlers.get("tool_call")?.({ toolName: "read", input: { path: "/tmp/work/a.ts" } });
 		expect(intents.length).toBeGreaterThan(0);
 
-		handlers.get("message_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "reading it" }] } });
 		handlers.get("agent_settled")?.({});
 		const last = intents[intents.length - 1];
 		expect(last).toContain("reading it");

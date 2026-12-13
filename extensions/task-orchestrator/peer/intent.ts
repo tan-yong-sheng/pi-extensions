@@ -15,25 +15,15 @@
 //   denylist that bounds the collision write log bounds them too
 //   (ADR-0013).
 
-import { cleanLine, codePointLength, validTimestamp } from "./protocol.ts";
+import { cleanLine, codePointLength, validTimestamp, type PeerIntent } from "./protocol.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { isDeniedPath } from "./denied-path.ts";
 import { resolve } from "node:path";
 
-/** What a peer says it is working on right now: a short label, the paths
- * it touched, and when the label was taken.
- *
- * A label and a path are the only things that cross: never a command, an
- * environment value, or a prompt body (ADR-0017). Optional, so a
- * registration written by a build without it still reads as valid. */
-export type PeerIntent = {
-	/** One short line describing the current work. */
-	label: string;
-	/** Paths the peer touched in the current turn, absolute. */
-	paths?: string[];
-	/** When the label was taken (ms). */
-	at: number;
-};
+// The intent's shape lives with the wire shapes in protocol.ts, so the
+// registration can carry it without importing this module. It is re-exported
+// here, because the bounds and the rules are what this module owns.
+export type { PeerIntent } from "./protocol.ts";
 
 /** Longest intent label, in Unicode code points. */
 export const INTENT_LABEL_MAX_CHARS = 120;

@@ -15,9 +15,6 @@
 // other during a rolling upgrade. Do not rename a code or a capability.
 
 import { createHash, timingSafeEqual } from "node:crypto";
-// Type-only, so the cycle with intent.ts never reaches runtime: the intent
-// shape is validated and cleaned there.
-import type { PeerIntent } from "./intent.ts";
 
 export const WIRE_VERSION = 2;
 /** Versions this build accepts on hello/message/response. v1 stays
@@ -107,6 +104,21 @@ export type Peer = {
 
 export type GitContext = { worktree: string; branch: string | null; head: string };
 export type PublicPeer = Omit<Peer, "token"> & { ref: string; git?: GitContext | null };
+
+/** What a peer says it is working on right now: a short label, the paths
+ * it touched, and when the label was taken (ADR-0017).
+ *
+ * A label and a path are the only things that cross: never a command, an
+ * environment value, or a prompt body (ADR-0013). Optional, so a
+ * registration written by a build without it still reads as valid. */
+export type PeerIntent = {
+	/** One short line describing the current work. */
+	label: string;
+	/** Paths the peer touched in the current turn, absolute. */
+	paths?: string[];
+	/** When the label was taken (ms). */
+	at: number;
+};
 
 export type HelloFrame = {
 	v: WireVersion;

@@ -64,9 +64,15 @@ export function createIntentWiring(options: {
 			turnPaths.push(path);
 			// Publish now: a peer should see which files this session is
 			// working on while the turn is still running, not only once
-			// it settles. The label is the one the peer already knows, so
-			// the paths arrive without the work going dark.
-			publish(liveLabel ?? "working", turnPaths);
+			// it settles.
+			//
+			// Only with a label the peer already knows. A placeholder
+			// would overwrite the peer's durable intent with a word that
+			// says nothing, and an aborted turn would leave that
+			// placeholder behind. Without a label the paths wait for the
+			// turn to settle, and the previous intent stands.
+			if (!liveLabel) return;
+			publish(liveLabel, turnPaths);
 		},
 		onMessageEnd(message) {
 			// Only an assistant message carries a label. A tool result
@@ -81,6 +87,10 @@ export function createIntentWiring(options: {
 		},
 		onAgentStart() {
 			lastMessage = null;
+			// The label belongs to the turn that is over: the next turn
+			// has not said anything yet, so a live update in it has no
+			// label to publish.
+			liveLabel = undefined;
 		},
 		onSessionStart() {
 			// A session replacement starts a new session, and the paths the

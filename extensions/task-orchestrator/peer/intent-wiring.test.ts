@@ -28,9 +28,23 @@ describe("intent wiring", () => {
 	test("publishes the touched path while the turn runs", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// The assistant has said what the turn is about, so the live
+		// publication has a label to carry.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
 		expect(published).toHaveLength(1);
 		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
+		expect(published[0].label).toBe("Reading the registry");
+	});
+
+	test("a turn with no label yet publishes nothing while it runs", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// Without a label there is nothing to publish: a placeholder would
+		// overwrite the peer's durable intent with a word that says
+		// nothing.
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		expect(published).toEqual([]);
 	});
 
 	test("ignores a tool whose target is not a path", () => {
@@ -128,8 +142,10 @@ describe("intent wiring", () => {
 	test("a new session does not inherit the previous session's paths", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
 		wiring.onToolCall("read", { path: "/tmp/work/old.ts" });
 		wiring.onSessionStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
 		wiring.onToolCall("read", { path: "/tmp/work/new.ts" });
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/new.ts"]);
