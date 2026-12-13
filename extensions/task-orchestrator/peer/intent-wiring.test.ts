@@ -87,6 +87,52 @@ describe("intent wiring", () => {
 		expect(published).toEqual([]);
 	});
 
+	test("a repeated path does not use up the path budget", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// The same file, read many times. It is one file, and the repeats
+		// must not crowd out the file the session moves to afterwards.
+		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toContain("/tmp/work/a.ts");
+		expect(last.paths).toContain("/tmp/work/b.ts");
+	});
+
+	test("a turn that says nothing keeps the files it touched", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// The turn touched a file and said nothing: the file is still this
+		// session's work.
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onAgentSettled();
+		// The next turn says something, and the file it touched earlier is
+		// still there.
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		wiring.onToolCall("write", { path: "/tmp/work/b.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+	});
+
+	test("a new session does not publish the previous session's pending intent", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn settled before the service was up, so the intent waits.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled();
+		expect(published).toEqual([]);
+		// The session is replaced. The waiting intent belongs to the
+		// session that is over, and must not reach the new one.
+		wiring.onSessionStart();
+		ready = true;
+		wiring.onAgentStart();
+		expect(published).toEqual([]);
+	});
+
 	test("the paths are cleared between turns", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });

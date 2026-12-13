@@ -12,13 +12,16 @@ import { assistantStatus } from "./assistant-status.ts";
 import { toolPath } from "./collision-hook.ts";
 import type { PeerService } from "./service.ts";
 
-/** How many paths one turn may collect before the rest are dropped. */
-const MAX_TURN_PATHS = 20;
-
 /** The tools whose target path is worth naming. A `bash` command is not:
  * the path a command touches is not knowable from the call, and the
  * command itself never crosses (ADR-0013). */
 const PATH_TOOLS = new Set(["read", "write", "edit"]);
+
+/** How many distinct paths the session keeps. The intent carries at most
+ * five of them (ADR-0017), but the session keeps a longer window, so a
+ * turn that says nothing does not drop the files the session was working
+ * on. */
+const MAX_SESSION_PATHS = 20;
 
 export type IntentWiring = {
 	/** `tool_call`: remember the file the tool touched. */
@@ -83,7 +86,14 @@ export function createIntentWiring(options: {
 		onToolCall(toolName, input) {
 			if (!PATH_TOOLS.has(toolName)) return;
 			const path = toolPath(input);
-			if (!path || turnPaths.length >= MAX_TURN_PATHS) return;
+			if (!path || turnPaths.length >= MAX_SESSION_PATHS) return;
+			// The budget counts distinct files. A file read five times is
+			// one file, and letting the repeats fill the budget would
+			// hide the files the session moves to afterwards.
+			if (turnPaths.includes(path)) {
+				flushPending();
+				return;
+			}
 			turnPaths.push(path);
 			// Publish now: a peer should see which files this session is
 			// working on while the turn is still running, not only once
@@ -126,13 +136,21 @@ export function createIntentWiring(options: {
 			turnPaths = [];
 			lastMessage = null;
 			liveLabel = undefined;
+			// The pending intent belongs to the session that is over. It
+			// must not reach the new session's registration.
+			pending = undefined;
 		},
 		onAgentSettled() {
 			const intent = turnIntent(lastMessage, turnPaths, Date.now(), options.cwd());
 			// A turn that said nothing leaves the last intent standing: the
-			// session is still doing that work.
+			// session is still doing that work. The paths it touched stay
+			// too: they are the recent work, and the next intent lists
+			// them (ADR-0017's rolling window).
 			if (!intent) {
-				turnPaths = [];
+				// The turn said nothing, but the files it touched are
+				// still this session's work. They stay in the turn's
+				// paths, so the next intent that does carry a label lists
+				// them (ADR-0017's rolling window).
 				flushPending();
 				return;
 			}
