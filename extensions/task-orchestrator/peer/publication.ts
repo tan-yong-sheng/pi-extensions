@@ -14,6 +14,8 @@ import type { PeerRegistry } from "./registry.ts";
 export type Publication = {
 	/** Adopt a name the user chose after the session started. */
 	rename(name: string, explicit: boolean): void;
+	/** Drop the name back to the fallback base, after the user cleared it. */
+	clear(): void;
 };
 
 /** Build the publication. `publish` writes a patch to the registration. */
@@ -24,6 +26,9 @@ export function createPublication(options: {
 	return {
 		rename(name, explicit) {
 			options.publish({ name: cleanName(options.registry.rename(name, explicit)) });
+		},
+		clear() {
+			options.publish({ name: cleanName(options.registry.clearName()) });
 		},
 	};
 }

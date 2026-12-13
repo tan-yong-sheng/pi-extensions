@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
 import { createPeerRegistry } from "./registry.ts";
+import { renamePeer } from "./peer-rename.ts";
 
 function tempDir(prefix: string): string {
 	return join(tmpdir(), `${prefix}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
@@ -65,5 +66,118 @@ describe("peer rename", () => {
 		// Renaming to a derived base keeps it derived: the discriminator
 		// rules still apply.
 		expect(registry.rename("0192abcd", false)).toBe("0192abcd");
+	});
+});
+
+describe("peer name cleared", () => {
+	test("a cleared name falls back to the derived name", async () => {
+		const dir = tempDir("peer-rename-");
+		const service: PeerService = createPeerService({
+			agentDir: dir,
+			session: {
+				id: "session-a",
+				name: "0192abcd",
+				cwd: "/tmp",
+				nameExplicit: false,
+				fallbackBase: "0192abcd",
+			},
+			host: host("0192abcd"),
+		});
+		try {
+			await service.start();
+			expect(service.registration?.name).toBe("0192abcd");
+			// The user chose a name, then took it away.
+			service.rename("refactor", true);
+			expect(service.registration?.name).toBe("refactor");
+			service.clearName();
+			// The name the user took away must not be published.
+			expect(service.registration?.name).toBe("0192abcd");
+			const read = service.registry.readPeer(service.registry.self.instanceId);
+			expect(read?.name).toBe("0192abcd");
+		} finally {
+			await service.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the SDK clear event (name undefined) clears the published name", async () => {
+		const dir = tempDir("peer-rename-");
+		const service: PeerService = createPeerService({
+			agentDir: dir,
+			session: {
+				id: "session-a",
+				name: "0192abcd",
+				cwd: "/tmp",
+				nameExplicit: false,
+				fallbackBase: "0192abcd",
+			},
+			host: host("0192abcd"),
+		});
+		try {
+			await service.start();
+			service.rename("refactor", true);
+			expect(service.registration?.name).toBe("refactor");
+			// The SDK reports the current name; an empty name clears it, so
+			// the event carries undefined.
+			renamePeer(service, undefined);
+			expect(service.registration?.name).toBe("0192abcd");
+		} finally {
+			await service.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a cleared name does not latch the old explicit name", () => {
+		const registry = createPeerRegistry({
+			agentDir: tempDir("peer-rename-"),
+			session: {
+				id: "session-a",
+				name: "0192abcd",
+				cwd: "/tmp",
+				pid: process.pid,
+				nameExplicit: false,
+				fallbackBase: "0192abcd",
+			},
+		});
+		expect(registry.rename("refactor", true)).toBe("refactor");
+		// The clear must reset the explicit flag too, or the next publish
+		// would keep the stale name verbatim.
+		expect(registry.clearName()).toBe("0192abcd");
+		expect(registry.registrationName()).toBe("0192abcd");
+	});
+});
+
+describe("peer rename with a live peer", () => {
+	test("a derived name gets a discriminator when a live peer holds the base", () => {
+		const dir = tempDir("peer-rename-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", pid: process.pid, nameExplicit: false },
+		});
+		// A live peer already holds the base name.
+		registry.writeRegistration({
+			version: 2,
+			protocol: 1,
+			id: "session-b",
+			instanceId: "fedcba9876543210fedcba9876543210",
+			name: "0192abcd",
+			cwd: "/tmp",
+			pid: process.pid,
+			startedAt: 1,
+			updatedAt: 2,
+			status: "idle",
+			inbound: "accept",
+			socketPath: registry.paths.socketPathFor("fedcba9876543210fedcba9876543210"),
+			token: registry.newToken(),
+		});
+		// So the base is taken, and the derived name carries a
+		// discriminator - not the bare base.
+		const derived = registry.registrationName();
+		expect(derived).not.toBe("0192abcd");
+		expect(derived.startsWith("0192abcd")).toBe(true);
+		// A rename back to the same base re-derives, keeping the
+		// discriminator rather than colliding.
+		expect(registry.rename("0192abcd", false)).not.toBe("0192abcd");
 	});
 });

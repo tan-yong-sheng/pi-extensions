@@ -1660,7 +1660,8 @@ export default function (pi: ExtensionAPI) {
 		};
 		bindInboundPeer();
 		const chosenName = ctx.sessionManager.getSessionName();
-		const peerName = chosenName ?? (sessionId ? fallbackNameBase(sessionId) : "pi");
+		const peerFallbackBase = sessionId ? fallbackNameBase(sessionId) : "pi";
+		const peerName = chosenName ?? peerFallbackBase;
 		const previousPeer = peerService;
 		peerService = createPeerService({
 			agentDir: getAgentDir(),
@@ -1669,6 +1670,8 @@ export default function (pi: ExtensionAPI) {
 				name: peerName,
 				cwd: process.cwd(),
 				nameExplicit: chosenName !== null && chosenName !== undefined,
+				// The name to fall back to when the user clears it.
+				fallbackBase: peerFallbackBase,
 			},
 			host: {
 				name: peerName,

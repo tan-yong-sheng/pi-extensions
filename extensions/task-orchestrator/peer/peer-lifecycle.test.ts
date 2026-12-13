@@ -21,14 +21,18 @@ function piStub(): { pi: any; handlers: Map<string, Handler> } {
 	return { pi, handlers };
 }
 
-function serviceStub(): { service: PeerService; renames: string[] } {
+function serviceStub(): { service: PeerService; renames: string[]; clears: { count: number } } {
 	const renames: string[] = [];
+	const clears = { count: 0 };
 	const service = {
 		rename(name: string, explicit: boolean) {
 			renames.push(`${name}:${explicit}`);
 		},
+		clearName() {
+			clears.count += 1;
+		},
 	} as unknown as PeerService;
-	return { service, renames };
+	return { service, renames, clears };
 }
 
 describe("the peer lifecycle", () => {
@@ -41,12 +45,15 @@ describe("the peer lifecycle", () => {
 		expect(renames).toEqual(["worker:true"]);
 	});
 
-	test("a cleared name is not a rename", () => {
+	test("a cleared name republishes the fallback name", () => {
 		const { pi, handlers } = piStub();
-		const { service, renames } = serviceStub();
+		const { service, renames, clears } = serviceStub();
 		registerPeerLifecycle(pi, { getService: () => service });
 
+		// The SDK reports the current name; an empty name clears it, so the
+		// event carries undefined. That is a clear, not a rename.
 		handlers.get("session_info_changed")?.({ name: undefined });
 		expect(renames).toEqual([]);
+		expect(clears.count).toBe(1);
 	});
 });

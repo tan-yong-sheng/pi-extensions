@@ -147,6 +147,9 @@ export type PeerRegistry = {
 	registrationName(): string;
 	/** Replace this session's name after the user renamed it. */
 	rename(name: string, explicit: boolean): string;
+	/** Drop this session's name back to the fallback base, after the user
+	 * cleared it. Returns the name to publish. */
+	clearName(): string;
 	writeRegistration(peer: Peer): void;
 	removePeer(peer: Pick<Peer, "instanceId">): void;
 	pruneDeadPeers(isAlive: (pid: number) => boolean): void;
@@ -173,6 +176,9 @@ export function createPeerRegistry(opts: {
 		 * user chose. A derived name gets a discriminator when another
 		 * live peer already holds it; a chosen name is never rewritten. */
 		nameExplicit?: boolean;
+		/** The name to publish when the user clears the name. Defaults to
+		 * `name`: the session-id prefix the name was derived from. */
+		fallbackBase?: string;
 	};
 }): PeerRegistry {
 	const platform = opts.platform ?? process.platform;
@@ -193,7 +199,11 @@ export function createPeerRegistry(opts: {
 	// The requested name and whether the user chose it. A rename replaces
 	// both; `self.name` stays the requested name and `registrationName()`
 	// is the name actually published.
-	const requested = createRequestedName(opts.session.name, opts.session.nameExplicit);
+	const requested = createRequestedName(
+		opts.session.name,
+		opts.session.nameExplicit,
+		opts.session.fallbackBase ?? opts.session.name,
+	);
 
 	return {
 		paths,
@@ -262,6 +272,14 @@ export function createPeerRegistry(opts: {
 		rename(name: string, explicit: boolean): string {
 			requested.rename(name, explicit);
 			self.name = name;
+			return this.registrationName();
+		},
+
+		clearName(): string {
+			// The name the user took away is dropped; the session falls
+			// back to the derived name the registry owns.
+			requested.clear();
+			self.name = requested.requested.name;
 			return this.registrationName();
 		},
 

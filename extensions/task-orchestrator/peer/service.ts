@@ -157,6 +157,8 @@ export type PeerService = {
 	setPhase(phase: "idle" | "busy", status?: string): void;
 	/** Publish the name the user chose (ADR-0016). */
 	rename(name: string, explicit: boolean): void;
+	/** Publish the fallback name after the user cleared the name (ADR-0016). */
+	clearName(): void;
 	setInbound(mode: "accept" | "refuse"): void;
 	/** Clear the latched refusal after an observed cancellation. */
 	resume(): void;
@@ -265,6 +267,9 @@ export function createPeerService(opts: {
 		 * derived name so the registry adds a discriminator when another
 		 * live peer already holds it; absent preserves the name unchanged. */
 		nameExplicit?: boolean;
+		/** The name to publish when the user clears the name. Defaults to
+		 * `name`: the session-id prefix the name was derived from. */
+		fallbackBase?: string;
 	};
 	host: PeerServiceHost;
 	signal?: AbortSignal;
@@ -282,6 +287,7 @@ export function createPeerService(opts: {
 			cwd: opts.session.cwd,
 			pid: opts.session.pid ?? process.pid,
 			nameExplicit: opts.session.nameExplicit,
+			fallbackBase: opts.session.fallbackBase,
 		},
 	});
 	const admission = createAdmissionPolicy();
@@ -972,6 +978,7 @@ export function createPeerService(opts: {
 			publish({ inbound: mode });
 		},
 		rename: publication.rename,
+		clearName: publication.clear,
 		resume() {
 			stopped = false;
 			host.notify("Peer inbound resumed; latched refusals cleared.");
