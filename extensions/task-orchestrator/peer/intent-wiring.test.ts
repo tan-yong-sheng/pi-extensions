@@ -124,4 +124,14 @@ describe("intent wiring", () => {
 		// a placeholder, so the work does not go dark mid-turn.
 		expect(published[published.length - 1].label).toBe("Reading the registry");
 	});
+
+	test("a new session does not inherit the previous session's paths", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/old.ts" });
+		wiring.onSessionStart();
+		wiring.onToolCall("read", { path: "/tmp/work/new.ts" });
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/new.ts"]);
+	});
 });

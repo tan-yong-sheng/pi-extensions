@@ -29,6 +29,9 @@ export type IntentWiring = {
 	onAgentStart(): void;
 	/** `agent_settled`: publish the intent for the turn that just ended. */
 	onAgentSettled(): void;
+	/** `session_start`: a new session replaces the old one; nothing the
+	 * previous session touched carries over. */
+	onSessionStart(): void;
 };
 
 /**
@@ -78,6 +81,13 @@ export function createIntentWiring(options: {
 		},
 		onAgentStart() {
 			lastMessage = null;
+		},
+		onSessionStart() {
+			// A session replacement starts a new session, and the paths the
+			// previous one touched are not this session's work.
+			turnPaths = [];
+			lastMessage = null;
+			liveLabel = undefined;
 		},
 		onAgentSettled() {
 			const intent = turnIntent(lastMessage, turnPaths, Date.now(), options.cwd());
