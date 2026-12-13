@@ -1512,6 +1512,7 @@ export default function (pi: ExtensionAPI) {
 
 	const peerLifecycle = createPeerLifecycleHandlers({
 		getService: () => peerService,
+		cwd: () => process.cwd(),
 	});
 
 	// The user renamed this session with /name. The registration still

@@ -1,0 +1,104 @@
+// intent-wiring.test.ts
+//
+// The session lifecycle wiring for the peer intent (ADR-0016): what the
+// turn accumulates, and when an intent is published.
+
+import { describe, expect, test } from "bun:test";
+import { createIntentWiring } from "./intent-wiring.ts";
+import type { PeerService } from "./service.ts";
+
+type Published = { label: string; paths?: string[]; at: number };
+
+function recorder(): { service: PeerService; published: Published[] } {
+	const published: Published[] = [];
+	const service = {
+		setIntent(intent: Published | undefined) {
+			if (intent) published.push(intent);
+		},
+	} as unknown as PeerService;
+	return { service, published };
+}
+
+const assistantMessage = (text: string): unknown => ({
+	role: "assistant",
+	content: [{ type: "text", text }],
+});
+
+describe("intent wiring", () => {
+	test("publishes the touched path while the turn runs", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		expect(published).toHaveLength(1);
+		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("ignores a tool whose target is not a path", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("bash", { command: "ls -la" });
+		wiring.onToolCall("write", { content: "hello" });
+		expect(published).toEqual([]);
+	});
+
+	test("publishes the assistant's first line as the label when the turn settles", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onMessageEnd(assistantMessage("Reading the registry\nmore detail"));
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.label).toBe("Reading the registry");
+		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a turn that said nothing leaves the last intent standing", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onMessageEnd(assistantMessage("Working"));
+		wiring.onAgentSettled();
+		const count = published.length;
+		// A turn with no assistant text publishes nothing.
+		wiring.onAgentSettled();
+		expect(published).toHaveLength(count);
+	});
+
+	test("a new turn clears the previous message", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Old work"));
+		wiring.onAgentStart();
+		wiring.onAgentSettled();
+		expect(published).toEqual([]);
+	});
+
+	test("the paths are cleared between turns", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onMessageEnd(assistantMessage("One"));
+		wiring.onAgentSettled();
+		wiring.onAgentStart();
+		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		wiring.onMessageEnd(assistantMessage("Two"));
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
+	});
+
+	test("a turn is tracked before the peer service starts", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onAgentSettled();
+		expect(published).toEqual([]);
+		// The service comes up late: the turn's paths were kept.
+		ready = true;
+		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		expect(published).toHaveLength(1);
+		expect(published[0].paths).toEqual(["/tmp/work/b.ts"]);
+	});
+});

@@ -2,6 +2,7 @@ import type { PueueState, PueueTask } from "../model/task-state.ts";
 import { taskSessionIdOf } from "../model/task-state.ts";
 import { peerActivityAnnotations, managedPeerTasks } from "./activity.ts";
 import { cleanLine, type PublicPeer } from "./protocol.ts";
+import { renderedIntent } from "./intent-render.ts";
 
 /**
  * Peer rows for the /tasks overlay, assembled from the peer registry and
@@ -33,6 +34,9 @@ export interface PeerRow {
 	/** Counts-only activity suffix, e.g. `running:2,paused:1`; absent when the
 	 * peer runs no managed tasks. Never labels, commands or previews. */
 	activity?: string;
+	/** What the peer says it is working on: a short label and the paths it
+	 * touched (ADR-0013). Absent when the peer published no intent. */
+	intent?: { label: string; paths?: string[] };
 }
 
 /**
@@ -87,6 +91,7 @@ export function buildPeerRows(
 	const ordered = [...peers].sort((a, b) => b.startedAt - a.startedAt || a.ref.localeCompare(b.ref));
 	return ordered.map((peer) => {
 		const annotation = activity.get(peer.instanceId)?.trim();
+		const intent = renderedIntent(peer.intent);
 		return {
 			id: peer.id,
 			instanceId: peer.instanceId,
@@ -96,6 +101,7 @@ export function buildPeerRows(
 			startedAt: peer.startedAt,
 			cwd: cleanLine(peer.cwd),
 			...(annotation ? { activity: annotation } : {}),
+			...(intent ? { intent } : {}),
 		};
 	});
 }
