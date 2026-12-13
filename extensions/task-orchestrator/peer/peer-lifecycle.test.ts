@@ -63,4 +63,30 @@ describe("the peer lifecycle", () => {
 
 		expect(() => handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).not.toThrow();
 	});
+
+	test("every handler the lifecycle needs is registered", () => {
+		const { pi, handlers } = piStub();
+		const { service } = serviceStub();
+		registerPeerLifecycle(pi, { getService: () => service, cwd: () => "/tmp/work" });
+
+		for (const event of ["tool_call", "message_end", "agent_start", "agent_settled", "session_info_changed"]) {
+			expect(handlers.has(event)).toBe(true);
+		}
+	});
+
+	test("the tool call reaches the service with the path it touched", () => {
+		const { pi, handlers } = piStub();
+		const { service, intents } = serviceStub();
+		registerPeerLifecycle(pi, { getService: () => service, cwd: () => "/tmp/work" });
+
+		// The live publication, before the turn settles: the path is
+		// there, and the peer can see the work while it runs.
+		handlers.get("tool_call")?.({ toolName: "read", input: { path: "/tmp/work/a.ts" } });
+		expect(intents.length).toBeGreaterThan(0);
+
+		handlers.get("message_end")?.({ message: { role: "assistant", content: [{ type: "text", text: "reading it" }] } });
+		handlers.get("agent_settled")?.({});
+		const last = intents[intents.length - 1];
+		expect(last).toContain("reading it");
+	});
 });

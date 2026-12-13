@@ -95,10 +95,33 @@ describe("intent wiring", () => {
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		wiring.onAgentSettled();
 		expect(published).toEqual([]);
-		// The service comes up late: the turn's paths were kept.
+		// The service comes up late: the turn's paths were kept, so the
+		// first path is still there next to the new one.
 		ready = true;
 		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
 		expect(published).toHaveLength(1);
-		expect(published[0].paths).toEqual(["/tmp/work/b.ts"]);
+		expect(published[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+	});
+
+	test("a tool result does not replace the assistant's message", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		// A tool result arrives on the same event and carries no text.
+		wiring.onMessageEnd({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.label).toBe("Reading the registry");
+	});
+
+	test("a live update keeps the label the peer already knows", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		// The live publication keeps the label instead of falling back to
+		// a placeholder, so the work does not go dark mid-turn.
+		expect(published[published.length - 1].label).toBe("Reading the registry");
 	});
 });

@@ -8,6 +8,7 @@
 // function the caller passes in, so nothing here talks to the wire.
 
 import { turnIntent } from "./intent.ts";
+import { assistantStatus } from "./assistant-status.ts";
 import { toolPath } from "./collision-hook.ts";
 import type { PeerService } from "./service.ts";
 
@@ -41,8 +42,14 @@ export function createIntentWiring(options: {
 }): IntentWiring {
 	let turnPaths: string[] = [];
 	let lastMessage: unknown = null;
+	// The label the peer shows while the turn runs. It is kept separately
+	// from the message: a live update must not lose the label the previous
+	// publication carried, or the peer would see the work disappear until
+	// the turn settles.
+	let liveLabel: string | undefined;
 
 	const publish = (label: string, paths: readonly string[]): void => {
+		liveLabel = label;
 		options.getService()?.setIntent({ label, paths: [...paths], at: Date.now() });
 	};
 
@@ -54,23 +61,41 @@ export function createIntentWiring(options: {
 			turnPaths.push(path);
 			// Publish now: a peer should see which files this session is
 			// working on while the turn is still running, not only once
-			// it settles.
-			publish("working", turnPaths);
+			// it settles. The label is the one the peer already knows, so
+			// the paths arrive without the work going dark.
+			publish(liveLabel ?? "working", turnPaths);
 		},
 		onMessageEnd(message) {
+			// Only an assistant message carries a label. A tool result
+			// arrives on the same event, and taking it would replace the
+			// assistant's own description of the work with nothing.
+			const label = assistantStatus(message);
+			if (!label) return;
 			lastMessage = message;
+			// The label is known before the turn settles, so a live update
+			// can carry it instead of a placeholder.
+			liveLabel = label;
 		},
 		onAgentStart() {
 			lastMessage = null;
 		},
 		onAgentSettled() {
 			const intent = turnIntent(lastMessage, turnPaths, Date.now(), options.cwd());
-			turnPaths = [];
-			lastMessage = null;
 			// A turn that said nothing leaves the last intent standing: the
 			// session is still doing that work.
-			if (!intent) return;
-			options.getService()?.setIntent(intent);
+			if (!intent) {
+				turnPaths = [];
+				return;
+			}
+			const service = options.getService();
+			// The service is not up yet: the turn's paths are kept, so the
+			// first publication after it comes up still carries the files
+			// this session touched.
+			if (!service) return;
+			service.setIntent(intent);
+			turnPaths = [];
+			lastMessage = null;
+			liveLabel = intent.label;
 		},
 	};
 }
