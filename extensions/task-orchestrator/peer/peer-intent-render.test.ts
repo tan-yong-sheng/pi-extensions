@@ -1,6 +1,6 @@
 // peer-intent-render.test.ts
 //
-// The peer's intent in the overlay (ADR-0016): the label in the row, the
+// The peer's intent in the overlay (ADR-0017): the label in the row, the
 // label and the paths in the detail pane.
 
 import { describe, expect, test } from "bun:test";

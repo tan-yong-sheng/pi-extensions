@@ -1,6 +1,6 @@
 // peer-rows.test.ts
 //
-// The overlay rows carry the peer's intent (ADR-0016): the label and the
+// The overlay rows carry the peer's intent (ADR-0017): the label and the
 // paths it published, and nothing else when it published nothing.
 
 import { describe, expect, test } from "bun:test";

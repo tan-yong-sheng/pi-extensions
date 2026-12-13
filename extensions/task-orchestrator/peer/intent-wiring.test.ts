@@ -1,6 +1,6 @@
 // intent-wiring.test.ts
 //
-// The session lifecycle wiring for the peer intent (ADR-0016): what the
+// The session lifecycle wiring for the peer intent (ADR-0017): what the
 // turn accumulates, and when an intent is published.
 
 import { describe, expect, test } from "bun:test";

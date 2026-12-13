@@ -1,6 +1,6 @@
 // intent-render.ts
 //
-// How an intent is shown (ADR-0016).
+// How an intent is shown (ADR-0017).
 //
 // Seam: pure. The overlay renders the label on the peer row and the paths
 // in the detail pane; the peer listing renders the label on one line.

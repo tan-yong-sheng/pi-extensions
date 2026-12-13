@@ -1,6 +1,6 @@
 // intent-wiring.ts
 //
-// The session lifecycle wiring for the peer intent (ADR-0016).
+// The session lifecycle wiring for the peer intent (ADR-0017).
 //
 // Seam: the module owns the state a turn accumulates - the files the
 // tools touched and the assistant's last message - and decides when an
