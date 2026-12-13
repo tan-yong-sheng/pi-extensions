@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { PeerRows, peerSectionLines, type PeerRow } from "../ui/peer-section.ts";
+import { intentSuffix } from "./intent-render.ts";
 import type { PeerState } from "../peer/peer-rows.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -48,5 +49,14 @@ describe("the peer intent in the overlay", () => {
 		const detail = cache.detailLines({}, 120, theme).join("\n");
 		expect(detail).toContain("intent: rewriting the registry");
 		expect(detail).toContain("/tmp/work/a.ts");
+	});
+
+	test("the peer listing carries the label on one line", () => {
+		expect(intentSuffix({ label: "rewriting the registry" })).toBe(" intent=rewriting the registry");
+	});
+
+	test("a peer with no intent adds nothing to the listing", () => {
+		expect(intentSuffix(undefined)).toBe("");
+		expect(intentSuffix({ label: "" })).toBe("");
 	});
 });
