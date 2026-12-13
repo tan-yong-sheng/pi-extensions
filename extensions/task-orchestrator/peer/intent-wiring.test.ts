@@ -105,8 +105,8 @@ describe("intent wiring", () => {
 		const { service, published } = recorder();
 		let ready = false;
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
 		wiring.onAgentSettled();
 		expect(published).toEqual([]);
 		// The service comes up late: the turn's paths were kept, so the
@@ -115,6 +115,34 @@ describe("intent wiring", () => {
 		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
 		expect(published).toHaveLength(1);
 		expect(published[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+	});
+
+	test("a turn that settles before the service is ready is not lost", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn said something and settled, but the service was not up
+		// yet: the work waits instead of disappearing.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled();
+		expect(published).toEqual([]);
+		ready = true;
+		wiring.onAgentStart();
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Reading the registry");
+	});
+
+	test("a turn with no paths survives a late service too", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled();
+		expect(published).toEqual([]);
+		ready = true;
+		wiring.onMessageEnd(assistantMessage("Reading the registry again"));
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Reading the registry");
 	});
 
 	test("a tool result does not replace the assistant's message", () => {

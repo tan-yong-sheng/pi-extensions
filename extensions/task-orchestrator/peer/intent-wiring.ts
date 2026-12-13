@@ -50,10 +50,33 @@ export function createIntentWiring(options: {
 	// publication carried, or the peer would see the work disappear until
 	// the turn settles.
 	let liveLabel: string | undefined;
+	// The intent of a turn that settled before the peer service was up.
+	// It waits here, and the first publication after the service comes up
+	// carries it, so the work is not lost.
+	let pending: { label: string; paths: string[]; at: number } | undefined;
 
 	const publish = (label: string, paths: readonly string[]): void => {
 		liveLabel = label;
-		options.getService()?.setIntent({ label, paths: [...paths], at: Date.now() });
+		const intent = { label, paths: [...paths], at: Date.now() };
+		const service = options.getService();
+		if (!service) {
+			// The service is not up yet: the intent waits, and the first
+			// publication after it comes up carries it.
+			pending = intent;
+			return;
+		}
+		pending = undefined;
+		service.setIntent(intent);
+	};
+
+	/** Publish the intent that waited for the service, if any. */
+	const flushPending = (): void => {
+		const intent = pending;
+		if (!intent) return;
+		const service = options.getService();
+		if (!service) return;
+		pending = undefined;
+		service.setIntent(intent);
 	};
 
 	return {
@@ -71,7 +94,10 @@ export function createIntentWiring(options: {
 			// says nothing, and an aborted turn would leave that
 			// placeholder behind. Without a label the paths wait for the
 			// turn to settle, and the previous intent stands.
-			if (!liveLabel) return;
+			if (!liveLabel) {
+				flushPending();
+				return;
+			}
 			publish(liveLabel, turnPaths);
 		},
 		onMessageEnd(message) {
@@ -84,6 +110,7 @@ export function createIntentWiring(options: {
 			// The label is known before the turn settles, so a live update
 			// can carry it instead of a placeholder.
 			liveLabel = label;
+			flushPending();
 		},
 		onAgentStart() {
 			lastMessage = null;
@@ -91,6 +118,7 @@ export function createIntentWiring(options: {
 			// has not said anything yet, so a live update in it has no
 			// label to publish.
 			liveLabel = undefined;
+			flushPending();
 		},
 		onSessionStart() {
 			// A session replacement starts a new session, and the paths the
@@ -105,14 +133,17 @@ export function createIntentWiring(options: {
 			// session is still doing that work.
 			if (!intent) {
 				turnPaths = [];
+				flushPending();
 				return;
 			}
-			const service = options.getService();
-			// The service is not up yet: the turn's paths are kept, so the
-			// first publication after it comes up still carries the files
-			// this session touched.
-			if (!service) return;
-			service.setIntent(intent);
+			// The service is not up yet: the turn's intent is kept, so the
+			// first publication after it comes up still carries the work
+			// this session was doing.
+			if (!options.getService()) {
+				pending = { label: intent.label, paths: [...turnPaths], at: intent.at };
+				return;
+			}
+			publish(intent.label, turnPaths);
 			turnPaths = [];
 			lastMessage = null;
 			liveLabel = intent.label;
