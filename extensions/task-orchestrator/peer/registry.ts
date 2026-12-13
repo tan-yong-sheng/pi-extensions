@@ -28,6 +28,7 @@ import {
 	validId,
 } from "./protocol.ts";
 import { createRequestedName } from "./requested-name.ts";
+import { validIntent } from "./intent.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -124,6 +125,7 @@ function validPeer(value: unknown, socketPathFor: (id: string) => string): value
 		(peer.status === "idle" || peer.status === "busy") &&
 		(peer.inbound === "accept" || peer.inbound === "refuse") &&
 		(peer.notify === undefined || typeof peer.notify === "boolean") &&
+		(peer.intent === undefined || validIntent(peer.intent)) &&
 		typeof peer.socketPath === "string" &&
 		peer.socketPath === socketPathFor(peer.instanceId) &&
 		typeof peer.token === "string" &&

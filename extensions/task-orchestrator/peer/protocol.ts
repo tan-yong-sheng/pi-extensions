@@ -15,6 +15,9 @@
 // other during a rolling upgrade. Do not rename a code or a capability.
 
 import { createHash, timingSafeEqual } from "node:crypto";
+// Type-only, so the cycle with intent.ts never reaches runtime: the intent
+// shape is validated and cleaned there.
+import type { PeerIntent } from "./intent.ts";
 
 export const WIRE_VERSION = 2;
 /** Versions this build accepts on hello/message/response. v1 stays
@@ -94,6 +97,10 @@ export type Peer = {
 	 * written by the previous release still reads as valid: the field's
 	 * absence means "do not notify me", not "corrupt registration". */
 	notify?: boolean;
+	/** What this peer is working on, when it published an intent
+	 * (ADR-0016). Optional, like `notify`: its absence means "no
+	 * intent", not "corrupt registration". */
+	intent?: PeerIntent;
 	socketPath: string;
 	token: string;
 };

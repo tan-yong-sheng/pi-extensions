@@ -1,0 +1,70 @@
+# ADR-0017: A peer publishes an intent
+
+Status: accepted (2026-12-01)
+Scope: `task-orchestrator` extension — the peer registration
+(`peer/protocol.ts`, `peer/registry.ts`, `peer/service.ts`), the intent
+seam (`peer/intent.ts`, `peer/intent-store.ts`), and the denied-path
+filter (`peer/denied-path.ts`)
+
+## Context
+
+**The status is a phase, not a subject.** A peer registration carries
+`status: "idle" | "busy"`. That says the peer is doing something, not
+what. The one-line status ADR-0011 added rides the *idle notify*, so it
+reaches a peer only at the moment the peer goes idle, and it is dropped
+from the registration the next poll overwrites. A watcher looking at the
+peer list sees "busy" for a turn and nothing at all afterwards.
+
+What a watcher actually wants is the answer to "what is that session
+doing right now?" — and the session knows it. The assistant wrote a
+first line describing its own work, and the tools it ran named the
+files it touched. Both are already in the process.
+
+## Decision
+
+**An intent rides the registration.** `Peer` gains an optional
+`intent?: { label, paths?, at }`.
+
+- The label is the first line of the assistant's own last text in the
+  turn — the model's own description of its work, cleaned to one line.
+  It is the same text ADR-0011 already puts on the idle notify, taken
+  from the same place.
+- The paths are the files the turn's `read`, `write` and `edit` calls
+  touched, resolved against the session's cwd. They are a rolling
+  window over the last turns: a turn that touches no file does not erase
+  the files the session was working on.
+
+**Only labels and paths cross.** No command, no tool argument body, no
+environment value and no prompt body ever rides an intent (ADR-0013's
+rule, applied to a second surface). The denied-path denylist that
+governs the collision write log governs the intent too: the filter runs
+at the last point before the registration is written, so a denied path
+never reaches the file.
+
+The denylist moves out of the collision guard into its own module,
+`peer/denied-path.ts`. The collision guard re-exports it, so its own
+callers are unaffected, and the intent can filter with it without
+pulling the collision guard — and the registry — along.
+
+**An unchanged intent does not rewrite the registration.** The file is
+read by every peer on every poll. The comparison ignores the timestamp,
+so a turn that says the same words about the same files is not a change.
+
+**Bounds are enforced twice.** `validIntent` rejects a malformed intent
+in a registration read from disk (label at most 120 code points, at most
+5 paths, each at most 200 code points, a real timestamp); `cleanIntent`
+normalizes before publication. The field is optional, so a registration
+written by a build without it still reads as valid — the wire version,
+the registration protocol and the capability string are unchanged.
+
+## Consequences
+
+- A peer sees what the other sessions are working on without asking.
+- A denied path never reaches a shared log through either surface: the
+  collision write log and the intent use one filter.
+- The intent is bounded twice over, so a hostile or buggy peer cannot
+  push unbounded text into a peer's listing.
+- The field is optional, so a build without it still reads a
+  registration written by a build with it, and vice versa. The wire
+  version, the registration protocol and the capability string are
+  unchanged.
