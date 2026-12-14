@@ -178,7 +178,7 @@ export function createIntentWiring(options: {
 			// first publication after it comes up still carries the work
 			// this session was doing.
 			if (!options.getService()) {
-				pending = { label: intent.label, paths: [...turnPaths], at: intent.at };
+				pending = { label: intent.label, paths: [...turnPaths].reverse(), at: intent.at };
 				return;
 			}
 			publish(intent.label, turnPaths);

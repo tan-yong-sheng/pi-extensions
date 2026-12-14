@@ -115,7 +115,9 @@ describe("intent wiring", () => {
 		wiring.onToolCall("write", { path: "/tmp/work/b.ts" });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
-		expect(last.paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+		// The newest path comes first: the file in hand leads, and the
+		// one from before is still listed.
+		expect(last.paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
 	});
 
 	test("a new session does not publish the previous session's pending intent", () => {
@@ -155,29 +157,29 @@ describe("intent wiring", () => {
 		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
-		// The window holds the twenty newest files, oldest first: f5 is
-		// the oldest one still in it, and f4 was pushed out.
+		// The window holds the twenty newest files, newest first: f24 is
+		// the newest one still in it, and f4 was pushed out.
 		expect(last.paths).toEqual([
-			"/tmp/work/f5.ts",
-			"/tmp/work/f6.ts",
-			"/tmp/work/f7.ts",
-			"/tmp/work/f8.ts",
-			"/tmp/work/f9.ts",
-			"/tmp/work/f10.ts",
-			"/tmp/work/f11.ts",
-			"/tmp/work/f12.ts",
-			"/tmp/work/f13.ts",
-			"/tmp/work/f14.ts",
-			"/tmp/work/f15.ts",
-			"/tmp/work/f16.ts",
-			"/tmp/work/f17.ts",
-			"/tmp/work/f18.ts",
-			"/tmp/work/f19.ts",
-			"/tmp/work/f20.ts",
-			"/tmp/work/f21.ts",
-			"/tmp/work/f22.ts",
-			"/tmp/work/f23.ts",
 			"/tmp/work/f24.ts",
+			"/tmp/work/f23.ts",
+			"/tmp/work/f22.ts",
+			"/tmp/work/f21.ts",
+			"/tmp/work/f20.ts",
+			"/tmp/work/f19.ts",
+			"/tmp/work/f18.ts",
+			"/tmp/work/f17.ts",
+			"/tmp/work/f16.ts",
+			"/tmp/work/f15.ts",
+			"/tmp/work/f14.ts",
+			"/tmp/work/f13.ts",
+			"/tmp/work/f12.ts",
+			"/tmp/work/f11.ts",
+			"/tmp/work/f10.ts",
+			"/tmp/work/f9.ts",
+			"/tmp/work/f8.ts",
+			"/tmp/work/f7.ts",
+			"/tmp/work/f6.ts",
+			"/tmp/work/f5.ts",
 		]);
 	});
 
@@ -238,7 +240,7 @@ describe("intent wiring", () => {
 		ready = true;
 		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
 		expect(published).toHaveLength(1);
-		expect(published[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+		expect(published[0].paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
 	});
 
 	test("a turn that settles before the service is ready is not lost", () => {
