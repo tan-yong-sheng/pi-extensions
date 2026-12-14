@@ -80,7 +80,9 @@ Four rules make the experiment cheap and safe:
   FILE name and suffix are folded everywhere: `.ENV` is a secret file
   wherever it lives. A denied file NAME matches the file itself, not a
   directory that happens to carry the name: `credentials` as a directory
-  is ordinary, and only the file is secret.
+  is ordinary, and only the file is secret. The file name is the last
+  segment under either separator, so `keys\id_rsa` names the same file
+  as `keys/id_rsa` does.
 - **The guard is all or nothing.** `BG_TASKS_PEER_COLLISION=0` turns it
   off completely — no log, no warning. Half-on would write logs nobody
   reads.

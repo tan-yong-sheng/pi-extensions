@@ -12,7 +12,8 @@
 // the registry, along. The collision guard re-exports it, so its callers
 // are unaffected.
 
-import { basename } from "node:path";
+
+
 
 /** Path fragments whose contents must never reach a shared log. */
 const DENIED_PATH_SEGMENTS = [
@@ -71,6 +72,18 @@ function caseInsensitive(platform: NodeJS.Platform): boolean {
 	return platform === "darwin" || platform === "win32";
 }
 
+/** The file name a path ends in, for both separator styles.
+ *
+ * `basename` splits on the platform's separator only, so on Linux
+ * `keys\id_rsa` reads as one name and the file-name rules miss it. The
+ * segments are split on both separators anyway, so the name is the
+ * last of them - and the last non-empty one, so a trailing separator
+ * does not hide the name behind it. */
+function fileName(path: string): string {
+	const parts = path.split(/[\\/]/).filter((part) => part.length > 0);
+	return parts.length > 0 ? parts[parts.length - 1] : "";
+}
+
 /** True when the path must never be published to peers.
  *
  * A SEGMENT is a directory name, so its case follows the filesystem: on
@@ -91,7 +104,7 @@ export function isDeniedPath(path: string, platform: NodeJS.Platform = process.p
 	if (segments.some(segmentDenied)) return true;
 	const slashed = path.split("\\").join("/").toLowerCase();
 	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
-	const name = basename(path).toLowerCase();
+	const name = fileName(path).toLowerCase();
 	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
 	// ".env", ".env.local", ".env.production" — every dotfile variant.
 	if (name === ".env" || name.startsWith(".env.")) return true;

@@ -65,4 +65,15 @@ describe("the denied paths", () => {
 		expect(isDeniedPath("/tmp/credentials")).toBe(true);
 		expect(isDeniedPath("/tmp/passwd/notes.md")).toBe(false);
 	});
+
+	test("a denied file name is denied whatever the separator", () => {
+		// `basename` splits on the platform separator only, so on Linux
+		// `keys\id_rsa` reads as one name. The file name is the last
+		// segment under either separator, so the rule holds for a path
+		// written the other way.
+		expect(isDeniedPath("keys\\id_rsa")).toBe(true);
+		expect(isDeniedPath("C:\\Users\\u\\.git-credentials")).toBe(true);
+		expect(isDeniedPath("keys\\id_rsa", "linux")).toBe(true);
+		expect(isDeniedPath("keys\\ordinary.txt")).toBe(false);
+	});
 });
