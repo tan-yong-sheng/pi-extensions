@@ -8,7 +8,7 @@
 // about the TUI.
 
 import { cleanLine } from "./protocol.ts";
-import { INTENT_LABEL_MAX_CHARS, INTENT_PATH_MAX_CHARS } from "./intent.ts";
+import { cleanPath, INTENT_LABEL_MAX_CHARS, INTENT_MAX_PATHS } from "./intent.ts";
 
 /** The intent as the overlay sees it: the row carries no timestamp,
  * because a row shows what is current, not when it was taken. */
@@ -17,15 +17,20 @@ export type DisplayIntent = {
 	paths?: string[];
 };
 
-/** Normalize an intent for display: the label is one clean line, the
- * paths are one clean line each. */
+/** Normalize an intent for display: the label is one clean line, and the
+ * paths are kept verbatim or dropped. A path is a name, so cleaning it
+ * would show a file the peer did not touch; an unbounded or
+ * control-carrying one is dropped instead. */
 export function renderedIntent(intent: DisplayIntent | undefined): DisplayIntent | undefined {
 	if (!intent) return undefined;
 	const label = cleanLine(intent.label, INTENT_LABEL_MAX_CHARS);
 	if (!label) return undefined;
-	const paths = (intent.paths ?? [])
-		.map((path) => cleanLine(path, INTENT_PATH_MAX_CHARS))
-		.filter((path) => path.length > 0);
+	const paths: string[] = [];
+	for (const path of intent.paths ?? []) {
+		if (paths.length >= INTENT_MAX_PATHS) break;
+		const named = cleanPath(path);
+		if (named) paths.push(named);
+	}
 	return { label, ...(paths.length > 0 ? { paths } : {}) };
 }
 

@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { PeerRows, peerSectionLines, type PeerRow } from "../ui/peer-section.ts";
-import { intentSuffix } from "./intent-render.ts";
+import { intentDetailLines, intentSuffix, renderedIntent } from "./intent-render.ts";
 import type { PeerState } from "../peer/peer-rows.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -58,5 +58,61 @@ describe("the peer intent in the overlay", () => {
 	test("a peer with no intent adds nothing to the listing", () => {
 		expect(intentSuffix(undefined)).toBe("");
 		expect(intentSuffix({ label: "" })).toBe("");
+	});
+});
+
+describe("an intent is rendered safe", () => {
+	test("a label with a newline stays on one line", () => {
+		const rendered = renderedIntent({ label: "rewriting\nthe registry" });
+		expect(rendered?.label).toBe("rewriting the registry");
+		expect(intentSuffix({ label: "rewriting\nthe registry" })).toBe(" intent=rewriting the registry");
+	});
+
+	test("a label with ANSI escape sequences loses them", () => {
+		const rendered = renderedIntent({ label: "rewriting \u001b[31mthe registry\u001b[0m" });
+		// The escape becomes a space and the run of spaces collapses, so
+		// the text survives and the terminal is not driven.
+		expect(rendered?.label).toBe("rewriting [31mthe registry [0m");
+		expect(rendered?.label).not.toContain("\u001b");
+	});
+
+	test("a label with a bidi control loses it", () => {
+		const rendered = renderedIntent({ label: "rewriting\u202Ethe registry" });
+		expect(rendered?.label).toBe("rewriting the registry");
+		expect(rendered?.label).not.toContain("\u202e");
+	});
+
+	test("a label that cleans away to nothing shows no intent", () => {
+		expect(renderedIntent({ label: "\u001b" })).toBeUndefined();
+		expect(intentSuffix({ label: "\u001b" })).toBe("");
+		expect(intentDetailLines({ label: "\u001b" }, theme)).toEqual([]);
+	});
+
+	test("a path is shown verbatim, never trimmed or collapsed", () => {
+		// A path is a name: trimming it or collapsing its whitespace would
+		// show a file the peer did not touch.
+		const rendered = renderedIntent({ label: "work", paths: ["/tmp/work/a b.ts", " /tmp/work/c.ts "] });
+		expect(rendered?.paths).toEqual(["/tmp/work/a b.ts", " /tmp/work/c.ts "]);
+	});
+
+	test("a path with a control character is dropped, not rewritten", () => {
+		const rendered = renderedIntent({
+			label: "work",
+			paths: ["/tmp/work/a.ts", "/tmp/work/b\u001b.ts", "/tmp/work/c.ts"],
+		});
+		expect(rendered?.paths).toEqual(["/tmp/work/a.ts", "/tmp/work/c.ts"]);
+	});
+
+	test("an over-long path is dropped, never cut", () => {
+		const long = `/tmp/work/${"x".repeat(200)}.ts`;
+		const rendered = renderedIntent({ label: "work", paths: [long, "/tmp/work/a.ts"] });
+		expect(rendered?.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a path list longer than the bound keeps the newest five", () => {
+		const paths = Array.from({ length: 20 }, (_, index) => `/tmp/work/file-${index}.ts`);
+		const rendered = renderedIntent({ label: "work", paths });
+		expect(rendered?.paths).toHaveLength(5);
+		expect(rendered?.paths).toEqual(paths.slice(0, 5));
 	});
 });

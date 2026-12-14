@@ -35,7 +35,7 @@ export interface PeerRow {
 	 * peer runs no managed tasks. Never labels, commands or previews. */
 	activity?: string;
 	/** What the peer says it is working on: a short label and the paths it
-	 * touched (ADR-0013). Absent when the peer published no intent. */
+	 * touched (ADR-0017). Absent when the peer published no intent. */
 	intent?: { label: string; paths?: string[] };
 }
 
