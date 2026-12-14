@@ -8,7 +8,7 @@
 // (CODING_STANDARDS.md §2).
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -248,6 +248,71 @@ describe("collision hook", () => {
 		// The name resolves to the first session alone, so it carries no ref.
 		expect(warnings[0]).toContain('session "0192abcd"');
 		expect(warnings[0]).not.toContain("0192abcd [");
+	});
+
+	test("the guard keeps the name peers can still read", async () => {
+		// A write can half-fail: the peers still read the older name while
+		// the session believes it published the new one. The guard has to
+		// qualify with the name on disk, because that is the one the peers
+		// can address.
+		const dir = tempDir("collision-hook-readback-");
+		const alpha = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha"),
+		});
+		const beta = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta"),
+		});
+		cleanups.push(async () => {
+			await alpha.stop();
+			await beta.stop();
+		});
+		await alpha.start();
+		await beta.start();
+
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => beta,
+			deliver: (message) => warnings.push(message),
+		});
+
+		const logPath = alpha.registry.paths.writeLogPathFor(alpha.registry.self.instanceId);
+		writeFileSync(
+			logPath,
+			JSON.stringify({
+				v: 1,
+				writes: [{ path: "/tmp/x.ts", ts: Date.now() }],
+				stats: { warned: 0, reread: 0, overwritten: 0 },
+			}),
+		);
+
+		// Beta takes the name alpha holds, so the names collide.
+		beta.rename("alpha", true);
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+		expect(warnings).toHaveLength(1);
+		// The collided name carries its ref, so it is still a target.
+		expect(warnings[0]).toMatch(/session "alpha \[.+\]"/);
+		warnings.length = 0;
+
+		// The write that carried the new name did not reach the disk, so
+		// the peers still read the old one.
+		const path = beta.registry.paths.registrationPathFor(beta.registry.self.instanceId);
+		const onDisk = JSON.parse(readFileSync(path, "utf8")) as { name: string };
+		onDisk.name = "beta";
+		writeFileSync(path, JSON.stringify(onDisk));
+
+		// The session still believes it published "alpha", but the peers
+		// read "beta". Alpha's name is not shared with anybody then, so the
+		// warning needs no ref.
+		hook.onToolCall("write", "c2", { path: "/tmp/x.ts" });
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain('session "alpha"');
+		expect(warnings[0]).not.toContain("alpha [");
 	});
 
 	test("a shutdown drops the guard", async () => {

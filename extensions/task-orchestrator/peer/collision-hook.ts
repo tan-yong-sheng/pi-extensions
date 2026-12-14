@@ -47,12 +47,18 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 	// The guard reads its own name from this object, so refreshing the
 	// name in place reaches it without dropping its warning bookkeeping.
 	let guardSession: { instanceId: string; name: string; cwd: string } | null = null;
-
-	/** The name this session is addressed by, which is the registered one:
-	 * a derived name carries a discriminator that the requested name does
-	 * not, and the guard matches peers against the name they can use. */
-	const publishedName = (service: PeerService): string =>
-		service.registration?.name ?? service.registry.self.name;
+	/** The name this session is addressed by, which is the one peers can
+	 * resolve.
+	 *
+	 * The registration on disk is the authority, not the in-memory copy:
+	 * a write can half-fail, and then the peers still read the older
+	 * name while the session believes it published the new one. The
+	 * read costs one small file, and the guard reads the peers'
+	 * registrations on the same call anyway. */
+	const publishedName = (service: PeerService): string => {
+		const onDisk = service.registry.readPeer(service.registry.self.instanceId);
+		return onDisk?.name ?? service.registration?.name ?? service.registry.self.name;
+	};
 
 	const current = (): CollisionGuard | null => {
 		const service = options.getPeerService();
