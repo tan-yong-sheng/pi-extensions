@@ -1,0 +1,72 @@
+// publication.test.ts
+//
+// What this session publishes to its peers (ADR-0016): the name the user
+// chose.
+
+import { describe, expect, test } from "bun:test";
+import { createPublication } from "./publication.ts";
+import type { Peer } from "./protocol.ts";
+import type { PeerRegistry } from "./registry.ts";
+
+function registryStub(renameResult = "chosen"): {
+	registry: PeerRegistry;
+	renames: string[];
+	clears: { count: number };
+	patches: Partial<Peer>[];
+} {
+	const renames: string[] = [];
+	const clears = { count: 0 };
+	const patches: Partial<Peer>[] = [];
+	const registry = {
+		rename(name: string, explicit: boolean) {
+			renames.push(`${name}:${explicit}`);
+			return renameResult;
+		},
+		clearName() {
+			clears.count += 1;
+			return renameResult;
+		},
+	} as unknown as PeerRegistry;
+	return { registry, renames, clears, patches };
+}
+
+describe("the peer publication", () => {
+	test("a rename publishes the name the registry derived", () => {
+		const { registry, renames, patches } = registryStub("worker-2");
+		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+
+		publication.rename("worker", true);
+		expect(renames).toEqual(["worker:true"]);
+		expect(patches).toHaveLength(1);
+		expect(patches[0].name).toBe("worker-2");
+	});
+
+	test("a published name is cleaned of control characters", () => {
+		// The name reaches a shared log and the registry, so a control
+		// character in it has to go.
+		const { registry, patches } = registryStub("work\ter");
+		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+
+		publication.rename("worker", true);
+		expect(patches[0].name).toBe("work er");
+		expect(patches[0].name).not.toBe("work\ter");
+	});
+
+	test("a cleared name is published cleaned too", () => {
+		const { registry, patches } = registryStub("work\ter");
+		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+
+		publication.clear();
+		expect(patches[0].name).toBe("work er");
+	});
+
+	test("a cleared name asks the registry for the fallback name", () => {
+		const { registry, clears, patches } = registryStub("worker-2");
+		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+
+		// The clear is not a rename: the registry owns the fallback name.
+		publication.clear();
+		expect(clears.count).toBe(1);
+		expect(patches[0].name).toBe("worker-2");
+	});
+});
