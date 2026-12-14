@@ -31,7 +31,7 @@ describe("intent wiring", () => {
 		// The assistant has said what the turn is about, so the live
 		// publication has a label to carry.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		expect(published).toHaveLength(1);
 		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
 		expect(published[0].label).toBe("Reading the registry");
@@ -43,22 +43,22 @@ describe("intent wiring", () => {
 		// Without a label there is nothing to publish: a placeholder would
 		// overwrite the peer's durable intent with a word that says
 		// nothing.
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		expect(published).toEqual([]);
 	});
 
 	test("ignores a tool whose target is not a path", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolCall("bash", { command: "ls -la" });
-		wiring.onToolCall("write", { content: "hello" });
+		wiring.onToolResult("bash", { command: "ls -la" });
+		wiring.onToolResult("write", { content: "hello" });
 		expect(published).toEqual([]);
 	});
 
 	test("publishes the assistant's first line as the label when the turn settles", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onMessageEnd(assistantMessage("Reading the registry\nmore detail"));
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
@@ -69,7 +69,7 @@ describe("intent wiring", () => {
 	test("a turn that said nothing leaves the last intent standing", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onMessageEnd(assistantMessage("Working"));
 		wiring.onAgentSettled();
 		const count = published.length;
@@ -93,8 +93,8 @@ describe("intent wiring", () => {
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// The same file, read many times. It is one file, and the repeats
 		// must not crowd out the file the session moves to afterwards.
-		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
-		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		for (let i = 0; i < 25; i++) wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
 		expect(last.paths).toContain("/tmp/work/a.ts");
@@ -106,13 +106,13 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		// The turn touched a file and said nothing: the file is still this
 		// session's work.
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onAgentSettled();
 		// The next turn says something, and the file it touched earlier is
 		// still there.
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
-		wiring.onToolCall("write", { path: "/tmp/work/b.ts" });
+		wiring.onToolResult("write", { path: "/tmp/work/b.ts" });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
 		// The newest path comes first: the file in hand leads, and the
@@ -141,9 +141,9 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// The same file, spelled three ways.
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
-		wiring.onToolCall("read", { path: "a.ts" });
-		wiring.onToolCall("read", { path: "/tmp/work/./a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/./a.ts" });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
@@ -154,7 +154,7 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// More files than the window holds.
-		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
+		for (let i = 0; i < 25; i++) wiring.onToolResult("read", { path: `/tmp/work/f${i}.ts` });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
 		// The window holds the twenty newest files, newest first: f24 is
@@ -188,10 +188,10 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// Twenty files, so the window is full.
-		for (let i = 0; i < 20; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
+		for (let i = 0; i < 20; i++) wiring.onToolResult("read", { path: `/tmp/work/f${i}.ts` });
 		// The file being worked on now is the newest, so it must be among
 		// the five the intent carries.
-		wiring.onToolCall("read", { path: "/tmp/work/current.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/current.ts" });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
 		expect(last.paths).toContain("/tmp/work/current.ts");
@@ -203,12 +203,12 @@ describe("intent wiring", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		// The next turn speaks, then touches the same file again: the
 		// peer should see the new label.
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Rewriting it"));
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		const last = published[published.length - 1];
 		expect(last.label).toBe("Rewriting it");
 	});
@@ -216,11 +216,11 @@ describe("intent wiring", () => {
 	test("the paths are cleared between turns", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onMessageEnd(assistantMessage("One"));
 		wiring.onAgentSettled();
 		wiring.onAgentStart();
-		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" });
 		wiring.onMessageEnd(assistantMessage("Two"));
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
@@ -232,13 +232,13 @@ describe("intent wiring", () => {
 		let ready = false;
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onAgentSettled();
 		expect(published).toEqual([]);
 		// The service comes up late: the turn's paths were kept, so the
 		// first path is still there next to the new one.
 		ready = true;
-		wiring.onToolCall("read", { path: "/tmp/work/b.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" });
 		expect(published).toHaveLength(1);
 		expect(published[0].paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
 	});
@@ -274,7 +274,7 @@ describe("intent wiring", () => {
 	test("a tool result does not replace the assistant's message", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		// A tool result arrives on the same event and carries no text.
 		wiring.onMessageEnd({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
@@ -287,7 +287,7 @@ describe("intent wiring", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
 		// The live publication keeps the label instead of falling back to
 		// a placeholder, so the work does not go dark mid-turn.
 		expect(published[published.length - 1].label).toBe("Reading the registry");
@@ -297,11 +297,62 @@ describe("intent wiring", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
-		wiring.onToolCall("read", { path: "/tmp/work/old.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/old.ts" });
 		wiring.onSessionStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
-		wiring.onToolCall("read", { path: "/tmp/work/new.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/new.ts" });
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/new.ts"]);
+	});
+
+	test("a turn that touches files and says nothing publishes the paths", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// The turn said nothing, but the files it touched are this
+		// session's work: they join the window straight away
+		// (ADR-0017).
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
+		wiring.onAgentSettled();
+		expect(published).toHaveLength(1);
+		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a denied path never reaches the window", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolResult("read", { path: "/tmp/work/.ssh/id_rsa" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a denied path does not push a real file out of the window", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// Twenty real files fill the window.
+		for (let index = 0; index < 20; index += 1) {
+			wiring.onToolResult("read", { path: `/tmp/work/file-${index}.ts` });
+		}
+		// A denied path must not take a slot and push the oldest real
+		// file out.
+		wiring.onToolResult("read", { path: "/tmp/work/.ssh/id_rsa" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toContain("/tmp/work/file-0.ts");
+		expect(last.paths).not.toContain("/tmp/work/.ssh/id_rsa");
+	});
+
+	test("a path spelled two ways is one file", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolResult("read", { path: "/tmp/work/./a.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 });

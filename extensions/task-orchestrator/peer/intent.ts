@@ -2,9 +2,11 @@
 //
 // What a peer publishes about the work it is doing right now (ADR-0017).
 //
-// Seam: pure. This module owns the intent's shape, its bounds, and the
-// rules that decide what it may say. Nothing here talks to the peer wire,
-// the registry or the UI.
+// Seam: pure. This module owns the intent's bounds and the rules that
+// decide what it may say. The shape itself lives with the wire shapes in
+// protocol.ts, so a registration can carry it without importing this
+// module; the shape is re-exported below. Nothing here talks to the peer
+// wire, the registry or the UI.
 //
 // Two rules keep the intent inside what a peer may know (ADR-0017):
 //
@@ -13,12 +15,13 @@
 // - The paths are file paths the peer's tools touched. No command, no
 //   environment value, no prompt body ever travels with them. The
 //   denylist that bounds the collision write log bounds them too
-//   (ADR-0013).
+//   (ADR-0017).
 
 import { cleanLine, codePointLength, validTimestamp, type PeerIntent } from "./protocol.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { isDeniedPath } from "./denied-path.ts";
 import { resolveToolPath } from "./tool-path.ts";
+import { isAbsolute } from "node:path";
 
 // The intent's shape lives with the wire shapes in protocol.ts, so the
 // registration can carry it without importing this module. It is re-exported
@@ -75,6 +78,10 @@ export function validIntent(value: unknown): value is PeerIntent {
 		if (intent.paths.length > INTENT_MAX_PATHS) return false;
 		for (const path of intent.paths) {
 			if (cleanPath(path) === undefined) return false;
+			// The published paths are absolute (ADR-0017), so a relative
+			// one is not a path this peer may publish: it would name a
+			// different file on every reader's machine.
+			if (!isAbsolute(path)) return false;
 		}
 	}
 	return true;

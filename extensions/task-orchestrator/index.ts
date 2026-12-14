@@ -1507,7 +1507,6 @@ export default function (pi: ExtensionAPI) {
 	// SDK-free.
 	pi.on("tool_call", (event) => {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
-		peerLifecycle.toolCall(event.toolName, event.input);
 	});
 
 	pi.on("message_end", (event) => {
@@ -1541,6 +1540,15 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_execution_end", (event) => {
 		collisionGuard.onToolExecutionEnd(event.toolName, event.toolCallId, event.isError === true);
+	});
+
+	// The intent names the files the session actually worked on, so the
+	// path is taken from `tool_result`: a call that never ran - blocked
+	// by a guard, refused by validation - names no file the session
+	// touched, and naming it would tell a peer the session was working
+	// on a file it never opened.
+	pi.on("tool_result", (event) => {
+		peerLifecycle.toolResult(event.toolName, event.input);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {

@@ -32,7 +32,7 @@ export type PeerLifecycleHandlers = {
 	/** The name the session already publishes. */
 	seed(name: string | undefined): void;
 	/** A tool ran. The paths it touched are this session's work. */
-	toolCall: (toolName: string, input: unknown) => void;
+	toolResult: (toolName: string, input: unknown) => void;
 	/** A message ended. The assistant's message carries the label. */
 	messageEnd: (message: unknown) => void;
 	/** A turn started. The last turn's label is over. */
@@ -110,7 +110,7 @@ export function createPeerLifecycleHandlers(options: {
 			publishedName = name;
 			return true;
 		},
-		toolCall: (toolName, input) => intent.onToolCall(toolName, input),
+		toolResult: (toolName, input) => intent.onToolResult(toolName, input),
 		messageEnd: (message) => intent.onMessageEnd(message),
 		agentStart: () => intent.onAgentStart(),
 		agentSettled: () => intent.onAgentSettled(),

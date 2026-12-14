@@ -7,9 +7,10 @@
 // intent is published. The peer service is reached through the one
 // function the caller passes in, so nothing here talks to the wire.
 
-import { turnIntent } from "./intent.ts";
+import { turnIntent, pathKey, cleanPath } from "./intent.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { toolPath } from "./collision-hook.ts";
+import { isDeniedPath } from "./denied-path.ts";
 import { resolve } from "node:path";
 import type { PeerService } from "./service.ts";
 
@@ -25,8 +26,11 @@ const PATH_TOOLS = new Set(["read", "write", "edit"]);
 const MAX_SESSION_PATHS = 20;
 
 export type IntentWiring = {
-	/** `tool_call`: remember the file the tool touched. */
-	onToolCall(toolName: string, input: unknown): void;
+	/** `tool_result`: remember the file a tool actually touched. A call
+	 * that never ran - blocked by a guard, refused by validation, cut
+	 * short by the output-token limit - names no file the session
+	 * worked on, so it names no file here either. */
+	onToolResult(toolName: string, input: unknown): void;
 	/** `message_end`: remember the assistant's message for the label. */
 	onMessageEnd(message: unknown): void;
 	/** `agent_start`: a new turn starts; the last one is over. */
@@ -77,6 +81,22 @@ export function createIntentWiring(options: {
 		service.setIntent(intent);
 	};
 
+	/** Publish the paths a turn touched without a new label. The store
+	 * keeps the label the peer already shows and moves only the paths
+	 * forward (ADR-0017), so an empty label is not an empty intent: the
+	 * window moves and the peer still reads the work it already knew
+	 * about. */
+	const publishPaths = (paths: readonly string[]): void => {
+		const intent = { label: "", paths: [...paths].reverse(), at: Date.now() };
+		const service = options.getService();
+		if (!service) {
+			pending = intent;
+			return;
+		}
+		pending = undefined;
+		service.setIntent(intent);
+	};
+
 	/** Publish the intent that waited for the service, if any. */
 	const flushPending = (): void => {
 		const intent = pending;
@@ -88,7 +108,7 @@ export function createIntentWiring(options: {
 	};
 
 	return {
-		onToolCall(toolName, input) {
+		onToolResult(toolName, input) {
 			if (!PATH_TOOLS.has(toolName)) return;
 			const raw = toolPath(input);
 			if (!raw) return;
@@ -97,11 +117,24 @@ export function createIntentWiring(options: {
 			// segment) is one file, and twenty spellings of it must not
 			// crowd out the files the session moves to afterwards.
 			const path = resolve(options.cwd(), raw);
+			// A path that cannot be published never enters the window.
+			// A path the reader would drop would otherwise take a slot
+			// and push a real file out of the window.
+			if (cleanPath(path) === undefined) return;
+			// A denied path never enters the window either. The filter
+			// runs again at the write boundary, but a denied path here
+			// would take a slot and push a real file out of the window
+			// before it is ever dropped.
+			if (isDeniedPath(path)) return;
 			// The budget counts distinct files. A file read five times is
-			// one file. The check comes before the eviction: a repeat of a
-			// file the session already knows must not make room by
-			// dropping another one.
-			if (turnPaths.includes(path)) {
+			// one file. The identity is the platform-aware one, so two
+			// case variants of one file on macOS or Windows take one
+			// slot between them, not two.
+			//
+			// The check comes before the eviction: a repeat of a file the
+			// session already knows must not make room by dropping
+			// another one.
+			if (turnPaths.some((known) => pathKey(known) === pathKey(path))) {
 				// The file is already known, but the turn may have a
 				// label now, and the peer should see it.
 				if (liveLabel) publish(liveLabel, turnPaths);
@@ -163,15 +196,20 @@ export function createIntentWiring(options: {
 		onAgentSettled() {
 			const intent = turnIntent(lastMessage, turnPaths, Date.now(), options.cwd());
 			// A turn that said nothing leaves the last intent standing: the
-			// session is still doing that work. The paths it touched stay
-			// too: they are the recent work, and the next intent lists
-			// them (ADR-0017's rolling window).
+			// session is still doing that work. Its files are still this
+			// session's work too, so they join the window now rather than
+			// waiting for a later turn to say something (ADR-0017).
 			if (!intent) {
 				// The turn said nothing, but the files it touched are
-				// still this session's work. They stay in the turn's
-				// paths, so the next intent that does carry a label lists
-				// them (ADR-0017's rolling window).
-				flushPending();
+				// still this session's work, so they join the window now
+				// rather than waiting for a later turn to say something
+				// (ADR-0017). The window keeps them: the session is
+				// still working on those files.
+				if (turnPaths.length > 0) {
+					publishPaths(turnPaths);
+				} else {
+					flushPending();
+				}
 				return;
 			}
 			// The service is not up yet: the turn's intent is kept, so the

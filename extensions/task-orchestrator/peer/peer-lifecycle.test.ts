@@ -129,7 +129,7 @@ describe("the peer lifecycle", () => {
 
 	test("an unchanged name is published once", () => {
 		const { service, renames, clears } = serviceStub();
-		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+		const handlers = createPeerLifecycleHandlers({ getService: () => service, cwd: () => "/tmp/work" });
 
 		// The first event publishes the name. An unrelated
 		// session-info change carries the same name, and rewriting the
@@ -191,7 +191,7 @@ describe("the peer lifecycle", () => {
 
 	test("a changed name is published again", () => {
 		const { service, renames } = serviceStub();
-		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+		const handlers = createPeerLifecycleHandlers({ getService: () => service, cwd: () => "/tmp/work" });
 
 		handlers.sessionInfoChanged({}, ctxWith("worker"));
 		handlers.sessionInfoChanged({}, ctxWith("other"));
@@ -202,7 +202,7 @@ describe("the peer lifecycle", () => {
 		const { service, intents } = serviceStub();
 		const handlers = handlersStub(service);
 
-		handlers.toolCall("read", { path: "/tmp/work/a.ts" });
+		handlers.toolResult("read", { path: "/tmp/work/a.ts" });
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
 		handlers.agentSettled();
 		expect(intents.map((intent) => intent.label)).toContain("reading it");
@@ -214,7 +214,7 @@ describe("the peer lifecycle", () => {
 
 		for (const handler of [
 			"sessionInfoChanged",
-			"toolCall",
+			"toolResult",
 			"messageEnd",
 			"agentStart",
 			"agentSettled",
@@ -228,17 +228,18 @@ describe("the peer lifecycle", () => {
 		const { service, intents } = serviceStub();
 		const handlers = handlersStub(service);
 
-		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
-		handlers.toolCall("read", { path: "/tmp/work/a.ts" });
+		// A turn that touches a file and says nothing leaves the file in
+		// the window, so the file is still pending when the session is
+		// replaced. That is the point: the reset has to drop it, or the
+		// new session would publish the old session's file.
+		handlers.toolResult("read", { path: "/tmp/work/a.ts" });
 		handlers.agentSettled();
-		const first = intents[intents.length - 1];
-		expect(first.paths).toEqual(["/tmp/work/a.ts"]);
 
 		// The session is replaced: the paths the old session touched are
 		// not the new session's work.
 		handlers.sessionStart();
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
-		handlers.toolCall("read", { path: "/tmp/work/b.ts" });
+		handlers.toolResult("read", { path: "/tmp/work/b.ts" });
 		handlers.agentSettled();
 		const last = intents[intents.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
