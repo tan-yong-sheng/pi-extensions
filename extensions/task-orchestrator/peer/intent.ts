@@ -1,37 +1,29 @@
 // intent.ts
 //
-// What a peer publishes about the work it is doing right now (ADR-0016).
+// What a peer publishes about the work it is doing right now (ADR-0017).
 //
 // Seam: pure. This module owns the intent's shape, its bounds, and the
 // rules that decide what it may say. Nothing here talks to the peer wire,
 // the registry or the UI.
 //
-// Two rules keep the intent inside what a peer may know (ADR-0013):
+// Two rules keep the intent inside what a peer may know (ADR-0017):
 //
 // - The label is the first line of the assistant's own last text. It is
 //   the model's own description of its work, one line, cleaned.
 // - The paths are file paths the peer's tools touched. No command, no
-//   environment value, no prompt body ever travels with them.
+//   environment value, no prompt body ever travels with them. The
+//   denylist that bounds the collision write log bounds them too
+//   (ADR-0013).
 
-import { cleanLine, codePointLength, validTimestamp } from "./protocol.ts";
+import { cleanLine, codePointLength, validTimestamp, type PeerIntent } from "./protocol.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { isDeniedPath } from "./denied-path.ts";
 import { resolve } from "node:path";
 
-/** What a peer says it is working on right now: a short label, the paths
- * it touched, and when the label was taken.
- *
- * A label and a path are the only things that cross: never a command, an
- * environment value, or a prompt body (ADR-0013). Optional, so a
- * registration written by a build without it still reads as valid. */
-export type PeerIntent = {
-	/** One short line describing the current work. */
-	label: string;
-	/** Paths the peer touched in the current turn, absolute. */
-	paths?: string[];
-	/** When the label was taken (ms). */
-	at: number;
-};
+// The intent's shape lives with the wire shapes in protocol.ts, so the
+// registration can carry it without importing this module. It is re-exported
+// here, because the bounds and the rules are what this module owns.
+export type { PeerIntent } from "./protocol.ts";
 
 /** Longest intent label, in Unicode code points. */
 export const INTENT_LABEL_MAX_CHARS = 120;
@@ -39,6 +31,32 @@ export const INTENT_LABEL_MAX_CHARS = 120;
 export const INTENT_MAX_PATHS = 5;
 /** Longest one path may be. */
 export const INTENT_PATH_MAX_CHARS = 200;
+
+/** True when the value carries a control or format character. Such a value
+ * is rejected, never rewritten: cleaning a path would name a different
+ * file, and a label with a newline would break the one-line listing. */
+function hasControlChars(value: string): boolean {
+	return /[\p{Cc}\p{Cf}]/u.test(value);
+}
+
+/** One path, verbatim, when it may be published: non-empty, bounded, free
+ * of control characters. A path is never truncated, never whitespace-
+ * collapsed and never otherwise rewritten, because every rewrite names a
+ * file the peer did not touch. */
+export function cleanPath(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const length = codePointLength(value);
+	if (length === 0 || length > INTENT_PATH_MAX_CHARS) return undefined;
+	if (hasControlChars(value)) return undefined;
+	return value;
+}
+
+/** The identity of a path on one platform. macOS and Windows resolve paths
+ * case-insensitively, so two spellings of one file must share an intent
+ * slot instead of taking two of five. */
+export function pathKey(path: string, platform: string = process.platform): string {
+	return platform === "darwin" || platform === "win32" ? path.toLowerCase() : path;
+}
 
 /** True when the value is a well-formed intent. The label must be a single
  * cleaned line, the paths bounded strings, and the timestamp a real
@@ -50,14 +68,13 @@ export function validIntent(value: unknown): value is PeerIntent {
 	if (typeof intent.label !== "string") return false;
 	if (codePointLength(intent.label) === 0) return false;
 	if (codePointLength(intent.label) > INTENT_LABEL_MAX_CHARS) return false;
+	if (hasControlChars(intent.label)) return false;
 	if (!validTimestamp(intent.at)) return false;
 	if (intent.paths !== undefined) {
 		if (!Array.isArray(intent.paths)) return false;
 		if (intent.paths.length > INTENT_MAX_PATHS) return false;
 		for (const path of intent.paths) {
-			if (typeof path !== "string") return false;
-			if (codePointLength(path) === 0) return false;
-			if (codePointLength(path) > INTENT_PATH_MAX_CHARS) return false;
+			if (cleanPath(path) === undefined) return false;
 		}
 	}
 	return true;
@@ -70,9 +87,9 @@ export function cleanIntent(intent: PeerIntent): PeerIntent | undefined {
 	const label = cleanLine(intent.label, INTENT_LABEL_MAX_CHARS);
 	if (!label) return undefined;
 	const paths = intent.paths
-		?.slice(0, INTENT_MAX_PATHS)
-		.map((path) => cleanLine(path, INTENT_PATH_MAX_CHARS))
-		.filter((path) => path.length > 0);
+		?.map((path) => cleanPath(path))
+		.filter((path): path is string => path !== undefined)
+		.slice(0, INTENT_MAX_PATHS);
 	const at = validTimestamp(intent.at) ? intent.at : Date.now();
 	return { label, ...(paths && paths.length > 0 ? { paths } : {}), at };
 }
@@ -87,13 +104,20 @@ export function intentPaths(paths: readonly string[], cwd: string): string[] {
 	const kept: string[] = [];
 	for (const path of paths) {
 		if (kept.length >= INTENT_MAX_PATHS) break;
-		if (typeof path !== "string" || path.length === 0) continue;
-		const cleaned = cleanLine(path, INTENT_PATH_MAX_CHARS);
-		if (!cleaned) continue;
-		const absolute = resolve(cwd, cleaned);
+		// Rejected, never truncated: a cut path loses the basename the
+		// denylist matches on, and publishes a prefix instead.
+		const named = cleanPath(path);
+		if (!named) continue;
+		const absolute = resolve(cwd, named);
+		// The denylist sees the resolved path, and the published path has
+		// to fit the same bound the reader applies: a path that only fits
+		// before resolution would make the registration invalid on the
+		// other side.
 		if (isDeniedPath(absolute)) continue;
-		if (seen.has(absolute)) continue;
-		seen.add(absolute);
+		if (!cleanPath(absolute)) continue;
+		const key = pathKey(absolute);
+		if (seen.has(key)) continue;
+		seen.add(key);
 		kept.push(absolute);
 	}
 	return kept;
@@ -109,7 +133,7 @@ export function turnIntent(
 	at: number,
 	cwd: string,
 ): PeerIntent | undefined {
-	const label = assistantStatus(message);
+	const label = cleanLine(assistantStatus(message) ?? "", INTENT_LABEL_MAX_CHARS);
 	if (!label) return undefined;
 	const kept = intentPaths(paths, cwd);
 	return { label, ...(kept.length > 0 ? { paths: kept } : {}), at };

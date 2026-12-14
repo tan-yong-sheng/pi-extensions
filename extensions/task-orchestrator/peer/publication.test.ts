@@ -1,6 +1,6 @@
 // publication.test.ts
 //
-// What this session publishes to its peers (ADR-0016): the intent and
+// What this session publishes to its peers (ADR-0016, ADR-0017): the intent and
 // the name the user chose.
 
 import { describe, expect, test } from "bun:test";

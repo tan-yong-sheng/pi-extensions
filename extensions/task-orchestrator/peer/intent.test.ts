@@ -1,7 +1,7 @@
 // intent.test.ts
 //
 // The intent a peer publishes about the work it is doing right now
-// (ADR-0016): its shape, its bounds, and the rules that decide what it
+// (ADR-0017): its shape, its bounds, and the rules that decide what it
 // may say.
 
 import { describe, expect, test } from "bun:test";
@@ -48,6 +48,17 @@ describe("validIntent", () => {
 		expect(validIntent({ label: "x".repeat(121), at: 1 })).toBe(false);
 	});
 
+	test("rejects a label with a control character", () => {
+		expect(validIntent({ label: "work\nnow", at: 1 })).toBe(false);
+		expect(validIntent({ label: "work\rnow", at: 1 })).toBe(false);
+		expect(validIntent({ label: "work\u0000now", at: 1 })).toBe(false);
+	});
+
+	test("rejects an over-long or control-carrying path", () => {
+		expect(validIntent({ label: "work", paths: [`/tmp/${"x".repeat(200)}`], at: 1 })).toBe(false);
+		expect(validIntent({ label: "work", paths: ["/tmp/a\u0000b.ts"], at: 1 })).toBe(false);
+	});
+
 	test("rejects a bad timestamp", () => {
 		expect(validIntent({ label: "work", at: Number.NaN })).toBe(false);
 		expect(validIntent({ label: "work", at: -1 })).toBe(false);
@@ -75,8 +86,11 @@ describe("cleanIntent", () => {
 		expect(cleanIntent({ label: "\n\n", at: 5 })).toBeUndefined();
 	});
 
-	test("clamps the paths and drops the empty ones", () => {
-		const cleaned = cleanIntent({ label: "work", paths: ["  /tmp/a.ts  ", "", "   "], at: 5 });
+	test("keeps paths verbatim and drops the empty and the over-long", () => {
+		const long = `/tmp/${"x".repeat(200)}`;
+		const cleaned = cleanIntent({ label: "work", paths: ["/tmp/a.ts", "", long], at: 5 });
+		// A path is a name, not prose: cleaning it would name a different
+		// file, so it is kept as written or dropped.
 		expect(cleaned?.paths).toEqual(["/tmp/a.ts"]);
 	});
 });
@@ -101,12 +115,42 @@ describe("intentPaths", () => {
 		expect(paths).toHaveLength(5);
 		expect(paths).toEqual(many.slice(0, 5));
 	});
+
+	test("drops an over-long path instead of truncating it", () => {
+		// Truncation would cut the basename the denylist matches on and
+		// publish a prefix of a secret instead.
+		const longDenied = `${"/tmp/ok/".padEnd(190, "a")}.env`;
+		expect(intentPaths([longDenied, "/tmp/ok.ts"], "/tmp/work")).toEqual(["/tmp/ok.ts"]);
+	});
+
+	test("bounds the resolved path, so the reader accepts it", () => {
+		// A short relative path under a long cwd must not produce an
+		// absolute path the reader rejects: that would hide the peer.
+		const deepCwd = `/tmp/${"d".repeat(200)}`;
+		expect(intentPaths(["a.ts"], deepCwd)).toEqual([]);
+	});
+
+	test("matches a denied segment case-insensitively", () => {
+		expect(intentPaths(["/home/u/.SSH/id_rsa_copy", "/tmp/ok.ts"], "/tmp/work")).toEqual(["/tmp/ok.ts"]);
+	});
+
+	test("keeps a directory whose name is a denied file name", () => {
+		// `credentials` as a directory is ordinary; only the file itself is
+		// denied.
+		expect(intentPaths(["/tmp/credentials/notes.md"], "/tmp/work")).toEqual(["/tmp/credentials/notes.md"]);
+	});
 });
 
 describe("turnIntent", () => {
 	test("uses the assistant's first line as the label", () => {
 		const intent = turnIntent(assistantMessage("Shipping the rename fix\nmore detail"), [], 7, "/tmp/work");
 		expect(intent?.label).toBe("Shipping the rename fix");
+	});
+
+	test("clamps the label to the intent bound", () => {
+		const intent = turnIntent(assistantMessage("x".repeat(200)), [], 7, "/tmp/work");
+		expect(intent?.label).toHaveLength(120);
+		expect(validIntent(intent)).toBe(true);
 	});
 });
 
@@ -154,17 +198,22 @@ describe("peer intent on the wire", () => {
 
 	test("an unchanged intent does not rewrite the registration", async () => {
 		const dir = tempDir("peer-intent-");
+		// The write is counted, not timed: a registration rewritten in the
+		// same millisecond would keep `updatedAt` and pass a sleep-based
+		// test while churning the file for every peer.
+		let writes = 0;
 		const service: PeerService = createPeerService({
 			agentDir: dir,
 			session: { id: "session-a", name: "alpha", cwd: "/tmp", nameExplicit: true },
-			host: host("alpha"),
+			host: { ...host("alpha"), onStatus: () => { writes += 1; } },
 		});
 		try {
 			await service.start();
 			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 1 });
 			const first = service.registration?.updatedAt;
-			await new Promise((resolve) => setTimeout(resolve, 5));
+			const before = writes;
 			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 2 });
+			expect(writes).toBe(before);
 			expect(service.registration?.updatedAt).toBe(first);
 		} finally {
 			await service.stop();

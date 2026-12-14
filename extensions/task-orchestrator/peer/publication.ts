@@ -1,7 +1,7 @@
 // publication.ts
 //
-// The name this session publishes to its peers, and when it changes
-// (ADR-0016).
+// The name and the intent this session publishes to its peers, and when
+// they change (ADR-0016, ADR-0017).
 //
 // Seam: the module owns the intent (what it is working on) and the
 // published name. The service asks for an intent, a rename or a clear

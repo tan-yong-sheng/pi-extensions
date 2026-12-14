@@ -2,7 +2,7 @@
 //
 // The two rules the intent store owns: the denied-path filter, and the
 // rolling window over the last turns. Both decide what a peer may learn,
-// so both are pinned here (ADR-0016).
+// so both are pinned here (ADR-0017).
 
 import { describe, expect, test } from "bun:test";
 import { createIntentStore } from "./intent-store.ts";
@@ -67,6 +67,26 @@ describe("intent store", () => {
 		for (let index = 0; index < 12; index += 1) {
 			store.publish({ label: `turn ${index}`, paths: [`/tmp/f${index}.ts`], at: index }, "/tmp/work");
 		}
-		expect(store.current()?.paths?.length).toBe(5);
+		// The newest five, in recency order: an implementation that dropped
+		// the newest or kept the oldest must not pass this.
+		expect(store.current()?.paths).toEqual(["/tmp/f11.ts", "/tmp/f10.ts", "/tmp/f9.ts", "/tmp/f8.ts", "/tmp/f7.ts"]);
+	});
+
+	test("a turn that says nothing still adds the files it touched", () => {
+		const store = createIntentStore();
+		store.publish({ label: "work", paths: ["/tmp/a.ts"], at: 1 }, "/tmp/work");
+		// The label cleans away, so this turn has no words of its own - but
+		// the files it touched are still this session's work.
+		const published = store.publish({ label: "\n", paths: ["/tmp/b.ts"], at: 2 }, "/tmp/work");
+		expect(published?.label).toBe("work");
+		expect(published?.paths).toEqual(["/tmp/b.ts", "/tmp/a.ts"]);
+	});
+
+	test("a turn with no words before any label publishes nothing", () => {
+		const store = createIntentStore();
+		expect(store.publish({ label: "", paths: ["/tmp/a.ts"], at: 1 }, "/tmp/work")).toBeUndefined();
+		// The path is kept for the turn that does say something.
+		const published = store.publish({ label: "work", paths: [], at: 2 }, "/tmp/work");
+		expect(published?.paths).toEqual(["/tmp/a.ts"]);
 	});
 });

@@ -158,7 +158,7 @@ export type PeerService = {
 	start(): Promise<void>;
 	stop(): Promise<void>;
 	setPhase(phase: "idle" | "busy", status?: string): void;
-	/** Publish the intent and the chosen name (ADR-0016). */
+	/** Publish the intent (ADR-0017). */
 	setIntent(intent: PeerIntent | undefined): void;
 	/** Publish the name the user chose (ADR-0016). */
 	rename(name: string, explicit: boolean): void;
