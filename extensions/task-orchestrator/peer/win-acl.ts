@@ -164,16 +164,24 @@ export function parseOwnerSid(sddl: string): string | null {
  *
  * The comparison is by SID, so it holds on a localized machine. An
  * unknown SID is not private: the rule fails closed, because refusing a
- * registration costs less than reading one another account may read. */
+ * registration costs less than reading one another account may read.
+ *
+ * The owner is checked too: Windows gives the owner implicit WRITE_DAC,
+ * so an owner outside the allowlist can rewrite the DACL and read or
+ * forge registrations whatever the ACEs grant. */
 export function isPrivateAcl(
 	entries: AclEntry[],
 	identity: WindowsIdentity,
-	ownerSid?: string | null,
+	ownerSid: string | null,
 ): boolean {
 	if (entries.length === 0) return false;
 	// An account that is not known cannot be granted access to anything.
 	if (!identity.sid) return false;
 	const userSid = identity.sid.toUpperCase();
+	// The owner must be known and one of the accounts allowed access.
+	if (!ownerSid) return false;
+	const owner = entrySid(ownerSid);
+	if (owner !== userSid && !SYSTEM_SIDS.has(owner)) return false;
 	for (const entry of entries) {
 		const sid = entrySid(entry.sid);
 		if (sid === userSid) continue;
@@ -182,8 +190,7 @@ export function isPrivateAcl(
 		// directory. An owner that is not known, or is another account,
 		// makes the entry a grant to somebody else.
 		if (sid === CREATOR_OWNER_SID) {
-			if (!ownerSid) return false;
-			if (ownerSid.toUpperCase() !== userSid) return false;
+			if (owner !== userSid) return false;
 			continue;
 		}
 		return false;
