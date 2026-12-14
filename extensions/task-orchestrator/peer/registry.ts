@@ -212,6 +212,13 @@ export function createPeerRegistry(opts: {
 	// the requested name and `registrationName()` is the name actually
 	// published.
 	const requested = createRequestedName(opts.session.name, opts.session.nameExplicit, fallbackBase);
+	// A name that carries nothing is no name here too: the constructor is
+	// an entry point, and an explicit blank would publish the shared
+	// "unnamed-session" address that every such session would then hold.
+	if (cleanLine(opts.session.name).length === 0) {
+		requested.clear();
+		self.name = requested.requested.name;
+	}
 
 	return {
 		paths,

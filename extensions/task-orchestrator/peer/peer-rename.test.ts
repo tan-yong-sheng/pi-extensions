@@ -193,5 +193,26 @@ describe("peer rename", () => {
 			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
 		}
 	});
+
+	test("a blank name at construction is no name", () => {
+		// The constructor is an entry point too: an explicit blank would
+		// otherwise be stored as chosen and publish the shared
+		// "unnamed-session" address that every such session would hold.
+		for (const name of ["   ", "\u200b", "\u200b\u0000"]) {
+			const dir = tempDir("peer-registry-blank-");
+			const registry = createPeerRegistry({
+				agentDir: dir,
+				tmpRoot: dir,
+				session: { id: "0192abcd1234", name, cwd: "/tmp", pid: process.pid, nameExplicit: true },
+			});
+			try {
+				expect(registry.registrationName()).toBe("0192abcd");
+				expect(registry.self.name).toBe("0192abcd");
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+				rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+			}
+		}
+	});
 });
 
