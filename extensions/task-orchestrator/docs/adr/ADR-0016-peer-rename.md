@@ -116,7 +116,9 @@ directory that grants access to anybody else is not read. The accounts
 are compared by SID, because `icacls` prints account names in the
 display language of the machine, and a name in another language would
 not be recognized as the same account. An account that cannot be
-resolved is not the user, so the rule fails closed.
+resolved is not the user, so the rule fails closed. The directory's owner
+is set to the running user, because CREATOR OWNER is not an account: it
+stands for the owner, so the grant is this user's only when the owner is.
 
 **The published identity comes from the registration on disk.** A
 registration write can fail - the directory is gone, the disk is full -

@@ -70,8 +70,11 @@ export function currentIdentity(): WindowsIdentity {
 	}
 	if (!qualified) qualified = user;
 	if (!user && qualified.includes("\\")) user = qualified.slice(qualified.indexOf("\\") + 1);
-	cachedIdentity = { sid, qualified, user };
-	return cachedIdentity;
+	// Only a resolved identity is kept. A failed lookup would otherwise
+	// be cached for the life of the process, and every registration would
+	// be refused until the session restarted.
+	if (sid) cachedIdentity = { sid, qualified, user };
+	return { sid, qualified, user };
 }
 
 /** An access control entry, with the account it names. */
@@ -89,12 +92,17 @@ export type AclEntry = {
  * directory - this user. CREATOR GROUP is deliberately not on the list: it
  * resolves to the creator's primary group, so it grants access to
  * whoever shares that group. */
-const SYSTEM_SIDS = new Set(["S-1-5-18", "S-1-5-32-544", "S-1-3-0"]);
+const SYSTEM_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
+
+/** CREATOR OWNER, which is not an account: it stands for whoever owns
+ * the object. */
+const CREATOR_OWNER_SID = "S-1-3-0";
 
 /** The SDDL abbreviations for the accounts above. */
 const ABBREVIATED_SIDS: Record<string, string> = {
 	SY: "S-1-5-18",
 	BA: "S-1-5-32-544",
+	CO: "S-1-3-0",
 };
 
 /** The SID an entry names, with the abbreviations resolved. */
@@ -136,20 +144,48 @@ export function parseSddl(sddl: string): AclEntry[] {
 	return entries;
 }
 
+/** The SID of the directory's owner, from the `O:` field of an SDDL
+ * string.
+ *
+ * The owner matters because CREATOR OWNER (`S-1-3-0`) is not an account:
+ * it stands for whoever owns the object. An ACL that grants it is
+ * private only when the owner is this user. */
+export function parseOwnerSid(sddl: string): string | null {
+	// The SDDL fields are separated by colons: `O:<owner>:G:<group>:D:...`.
+	const match = /(?:^|:)O:([^:;]*)/.exec(sddl);
+	if (!match) return null;
+	const raw = match[1]!.trim().toUpperCase();
+	if (!raw) return null;
+	return ABBREVIATED_SIDS[raw] ?? raw;
+}
+
 /** True when the ACL grants access to nobody but the user and the
  * accounts Windows needs.
  *
  * The comparison is by SID, so it holds on a localized machine. An
  * unknown SID is not private: the rule fails closed, because refusing a
  * registration costs less than reading one another account may read. */
-export function isPrivateAcl(entries: AclEntry[], identity: WindowsIdentity): boolean {
+export function isPrivateAcl(
+	entries: AclEntry[],
+	identity: WindowsIdentity,
+	ownerSid?: string | null,
+): boolean {
 	if (entries.length === 0) return false;
 	// An account that is not known cannot be granted access to anything.
 	if (!identity.sid) return false;
+	const userSid = identity.sid.toUpperCase();
 	for (const entry of entries) {
 		const sid = entrySid(entry.sid);
-		if (sid === identity.sid.toUpperCase()) continue;
+		if (sid === userSid) continue;
 		if (SYSTEM_SIDS.has(sid)) continue;
+		// CREATOR OWNER is this user only when this user owns the
+		// directory. An owner that is not known, or is another account,
+		// makes the entry a grant to somebody else.
+		if (sid === CREATOR_OWNER_SID) {
+			if (!ownerSid) return false;
+			if (ownerSid.toUpperCase() !== userSid) return false;
+			continue;
+		}
 		return false;
 	}
 	return true;
@@ -184,7 +220,7 @@ const aclCache = new Map<string, { at: number; value: boolean }>();
 export function dirIsPrivate(dir: string, identity: WindowsIdentity): boolean {
 	const sddl = readSddl(dir);
 	if (sddl === null) return false;
-	return isPrivateAcl(parseSddl(sddl), identity);
+	return isPrivateAcl(parseSddl(sddl), identity, parseOwnerSid(sddl));
 }
 
 /** Whether the directory is private to this user on Windows, read once
@@ -219,6 +255,10 @@ export function makeDirPrivate(dir: string, identity: WindowsIdentity): boolean 
 			[
 				dir,
 				"/inheritance:r",
+				// The owner is this user, so CREATOR OWNER in the ACL
+				// stands for this user and nobody else.
+				"/setowner",
+				`*${identity.sid}`,
 				"/grant:r",
 				`*${identity.sid}:(OI)(CI)F`,
 				"/grant:r",

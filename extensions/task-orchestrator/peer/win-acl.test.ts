@@ -6,7 +6,7 @@
 // parsers are pure, so the ACL rule is checked without a Windows machine.
 
 import { describe, expect, test } from "bun:test";
-import { isPrivateAcl, parseSddl, type WindowsIdentity } from "./win-acl.ts";
+import { isPrivateAcl, parseOwnerSid, parseSddl, type WindowsIdentity } from "./win-acl.ts";
 
 /** The account the session runs as, in the shape the rule reads it. */
 const alice: WindowsIdentity = {
@@ -60,9 +60,48 @@ describe("the Windows ACL", () => {
 
 	test("the system accounts do not make an ACL public", () => {
 		const entries = parseSddl(
-			"O:BAG:BAD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;FA;;;S-1-3-0)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+			"O:BAG:BAD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-32-544)(A;;FA;;;S-1-5-21-1-2-3-1001)",
 		);
 		expect(isPrivateAcl(entries, alice)).toBe(true);
+	});
+
+	test("the creator owner is this user when this user owns the directory", () => {
+		// CREATOR OWNER is not an account: it stands for the owner of the
+		// directory. The owner is this user, so the grant is this user's.
+		const entries = parseSddl(
+			"O:S-1-5-21-1-2-3-1001:G:BAD:P(A;;FA;;;S-1-3-0)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+		);
+		expect(isPrivateAcl(entries, alice, "S-1-5-21-1-2-3-1001")).toBe(true);
+	});
+
+	test("the creator owner is another account when somebody else owns the directory", () => {
+		// The directory belongs to another account, so CREATOR OWNER
+		// stands for them, and the grant is not this user's.
+		const entries = parseSddl(
+			"O:S-1-5-21-9-9-9-1001:G:BAD:P(A;;FA;;;S-1-3-0)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+		);
+		expect(isPrivateAcl(entries, alice, "S-1-5-21-9-9-9-1001")).toBe(false);
+	});
+
+	test("the creator owner is refused when the owner is not known", () => {
+		const entries = parseSddl("O:BAG:BAD:P(A;;FA;;;S-1-3-0)");
+		expect(isPrivateAcl(entries, alice, null)).toBe(false);
+	});
+
+	test("the owner is read out of the SDDL", () => {
+		expect(parseOwnerSid("O:S-1-5-21-1-2-3-1001:G:BAD:P(A;;FA;;;S-1-5-18)")).toBe(
+			"S-1-5-21-1-2-3-1001",
+		);
+		// The well-known accounts are abbreviated in the SDDL.
+		expect(parseOwnerSid("O:SY:G:BA:P(A;;FA;;;S-1-5-18)")).toBe("S-1-5-18");
+		expect(parseOwnerSid("O:BA:G:BA:P(A;;FA;;;S-1-5-18)")).toBe("S-1-5-32-544");
+		expect(parseOwnerSid("G:BAD:P(A;;FA;;;S-1-5-18)")).toBeNull();
+	});
+
+	test("the creator owner alias is resolved", () => {
+		// `CO` is the SDDL abbreviation for CREATOR OWNER.
+		const entries = parseSddl("O:S-1-5-21-1-2-3-1001:G:BAD:P(A;;FA;;;CO)");
+		expect(entries.map((entry) => entry.sid)).toEqual(["S-1-3-0"]);
 	});
 
 	test("a shared group makes an ACL public", () => {
