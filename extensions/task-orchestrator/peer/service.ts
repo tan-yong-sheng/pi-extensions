@@ -34,6 +34,7 @@ import {
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication } from "./publication.ts";
+import { createPublishedReg } from "./published-reg.ts";
 import {
 	notifyFrame,
 	notifyInboxRow,
@@ -128,6 +129,8 @@ export type PeerServiceHost = {
 	gitContext?(cwd: string): GitContext | null;
 	/** Called after registration changes so the host can refresh UI. */
 	onStatus?(): void;
+	/** Called when the registration reached the disk (ADR-0016). */
+	onPublished?(): void;
 };
 
 export type SendReceipt = {
@@ -179,6 +182,8 @@ export type PeerService = {
 	flushPending(): Promise<void>;
 	readonly instanceId: string;
 	readonly registration: Peer | null;
+	/** The registration the peers can read, or null when none. */
+	readonly published: Peer | null;
 };
 
 type PendingRow = {
@@ -464,6 +469,7 @@ export function createPeerService(opts: {
 	}
 
 	let current: Peer | null = null;
+	const published = createPublishedReg((id) => registry.readPeer(id));
 	let phase: "idle" | "busy" = "idle";
 	const publication = createPublication({ registry, publish });
 	let inbound: "accept" | "refuse" = "accept";
@@ -519,6 +525,7 @@ export function createPeerService(opts: {
 		} catch {
 			// A registration write failure must not take the session down.
 		}
+		if (published.record(current.instanceId)) host.onPublished?.();
 		host.onStatus?.();
 	}
 
@@ -527,6 +534,7 @@ export function createPeerService(opts: {
 		loadPending();
 		current = buildPeer();
 		registry.writeRegistration(current);
+		published.record(current.instanceId);
 		removeSocket();
 		server = listenPeer(current.socketPath, {
 			current: () => (shuttingDown ? null : current),
@@ -586,6 +594,7 @@ export function createPeerService(opts: {
 				registry.removePeer(current);
 			} catch {}
 			current = null;
+			published.clear();
 		}
 		pending.length = 0;
 		incarnation.abort();
@@ -1004,6 +1013,9 @@ export function createPeerService(opts: {
 		},
 		get registration() {
 			return current;
+		},
+		get published() {
+			return published.current;
 		},
 	};
 }

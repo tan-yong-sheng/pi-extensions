@@ -249,7 +249,11 @@ export function createPeerRegistry(opts: {
 				}
 				if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_REGISTRATION_BYTES) continue;
 				if (typeof process.getuid === "function" && stat.uid !== process.getuid()) continue;
-				if ((stat.mode & 0o077) !== 0) continue;
+				// Windows has no POSIX mode bits: Node synthesizes 0o666 for a
+				// regular file, so this guard would reject every registration
+				// there. The private directory and the bearer token carry the
+				// isolation on that platform instead.
+				if (platform !== "win32" && (stat.mode & 0o077) !== 0) continue;
 				try {
 					const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 					if (validPeer(parsed, paths.socketPathFor)) return parsed;
