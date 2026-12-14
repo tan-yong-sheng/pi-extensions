@@ -301,8 +301,9 @@ export function createPeerRegistry(opts: {
 			// Cleaning maps it to the shared "unnamed-session" literal, and
 			// pinning that as an explicit name would publish the same
 			// address to every such session and never let the derived name
-			// come back. An absent name is the same thing: the caller
-			// sends null or undefined when there is no name to set.
+			// come back. An absent name is the same thing: the policy
+			// covers undefined and null, so an untyped caller must not
+			// make the registry throw on one.
 			if (typeof name !== "string" || cleanLine(name).length === 0) return this.clearName();
 			// The name is cleaned before it is stored, so the collision
 			// check compares like with like: the peers read cleaned names

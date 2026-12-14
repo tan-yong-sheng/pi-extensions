@@ -231,6 +231,33 @@ describe("peer rename", () => {
 		}
 	});
 
+	test("an absent name at construction clears instead of throwing", () => {
+		// The constructor is the other entry point, so it has to tolerate
+		// an absent name the same way rename() does: the session carries
+		// no name, and it publishes the derived base.
+		for (const name of [undefined, null]) {
+			const dir = tempDir("peer-registry-absent-ctor-");
+			const registry = createPeerRegistry({
+				agentDir: dir,
+				tmpRoot: dir,
+				session: {
+					id: "0192abcd1234",
+					name: name as unknown as string,
+					cwd: "/tmp",
+					pid: process.pid,
+					nameExplicit: true,
+				},
+			});
+			try {
+				expect(registry.registrationName()).toBe("0192abcd");
+				expect(registry.self.name).toBe("0192abcd");
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+				rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+			}
+		}
+	});
+
 	test("an ID-less session returns to the fallback base, not to its synthetic id", () => {
 		// A session without an id gets a synthetic pi-<time> one. A base
 		// derived from that id is a name the user never saw, so the
