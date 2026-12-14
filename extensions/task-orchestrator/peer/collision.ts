@@ -30,11 +30,14 @@
 
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { processAlive, type PeerRegistry } from "./registry.ts";
 import { boundedText } from "../../lib/output-limits.ts";
 import { formatPeerIdentityBounded } from "./display-identity.ts";
+import { isDeniedPath } from "./denied-path.ts";
+
+export { isDeniedPath };
 
 /** One published write. */
 export type WriteEntry = {
@@ -77,72 +80,6 @@ export const COLLISION_MAX_PER_SESSION = 10;
 
 /** How long after a warning a read of the same path counts as a response. */
 export const COLLISION_REREAD_WINDOW_MS = 60 * 1000;
-
-/** Path fragments whose contents must never reach a shared log. */
-const DENIED_PATH_SEGMENTS = [
-	".ssh",
-	".gnupg",
-	".aws",
-	".azure",
-	".kube",
-	".password-store",
-	".docker",
-];
-
-/** Path fragments that must never reach a shared log — the credential homes
- * that live inside an otherwise harmless directory (`.config`, `.docker`).
- * Matched against a slash-normalized path, so Windows separators agree. */
-const DENIED_PATH_FRAGMENTS = [
-	"/.config/gcloud/",
-	"/.config/gh/hosts.yml",
-	"/.docker/config.json",
-];
-
-/** File names that must never reach a shared log. */
-const DENIED_FILE_NAMES = [
-	"shadow",
-	"passwd",
-	"sudoers",
-	"credentials",
-	"id_rsa",
-	"id_dsa",
-	"id_ecdsa",
-	"id_ed25519",
-	".git-credentials",
-	".netrc",
-	".npmrc",
-	".pypirc",
-	".pgpass",
-	"terraform.tfstate",
-];
-
-const DENIED_FILE_SUFFIXES = [
-	".env",
-	".pem",
-	".key",
-	".p12",
-	".pfx",
-	".keystore",
-	".jks",
-	".ovpn",
-	".tfstate",
-	"_credentials.json",
-];
-
-/** True when the path must never be published to peers. */
-export function isDeniedPath(path: string): boolean {
-	const segments = path.split(/[\\/]/);
-	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
-	if (segments.some((segment) => DENIED_FILE_NAMES.includes(segment))) return true;
-	const slashed = path.split("\\").join("/").toLowerCase();
-	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
-	const name = basename(path).toLowerCase();
-	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
-	// ".env", ".env.local", ".env.production" — every dotfile variant.
-	if (name === ".env" || name.startsWith(".env.")) return true;
-	if (DENIED_FILE_NAMES.some((denied) => name === denied || name.startsWith(`${denied}.`))) return true;
-	return false;
-}
 
 /** Absolute, normalized path — the identity two sessions must agree on.
  * No realpath: it costs I/O and fails on a file that does not exist yet,

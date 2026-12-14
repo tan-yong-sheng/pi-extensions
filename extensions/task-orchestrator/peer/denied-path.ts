@@ -1,0 +1,81 @@
+// denied-path.ts
+//
+// The paths that must never reach a shared log (ADR-0013).
+//
+// Seam: pure. The denylist is a module constant - no configuration, no
+// environment variable. It is a sample of well-known secret homes and
+// file names, not a guarantee: a credential file with an unrecognized
+// name still reaches the log.
+//
+// It lives apart from the collision guard so another surface - the peer
+// intent - can filter with it without pulling the collision guard, and
+// the registry, along. The collision guard re-exports it, so its callers
+// are unaffected.
+
+import { basename } from "node:path";
+
+/** Path fragments whose contents must never reach a shared log. */
+const DENIED_PATH_SEGMENTS = [
+	".ssh",
+	".gnupg",
+	".aws",
+	".azure",
+	".kube",
+	".password-store",
+	".docker",
+];
+
+/** Path fragments that must never reach a shared log — the credential homes
+ * that live inside an otherwise harmless directory (`.config`, `.docker`).
+ * Matched against a slash-normalized path, so Windows separators agree. */
+const DENIED_PATH_FRAGMENTS = [
+	"/.config/gcloud/",
+	"/.config/gh/hosts.yml",
+	"/.docker/config.json",
+];
+
+/** File names that must never reach a shared log. */
+const DENIED_FILE_NAMES = [
+	"shadow",
+	"passwd",
+	"sudoers",
+	"credentials",
+	"id_rsa",
+	"id_dsa",
+	"id_ecdsa",
+	"id_ed25519",
+	".git-credentials",
+	".netrc",
+	".npmrc",
+	".pypirc",
+	".pgpass",
+	"terraform.tfstate",
+];
+
+const DENIED_FILE_SUFFIXES = [
+	".env",
+	".pem",
+	".key",
+	".p12",
+	".pfx",
+	".keystore",
+	".jks",
+	".ovpn",
+	".tfstate",
+	"_credentials.json",
+];
+
+/** True when the path must never be published to peers. */
+export function isDeniedPath(path: string): boolean {
+	const segments = path.split(/[\\/]/);
+	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
+	if (segments.some((segment) => DENIED_FILE_NAMES.includes(segment))) return true;
+	const slashed = path.split("\\").join("/").toLowerCase();
+	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
+	const name = basename(path).toLowerCase();
+	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
+	// ".env", ".env.local", ".env.production" — every dotfile variant.
+	if (name === ".env" || name.startsWith(".env.")) return true;
+	if (DENIED_FILE_NAMES.some((denied) => name === denied || name.startsWith(`${denied}.`))) return true;
+	return false;
+}
