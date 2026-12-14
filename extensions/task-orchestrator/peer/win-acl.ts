@@ -88,10 +88,11 @@ export type AclEntry = {
 /** The accounts Windows needs beside the user, by SID.
  *
  * `S-1-5-18` is SYSTEM and `S-1-5-32-544` is the Administrators group.
- * `S-1-3-0` is CREATOR OWNER, which resolves to the owner of the
- * directory - this user. CREATOR GROUP is deliberately not on the list: it
- * resolves to the creator's primary group, so it grants access to
- * whoever shares that group. */
+ * CREATOR OWNER (`S-1-3-0`) is not on this list: it is not an account but
+ * whoever owns the object, so it is handled by its own rule
+ * (`CREATOR_OWNER_SID`). CREATOR GROUP is deliberately not on the list
+ * either: it resolves to the creator's primary group, so it grants access
+ * to whoever shares that group. */
 const SYSTEM_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
 
 /** CREATOR OWNER, which is not an account: it stands for whoever owns
@@ -151,11 +152,23 @@ export function parseSddl(sddl: string): AclEntry[] {
  * it stands for whoever owns the object. An ACL that grants it is
  * private only when the owner is this user. */
 export function parseOwnerSid(sddl: string): string | null {
-	// The SDDL fields are separated by colons: `O:<owner>:G:<group>:D:...`.
-	const match = /(?:^|:)O:([^:;]*)/.exec(sddl);
+	// The owner sits in the `O:` field. The fields that follow it are
+	// separated by a space or a colon, and the group's own `G:` marker is
+	// sometimes written straight after the owner: `O:BAG:SYD:...` is the
+	// owner `BA` and the group `SY`. The owner is therefore the first
+	// token of the field, with a glued group marker taken off.
+	const match = /(?:^|[\s:])O:([^\s:]+)/.exec(sddl);
 	if (!match) return null;
-	const raw = match[1]!.trim().toUpperCase();
+	let raw = match[1]!.trim().toUpperCase();
 	if (!raw) return null;
+	// The glued group marker: `BAG` is the owner `BA`, and
+	// `S-1-5-21-1-2-3-1001G` is the owner SID without its trailing `G`.
+	// It is only stripped when what is left still looks like a SID or an
+	// abbreviation, so an owner that ends in `G` is not cut short.
+	if (raw.endsWith("G")) {
+		const owner = raw.slice(0, -1);
+		if (/^S-\d+(?:-\d+)*$/.test(owner) || /^[A-Z]{2}$/.test(owner)) raw = owner;
+	}
 	return ABBREVIATED_SIDS[raw] ?? raw;
 }
 

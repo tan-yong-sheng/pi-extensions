@@ -96,6 +96,32 @@ describe("the Windows ACL", () => {
 		expect(parseOwnerSid("G:BAD:P(A;;FA;;;S-1-5-18)")).toBeNull();
 	});
 
+	test("the owner is read out of a real SDDL string", () => {
+		// Windows writes the owner and the group in one field, with the
+		// group's own `G:` marker glued to the owner: `O:BAG:SYD:...` is
+		// the owner `BA` and the group `SY`.
+		expect(parseOwnerSid("O:BAG:SYD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-21-1-2-3-1001)")).toBe(
+			"S-1-5-32-544",
+		);
+		expect(
+			parseOwnerSid(
+				"O:S-1-5-21-1-2-3-1001G:SYD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-21-1-2-3-1001)",
+			),
+		).toBe("S-1-5-21-1-2-3-1001");
+		// The fields may also be separated by a space.
+		expect(parseOwnerSid("O:S-1-5-21-1-2-3-1001 G:SYD:P(A;;FA;;;S-1-5-18)")).toBe(
+			"S-1-5-21-1-2-3-1001",
+		);
+	});
+
+	test("a real SDDL string is read as private when it grants only the user", () => {
+		// The owner here is the Administrators group and the group field
+		// follows it, as Windows writes it.
+		const sddl =
+			"O:BAG:SYD:P(A;;FA;;;S-1-5-18)(A;;FA;;;S-1-5-21-1-2-3-1001)";
+		expect(isPrivateAcl(parseSddl(sddl), alice, parseOwnerSid(sddl))).toBe(true);
+	});
+
 	test("the creator owner alias is resolved", () => {
 		// `CO` is the SDDL abbreviation for CREATOR OWNER.
 		const entries = parseSddl("O:S-1-5-21-1-2-3-1001:G:BAD:P(A;;FA;;;CO)");
