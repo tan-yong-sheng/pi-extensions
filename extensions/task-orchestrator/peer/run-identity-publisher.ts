@@ -23,7 +23,7 @@
 // the session id and the name - because the parent's named address
 // follows the instance id.
 
-import { publishRunIdentity } from "../subagents/run-identity.ts";
+import { clearRunIdentity, publishRunIdentity } from "../subagents/run-identity.ts";
 import type { Peer } from "./protocol.ts";
 
 /** The publisher: it holds what the control inbox already has. */
@@ -56,9 +56,21 @@ export function createRunIdentityPublisher(options: {
 			if (!registration) {
 				// Nothing reads back, so there is no name the peers
 				// resolve. The identity that was published pointed at a
-				// registration that is gone, so it is forgotten: the
-				// next readable registration is published again.
-				published = null;
+				// registration that is gone, so it is removed from the
+				// control inbox as well: the parent must not keep
+				// resolving an address to a peer that is gone.
+				if (published !== null) {
+					const cleared = clearRunIdentity(inbox);
+					if (!cleared.ok) {
+						if (reported !== cleared.reason) {
+							reported = cleared.reason;
+							options.notify(`Peer identity not cleared: ${cleared.reason}`);
+						}
+						return;
+					}
+					reported = null;
+					published = null;
+				}
 				return;
 			}
 			const identity = `${inbox}:${registration.instanceId}:${registration.id}:${registration.name}`;

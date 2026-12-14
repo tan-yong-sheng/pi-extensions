@@ -18,11 +18,11 @@ function tempDir(prefix: string): string {
 
 const INSTANCE = "0123456789abcdef0123456789abcdef";
 
-function peer(name: string, instanceId = INSTANCE): Peer {
+function peer(name: string, instanceId = INSTANCE, sessionId = "session-a"): Peer {
 	return {
 		version: 2,
 		protocol: 1,
-		id: "session-a",
+		id: sessionId,
 		instanceId,
 		name,
 		cwd: "/tmp",
@@ -37,10 +37,10 @@ function peer(name: string, instanceId = INSTANCE): Peer {
 }
 
 /** The identity the inbox holds, or null when nothing was published. */
-function readIdentity(inbox: string): { name?: string; instanceId?: string } | null {
+function readIdentity(inbox: string): { name?: string; instanceId?: string; sessionId?: string } | null {
 	const path = join(inbox, "identity.json");
 	if (!existsSync(path)) return null;
-	return JSON.parse(readFileSync(path, "utf8")) as { name?: string; instanceId?: string };
+	return JSON.parse(readFileSync(path, "utf8")) as { name?: string; instanceId?: string; sessionId?: string };
 }
 
 describe("the run identity publisher", () => {
@@ -113,14 +113,15 @@ describe("the run identity publisher", () => {
 		});
 		try {
 			publisher.publish();
-			const first = statSync(join(inbox, "identity.json")).ino;
+			expect(readIdentity(inbox)?.name).toBe("alpha");
 
 			current = null;
 			publisher.publish();
+			expect(readIdentity(inbox)).toBeNull();
 
 			current = peer("alpha");
 			publisher.publish();
-			expect(statSync(join(inbox, "identity.json")).ino).not.toBe(first);
+			expect(readIdentity(inbox)?.name).toBe("alpha");
 		} finally {
 			rmSync(inbox, { recursive: true, force: true });
 		}
@@ -163,6 +164,75 @@ describe("the run identity publisher", () => {
 			current = peer("refactor");
 			publisher.publish();
 			expect(readIdentity(inbox)?.name).toBe("refactor");
+		} finally {
+			rmSync(inbox, { recursive: true, force: true });
+		}
+	});
+
+	test("a new session id under the same name is published again", () => {
+		// The identity carries the session id, so a cache that left it
+		// out would keep the old session published and the parent would
+		// resolve a stale run.
+		const inbox = tempDir("run-identity-");
+		let current = peer("alpha");
+		const publisher = createRunIdentityPublisher({
+			inboxDir: () => inbox,
+			readable: () => current,
+			notify: () => {},
+		});
+		try {
+			publisher.publish();
+			expect(readIdentity(inbox)?.sessionId).toBe("session-a");
+
+			current = peer("alpha", INSTANCE, "session-b");
+			publisher.publish();
+			expect(readIdentity(inbox)?.sessionId).toBe("session-b");
+		} finally {
+			rmSync(inbox, { recursive: true, force: true });
+		}
+	});
+
+	test("a new inbox is published again", () => {
+		// The inbox is part of the identity, so the same peer in another
+		// control inbox is a different publication.
+		const first = tempDir("run-identity-");
+		const second = tempDir("run-identity-");
+		let inbox = first;
+		const publisher = createRunIdentityPublisher({
+			inboxDir: () => inbox,
+			readable: () => peer("alpha"),
+			notify: () => {},
+		});
+		try {
+			publisher.publish();
+			expect(readIdentity(first)?.name).toBe("alpha");
+
+			inbox = second;
+			publisher.publish();
+			expect(readIdentity(second)?.name).toBe("alpha");
+		} finally {
+			rmSync(first, { recursive: true, force: true });
+			rmSync(second, { recursive: true, force: true });
+		}
+	});
+
+	test("a registration that disappears removes the published identity", () => {
+		// The parent resolves the address in the file, so a leftover
+		// identity keeps the parent sending to a peer that is gone.
+		const inbox = tempDir("run-identity-");
+		let current: Peer | null = peer("alpha");
+		const publisher = createRunIdentityPublisher({
+			inboxDir: () => inbox,
+			readable: () => current,
+			notify: () => {},
+		});
+		try {
+			publisher.publish();
+			expect(readIdentity(inbox)?.name).toBe("alpha");
+
+			current = null;
+			publisher.publish();
+			expect(readIdentity(inbox)).toBeNull();
 		} finally {
 			rmSync(inbox, { recursive: true, force: true });
 		}
