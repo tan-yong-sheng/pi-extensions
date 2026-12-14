@@ -74,7 +74,7 @@ import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
 import { createCollisionHook } from "./peer/collision-hook.ts";
-import { registerPeerLifecycle } from "./peer/peer-lifecycle.ts";
+import { createPeerLifecycleHandlers } from "./peer/peer-lifecycle.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
@@ -636,6 +636,25 @@ function stopFooter(): void {
 	footerContext = null;
 	footerSessionId = null;
 	footerPollInFlight = false;
+}
+
+/** Publish this run's peer identity into the parent control inbox.
+ *
+ * The identity names the peer the way the parent will address it, so a
+ * rename has to republish it: the parent's inbox would otherwise keep
+ * the old name and the named address would no longer resolve. */
+function publishPeerRunIdentity(): void {
+	const runInbox = process.env.PI_AGENT_INBOX;
+	const runRegistration = peerService?.registration;
+	if (!runInbox || !runRegistration) return;
+	const published = publishRunIdentity(runInbox, {
+		instanceId: runRegistration.instanceId,
+		sessionId: runRegistration.id,
+		name: runRegistration.name,
+	});
+	if (!published.ok) {
+		peerNotify?.(`Peer identity not published: ${published.reason}`);
+	}
 }
 
 let peerService: PeerService | null = null;
@@ -1491,8 +1510,19 @@ export default function (pi: ExtensionAPI) {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
 	});
 
-	registerPeerLifecycle(pi, {
+	const peerLifecycle = createPeerLifecycleHandlers({
 		getService: () => peerService,
+	});
+
+	// The user renamed this session with /name. The registration still
+	// carries the old name, so peers see a stale row until the next
+	// restart. Republish under the new name now. The SDK seam is here, in
+	// `index.ts`: the handler itself is SDK-free.
+	pi.on("session_info_changed", (event, ctx) => {
+		peerLifecycle.sessionInfoChanged(event, ctx);
+		// The parent's control inbox holds this run's identity under the
+		// old name; republish it so the parent addresses the new one.
+		publishPeerRunIdentity();
 	});
 
 	pi.on("tool_execution_end", (event) => {
@@ -1697,18 +1727,7 @@ export default function (pi: ExtensionAPI) {
 			peerService = null;
 			peerNotify?.(`Peer service failed to start: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		const runInbox = process.env.PI_AGENT_INBOX;
-		const runRegistration = peerService?.registration;
-		if (runInbox && runRegistration) {
-			const published = publishRunIdentity(runInbox, {
-				instanceId: runRegistration.instanceId,
-				sessionId: runRegistration.id,
-				name: runRegistration.name,
-			});
-			if (!published.ok) {
-				peerNotify?.(`Peer identity not published: ${published.reason}`);
-			}
-		}
+		publishPeerRunIdentity();
 		startPeerPresence({
 			list: () => peerService?.list() ?? [],
 			self: () => {

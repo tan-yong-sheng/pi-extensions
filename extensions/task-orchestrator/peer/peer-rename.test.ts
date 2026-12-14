@@ -179,5 +179,9 @@ describe("peer rename with a live peer", () => {
 		// A rename back to the same base re-derives, keeping the
 		// discriminator rather than colliding.
 		expect(registry.rename("0192abcd", false)).not.toBe("0192abcd");
+		// The socket directory lives outside the temp root, so it is
+		// removed too: a test must not leave state behind.
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
 	});
 });

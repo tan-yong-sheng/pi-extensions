@@ -9,22 +9,30 @@
 
 import type { PeerService } from "./service.ts";
 
-/** Republish the registration under the name the user just chose.
+/** Republish the registration under the name the session carries now.
  *
- * An explicit name is never rewritten by the derivation; a derived one is
- * re-derived against the live peers, so the discriminator still separates
- * it from a peer holding the same base.
+ * `name` is the name the SDK holds for this session, read from the
+ * session manager rather than taken from the event payload:
  *
- * A cleared name is not a rename: the SDK reports the current name, and
- * an empty name clears it, so the event carries `undefined`. The session
- * then falls back to its derived name, which the registry owns, and
- * republishes under that - it must not keep publishing the name the user
- * took away. */
-export function renamePeer(service: PeerService | null | undefined, name: unknown): void {
+ * - A name the user chose is explicit. It is never rewritten by the
+ *   collision derivation, so the peers see exactly the name that was
+ *   chosen. Only the user puts a name into the SDK, so a name read from
+ *   there is a chosen one.
+ * - No name means the session has no chosen name: it was never named, or
+ *   the user cleared it. The session then publishes the derived name the
+ *   registry owns, with the discriminator that separates it from a live
+ *   peer holding the same base.
+ *
+ * A derived base is never pinned as explicit: the derived name stays
+ * derived, so two sessions in one uuidv7 bucket keep different names. */
+export function renamePeer(service: PeerService | null | undefined, name: string | undefined): void {
 	if (name === undefined || name === null) {
 		service?.clearName();
 		return;
 	}
-	if (typeof name !== "string" || name.length === 0) return;
+	if (typeof name !== "string" || name.length === 0) {
+		service?.clearName();
+		return;
+	}
 	service?.rename(name, true);
 }

@@ -4,21 +4,12 @@
 // rename.
 
 import { describe, expect, test } from "bun:test";
-import { registerPeerLifecycle } from "./peer-lifecycle.ts";
+import { createPeerLifecycleHandlers } from "./peer-lifecycle.ts";
 import type { PeerService } from "./service.ts";
 
-type Handler = (event: any) => unknown;
-
-/** A Pi stand-in that records the handlers the module registers. */
-function piStub(): { pi: any; handlers: Map<string, Handler> } {
-	const handlers = new Map<string, Handler>();
-	const pi = {
-		on(event: string, handler: Handler) {
-			handlers.set(event, handler);
-			return () => handlers.delete(event);
-		},
-	};
-	return { pi, handlers };
+/** A session context stand-in: the SDK holds the session name here. */
+function ctxWith(name: string | undefined): { sessionManager: { getSessionName(): string | undefined } } {
+	return { sessionManager: { getSessionName: () => name } };
 }
 
 function serviceStub(): { service: PeerService; renames: string[]; clears: { count: number } } {
@@ -37,23 +28,39 @@ function serviceStub(): { service: PeerService; renames: string[]; clears: { cou
 
 describe("the peer lifecycle", () => {
 	test("a rename republishes the name the user chose", () => {
-		const { pi, handlers } = piStub();
 		const { service, renames } = serviceStub();
-		registerPeerLifecycle(pi, { getService: () => service });
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
 
-		handlers.get("session_info_changed")?.({ name: "worker" });
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
 		expect(renames).toEqual(["worker:true"]);
 	});
 
 	test("a cleared name republishes the fallback name", () => {
-		const { pi, handlers } = piStub();
 		const { service, renames, clears } = serviceStub();
-		registerPeerLifecycle(pi, { getService: () => service });
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
 
-		// The SDK reports the current name; an empty name clears it, so the
-		// event carries undefined. That is a clear, not a rename.
-		handlers.get("session_info_changed")?.({ name: undefined });
+		// The SDK reports no name once the user cleared it, so the
+		// session manager answers undefined. That is a clear, not a
+		// rename.
+		handlers.sessionInfoChanged({ name: undefined }, ctxWith(undefined));
 		expect(renames).toEqual([]);
 		expect(clears.count).toBe(1);
+	});
+
+	test("an event without a name reads the session, not the payload", () => {
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		// The event carries no name at all, but the session still has one:
+		// the name the user chose must survive.
+		handlers.sessionInfoChanged({}, ctxWith("worker"));
+		expect(renames).toEqual(["worker:true"]);
+		expect(clears.count).toBe(0);
+	});
+
+	test("no service yet means nothing to republish", () => {
+		const handlers = createPeerLifecycleHandlers({ getService: () => null });
+
+		expect(() => handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).not.toThrow();
 	});
 });

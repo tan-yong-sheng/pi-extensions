@@ -2,27 +2,51 @@
 //
 // The peer handlers that need the session lifecycle (ADR-0016).
 //
-// Seam: the module owns the wiring of the Pi events to the peer
-// service. `index.ts` calls one function, so the lifecycle detail does
-// not spread across the extension's entry point.
+// Seam: SDK-free. The module owns what a lifecycle event means for the
+// peer registration; `index.ts` owns the Pi subscription and passes the
+// session context in. The SDK seam is `index.ts` alone
+// (CODING_STANDARDS.md), and a type-only import counts as a touch.
+//
+// The lifecycle detail therefore does not spread across the extension's
+// entry point: `index.ts` registers the handler this module builds.
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { renamePeer } from "./peer-rename.ts";
 import type { PeerService } from "./service.ts";
 
+/** The part of the Pi session context this module reads.
+ *
+ * Structural, not the SDK type: the module stays outside the SDK seam
+ * while still taking the live session name from the host. */
+export type PeerSessionContext = {
+	sessionManager?: {
+		getSessionName(): string | undefined;
+	};
+};
+
+/** The handlers the peer lifecycle needs. */
+export type PeerLifecycleHandlers = {
+	/** The user renamed this session (or cleared its name). */
+	sessionInfoChanged: (event: unknown, ctx: PeerSessionContext) => void;
+};
+
 /**
- * Register the rename handler.
+ * Build the lifecycle handlers.
  *
  * `getService` returns the peer service, or undefined before it starts:
  * there is nothing to republish yet, and the next registration write
  * carries the name the user chose.
  */
-export function registerPeerLifecycle(
-	pi: ExtensionAPI,
-	options: { getService: () => PeerService | null | undefined },
-): void {
-	// The user renamed this session with /name. The registration still
-	// carries the old name, so peers see a stale row until the next
-	// restart. Republish under the new name now.
-	pi.on("session_info_changed", (event) => renamePeer(options.getService(), event.name));
+export function createPeerLifecycleHandlers(options: {
+	getService: () => PeerService | null | undefined;
+}): PeerLifecycleHandlers {
+	return {
+		sessionInfoChanged: (_event, ctx) => {
+			// The current session name is the authority, not the event
+			// payload: the SDK reports the name it holds, and an absent
+			// name is a cleared one, while an unrelated session-info
+			// change carries no name at all.
+			const name = ctx.sessionManager?.getSessionName();
+			renamePeer(options.getService(), name);
+		},
+	};
 }
