@@ -17,7 +17,7 @@ import { bgTasksTmpDir } from "../model/task-state.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, posix } from "node:path";
+import { basename, dirname, isAbsolute, join, posix } from "node:path";
 import {
 	cleanLine,
 	cleanName,
@@ -31,6 +31,7 @@ import {
 } from "./protocol.ts";
 import { createRequestedName } from "./requested-name.ts";
 import { fallbackNameBase } from "./fallback-name.ts";
+import { currentUser, winAclSeam, type AclSeam } from "./win-acl.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -89,12 +90,22 @@ export function peerPaths(
 /** mkdir -p that also enforces the mode on a directory that already
  * existed: a peer directory left world-readable by an older run must not
  * keep serving registrations. Throws DeliveryError("unsafe_peer_dir") on a
- * foreign owner or a non-directory. */
-export function ensurePrivateDir(dir: string) {
+ * foreign owner or a non-directory.
+ *
+ * On Windows the mode bits say nothing, so the ACL does the work: the
+ * directory is granted to this user alone (ADR-0016). */
+export function ensurePrivateDir(dir: string, platform: NodeJS.Platform = process.platform, acl: AclSeam = winAclSeam) {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const stat = lstatSync(dir);
 	if (!stat.isDirectory() || stat.isSymbolicLink()) {
 		throw new DeliveryError("unsafe_peer_dir", `Peer directory is not a real directory: ${dir}`);
+	}
+	if (platform === "win32") {
+		const user = currentUser();
+		if (!user || !acl.makePrivate(dir, user)) {
+			throw new DeliveryError("unsafe_peer_dir", `Peer directory is not private to this user: ${dir}`);
+		}
+		return;
 	}
 	if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
 		throw new DeliveryError("unsafe_peer_dir", `Peer directory has foreign owner: ${dir}`);
@@ -169,6 +180,8 @@ export function createPeerRegistry(opts: {
 	uid?: number;
 	/** Root for ephemeral runtime state; defaults to <tmp>/pi-bg-tasks. */
 	tmpRoot?: string;
+	/** The Windows ACL seam; the default talks to `icacls`. */
+	acl?: AclSeam;
 	session: {
 		id: string;
 		instanceId?: string;
@@ -187,6 +200,7 @@ export function createPeerRegistry(opts: {
 	const platform = opts.platform ?? process.platform;
 	const uid = opts.uid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
 	const paths = peerPaths(opts.agentDir, platform, uid, opts.tmpRoot ?? bgTasksTmpDir());
+	const acl = opts.acl ?? winAclSeam;
 	const instanceId = opts.session.instanceId ?? randomUUID().replaceAll("-", "");
 	if (!validInstance(instanceId)) {
 		throw new DeliveryError("invalid_instance", `session instanceId must be 32 lowercase hex chars`);
@@ -251,9 +265,12 @@ export function createPeerRegistry(opts: {
 				if (typeof process.getuid === "function" && stat.uid !== process.getuid()) continue;
 				// Windows has no POSIX mode bits: Node synthesizes 0o666 for a
 				// regular file, so this guard would reject every registration
-				// there. The private directory and the bearer token carry the
-				// isolation on that platform instead.
-				if (platform !== "win32" && (stat.mode & 0o077) !== 0) continue;
+				// there. The ACL of the directory carries the isolation on
+				// that platform instead: a registration is only read from a
+				// directory that grants access to this user alone.
+				if (platform === "win32") {
+					if (!acl.isPrivate(dirname(path), currentUser())) continue;
+				} else if ((stat.mode & 0o077) !== 0) continue;
 				try {
 					const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
 					if (validPeer(parsed, paths.socketPathFor)) return parsed;
@@ -335,7 +352,7 @@ export function createPeerRegistry(opts: {
 			let written = 0;
 			for (const dir of [paths.baseDir, paths.legacyBaseDir]) {
 				try {
-					ensurePrivateDir(dir);
+					ensurePrivateDir(dir, platform, acl);
 					const path = join(dir, `${peer.instanceId}.json`);
 					const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
 					writeFileSync(tmp, JSON.stringify(peer), { mode: 0o600 });

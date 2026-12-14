@@ -24,13 +24,14 @@ describe("the registration mode guard", () => {
 		// Windows has no POSIX mode bits: Node synthesizes 0o666 for a
 		// regular file there, so a world-readable check would reject every
 		// registration on that platform. Isolation on Windows comes from
-		// the private directory and the bearer token instead.
+		// the ACL of the registration directory instead.
 		const dir = tempDir("peer-registry-win32-");
 		try {
 			const windows = createPeerRegistry({
 				agentDir: dir,
 				tmpRoot: dir,
 				platform: "win32",
+				acl: { isPrivate: () => true, makePrivate: () => true },
 				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },
 			});
 			const peer: Peer = {
@@ -70,6 +71,41 @@ describe("the registration mode guard", () => {
 				session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
 			});
 			expect(posix.readPeer(peer.instanceId)).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a Windows registration in a shared directory is refused", () => {
+		// Windows has no mode bits, so the ACL of the directory is what
+		// keeps a registration private. A directory that grants access to
+		// anybody else is not read.
+		const dir = tempDir("peer-registry-win32-shared-");
+		try {
+			const windows = createPeerRegistry({
+				agentDir: dir,
+				tmpRoot: dir,
+				platform: "win32",
+				acl: { isPrivate: () => false, makePrivate: () => true },
+				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },
+			});
+			const peer: Peer = {
+				version: 2,
+				protocol: 1,
+				id: "s1",
+				instanceId: windows.self.instanceId,
+				name: "alpha",
+				cwd: "C:\\tmp",
+				pid: process.pid,
+				startedAt: 1,
+				updatedAt: 2,
+				status: "idle",
+				inbound: "accept",
+				socketPath: windows.paths.socketPathFor(windows.self.instanceId),
+				token: windows.newToken(),
+			};
+			windows.writeRegistration(peer);
+			expect(windows.readPeer(peer.instanceId)).toBeNull();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

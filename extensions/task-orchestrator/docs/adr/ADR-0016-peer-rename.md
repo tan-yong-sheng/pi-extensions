@@ -103,6 +103,16 @@ session. The failure is reported once per reason: a permanent fault
 would otherwise put the same warning in front of the user on every
 heartbeat.
 
+**The registration is private to the user who wrote it.** A
+registration names a live session and carries the token that session
+accepts, so a directory that others can read is a directory that others
+can forge. On POSIX the mode bits say so: the directory is 0700 and the
+registration is 0600, and a registration that is world-readable is not
+read. Windows has no mode bits — Node reports 0o666 for every regular
+file there — so the ACL does the work: the registration directory is
+granted to the running user alone, and a registration in a directory
+that grants access to anybody else is not read.
+
 **The published identity comes from the registration on disk.** A
 registration write can fail - the directory is gone, the disk is full -
 and the peers then keep the old registration while the session intends
