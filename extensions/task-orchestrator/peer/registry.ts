@@ -19,6 +19,8 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, posix } from "node:path";
 import {
+	cleanLine,
+	cleanName,
 	DeliveryError,
 	MAX_REGISTRATION_BYTES,
 	REGISTRATION_VERSION,
@@ -27,7 +29,8 @@ import {
 	validInstance,
 	validId,
 } from "./protocol.ts";
-import { deriveFallbackName } from "./fallback-name.ts";
+import { createRequestedName } from "./requested-name.ts";
+import { fallbackNameBase } from "./fallback-name.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -145,6 +148,11 @@ export type PeerRegistry = {
 	 * already holds it, so two sessions started in the same uuidv7 bucket
 	 * do not register the same name. */
 	registrationName(): string;
+	/** Replace this session's name after the user renamed it. */
+	rename(name: string, explicit: boolean): string;
+	/** Drop this session's name back to the fallback base. Returns the
+	 * name to publish. */
+	clearName(): string;
 	writeRegistration(peer: Peer): void;
 	removePeer(peer: Pick<Peer, "instanceId">): void;
 	pruneDeadPeers(isAlive: (pid: number) => boolean): void;
@@ -171,6 +179,9 @@ export function createPeerRegistry(opts: {
 		 * user chose. A derived name gets a discriminator when another
 		 * live peer already holds it; a chosen name is never rewritten. */
 		nameExplicit?: boolean;
+		/** The name to publish when the user clears the name. Defaults to
+		 * the session-id prefix the name was derived from. */
+		fallbackBase?: string;
 	};
 }): PeerRegistry {
 	const platform = opts.platform ?? process.platform;
@@ -188,10 +199,36 @@ export function createPeerRegistry(opts: {
 		pid: opts.session.pid,
 		startedAt: Date.now(),
 	};
-	// The registered name may differ from the requested one: a derived name
-	// gains a discriminator when another live peer already holds it. The
-	// registry owns the derivation, so `self.name` is the requested name and
-	// `registrationName()` is the name actually published.
+	// The name to publish when the user clears the name. A session that
+	// started under a derived name goes back to that name: an ID-less
+	// session publishes "pi", not a base derived from its synthetic
+	// pi-<time> id. The base is cleaned here, so the collision check and
+	// the name peers read off the disk are the same string.
+	const fallbackBase = cleanName(
+		opts.session.fallbackBase ??
+			(opts.session.nameExplicit === false ? opts.session.name : fallbackNameBase(opts.session.id)),
+	);
+
+	// The requested name and whether the user chose it. `self.name` is
+	// the requested name and `registrationName()` is the name actually
+	// published. The name is cleaned before it is stored, so the
+	// constructor and rename() keep the same form: the peers read
+	// cleaned names off the disk, so an uncleaned requested name would
+	// never match one and two peers could publish the same name.
+	const requested = createRequestedName(
+		cleanName(opts.session.name),
+		opts.session.nameExplicit,
+		fallbackBase,
+	);
+	self.name = requested.requested.name;
+	// A name that carries nothing is no name here too: the constructor is
+	// an entry point, and an explicit blank would publish the shared
+	// "unnamed-session" address that every such session would then hold.
+	// An absent name is the same thing, so the check tolerates it.
+	if (typeof opts.session.name !== "string" || cleanLine(opts.session.name).length === 0) {
+		requested.clear();
+		self.name = requested.requested.name;
+	}
 
 	return {
 		paths,
@@ -246,8 +283,8 @@ export function createPeerRegistry(opts: {
 		},
 
 		registrationName(): string {
-			// A chosen name is the user's choice and is never rewritten.
-			if (opts.session.nameExplicit !== false) return opts.session.name;
+			// A chosen name is kept verbatim, so it needs no peer scan.
+			if (requested.requested.explicit) return requested.requested.name;
 			// A derived name is checked against live peers only: a dead
 			// session's name is reusable, and this session's own earlier
 			// registration never counts as a collision.
@@ -256,11 +293,33 @@ export function createPeerRegistry(opts: {
 				this.registeredPeers().some(
 					(peer) => peer.name === name && peer.instanceId !== self.instanceId && peer.id !== self.id,
 				);
-			return deriveFallbackName({
-				base: opts.session.name,
-				instanceId: self.instanceId,
-				isTaken: taken,
-			});
+			return requested.publish(self.instanceId, taken);
+		},
+
+		rename(name: string, explicit: boolean): string {
+			// A name that carries nothing is no name: the user cleared it.
+			// Cleaning maps it to the shared "unnamed-session" literal, and
+			// pinning that as an explicit name would publish the same
+			// address to every such session and never let the derived name
+			// come back. An absent name is the same thing: the policy
+			// covers undefined and null, so an untyped caller must not
+			// make the registry throw on one.
+			if (typeof name !== "string" || cleanLine(name).length === 0) return this.clearName();
+			// The name is cleaned before it is stored, so the collision
+			// check compares like with like: the peers read cleaned names
+			// off the disk, so an uncleaned candidate would never match
+			// one and two peers could publish the same name.
+			const cleaned = cleanName(name);
+			requested.rename(cleaned, explicit);
+			self.name = cleaned;
+			return this.registrationName();
+		},
+
+		clearName(): string {
+			// The name the user took away is dropped.
+			requested.clear();
+			self.name = requested.requested.name;
+			return this.registrationName();
 		},
 
 		writeRegistration(peer: Peer): void {

@@ -20,6 +20,8 @@
 // disambiguated rendering of peer names is what keeps such a pair
 // distinguishable.
 
+import { cleanName } from "./protocol.ts";
+
 /** Characters of the session id kept as the base of a fallback name. */
 export const FALLBACK_BASE_LENGTH = 8;
 
@@ -55,13 +57,31 @@ export function deriveFallbackName(options: {
 	/** True when a live peer other than this session holds the name. */
 	isTaken: (name: string) => boolean;
 }): string {
-	const base = options.base;
+	// The published name is the cleaned one, so the base is cleaned here
+	// too: the collision check and the name peers read off the disk have
+	// to be the same string, or two peers can publish the same name.
+	const base = cleanName(options.base);
 	if (!options.isTaken(base)) return base;
 	for (let length = FALLBACK_DISCRIMINATOR_LENGTH; length < options.instanceId.length; length++) {
-		const candidate = `${base}-${options.instanceId.slice(0, length)}`;
+		const candidate = withDiscriminator(base, options.instanceId.slice(0, length));
 		if (!options.isTaken(candidate)) return candidate;
 	}
 	// Every shorter length was taken. Keep the full suffix and accept the
 	// shared name rather than refusing to register.
-	return `${base}-${options.instanceId}`;
+	return withDiscriminator(base, options.instanceId);
+}
+
+/** The base and its discriminator, in a name that survives the cleaning
+ * the published name goes through.
+ *
+ * The cleaning truncates the name, so a base already at the limit would
+ * lose the discriminator and collide with the very peer it was
+ * disambiguated from. The base gives up the room the discriminator
+ * needs. */
+function withDiscriminator(base: string, discriminator: string): string {
+	const candidate = `${base}-${discriminator}`;
+	const published = cleanName(candidate);
+	if (published === candidate) return candidate;
+	const room = Array.from(base).length - (Array.from(candidate).length - Array.from(published).length);
+	return `${Array.from(base).slice(0, room).join("")}-${discriminator}`;
 }

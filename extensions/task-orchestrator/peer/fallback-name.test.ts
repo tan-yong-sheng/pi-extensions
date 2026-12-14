@@ -108,6 +108,33 @@ describe("fallback name derivation", () => {
 		});
 		expect(first).not.toBe(second);
 	});
+
+	test("a base that cleans to another name is checked as the cleaned name", () => {
+		// The published name is cleaned, so a base carrying a control
+		// character is checked against the peers as the name they hold.
+		const taken = new Set(["work er"]);
+		const name = deriveFallbackName({
+			base: "work\ter",
+			instanceId: INSTANCE,
+			isTaken: (candidate) => taken.has(candidate),
+		});
+		expect(name).toBe(`work er-${INSTANCE.slice(0, FALLBACK_DISCRIMINATOR_LENGTH)}`);
+	});
+
+	test("a base at the name limit keeps room for the discriminator", () => {
+		// Cleaning truncates a published name, so a full-length base would
+		// lose the discriminator and collide with the peer it was
+		// disambiguated from.
+		const base = "x".repeat(200);
+		const name = deriveFallbackName({
+			base,
+			instanceId: INSTANCE,
+			isTaken: (candidate) => candidate === base,
+		});
+		expect(name).not.toBe(base);
+		expect(name.endsWith(`-${INSTANCE.slice(0, FALLBACK_DISCRIMINATOR_LENGTH)}`)).toBe(true);
+		expect(Array.from(name)).toHaveLength(200);
+	});
 });
 
 describe("registration names", () => {
@@ -167,6 +194,59 @@ describe("registration names", () => {
 		expect(a.registration?.name).toBe("0192abcd");
 		expect(b.registration?.name).not.toBe("0192abcd");
 		expect(b.registration?.name.startsWith("0192abcd-")).toBe(true);
+	});
+
+	test("clearing returns to the name the session started under", async () => {
+		// An ID-less session starts under "pi"; clearing returns to that
+		// name, not to a base derived from its synthetic pi-<time> id.
+		const dir = tempDir("peer-fallback-pi-");
+		const service = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "pi-lx3k", name: "pi", cwd: "/tmp", nameExplicit: false },
+			host: host("pi", []),
+		});
+		cleanups.push(async () => {
+			await service.stop();
+		});
+		await service.start();
+		expect(service.registration?.name).toBe("pi");
+		service.rename("refactor", true);
+		expect(service.registration?.name).toBe("refactor");
+		service.clearName();
+		expect(service.registration?.name).toBe("pi");
+	});
+
+	test("a fallback base carrying a control character is checked cleaned", async () => {
+		const dir = tempDir("peer-fallback-base-");
+		// Another peer holds the cleaned form of the base.
+		const other = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "work er", cwd: "/tmp", nameExplicit: true },
+			host: host("work er", []),
+		});
+		const service = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: {
+				id: "session-a",
+				name: "refactor",
+				cwd: "/tmp",
+				nameExplicit: true,
+				fallbackBase: "work\ter",
+			},
+			host: host("refactor", []),
+		});
+		cleanups.push(async () => {
+			await other.stop();
+			await service.stop();
+		});
+		await other.start();
+		await service.start();
+		service.clearName();
+		expect(service.registration?.name).not.toBe("work er");
+		expect(service.registration?.name.startsWith("work er-")).toBe(true);
 	});
 
 	test("a reload does not collide with its own earlier registration", async () => {
