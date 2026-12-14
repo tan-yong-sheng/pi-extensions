@@ -52,6 +52,22 @@ async function startedService(): Promise<{ service: PeerService; dir: string }> 
 	return { service, dir };
 }
 
+/** A registry over a throwaway directory, cleaned up after the check. */
+function withRegistry(session: Record<string, unknown>, fn: (registry: ReturnType<typeof createPeerRegistry>) => void): void {
+	const dir = tempDir("peer-registry-");
+	const registry = createPeerRegistry({
+		agentDir: dir,
+		tmpRoot: dir,
+		session: { id: "0192abcd1234", name: "alpha", cwd: "/tmp", pid: process.pid, ...session } as never,
+	});
+	try {
+		fn(registry);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+	}
+}
+
 async function stopped(service: PeerService, dir: string): Promise<void> {
 	await service.stop();
 	rmSync(dir, { recursive: true, force: true });
@@ -179,82 +195,34 @@ describe("peer rename", () => {
 		// The peers read cleaned names off the disk, so the registry has
 		// to compare like with like: an uncleaned candidate would never
 		// match a live peer and two peers could publish the same name.
-		const dir = tempDir("peer-registry-clean-");
-		const registry = createPeerRegistry({
-			agentDir: dir,
-			tmpRoot: dir,
-			session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
-		});
-		try {
+		withRegistry({ id: "s1" }, (registry) => {
 			expect(registry.rename("work\ter", true)).toBe("work er");
 			expect(registry.rename("work er", true)).toBe("work er");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("a name that is cleaned at construction is stored cleaned", () => {
 		// The constructor and rename() keep the same form: the peers read
 		// cleaned names off the disk, so an uncleaned requested name would
 		// never match one and two peers could publish the same name.
-		const dir = tempDir("peer-registry-clean-");
-		const registry = createPeerRegistry({
-			agentDir: dir,
-			tmpRoot: dir,
-			session: { id: "0192abcd1234", name: "work\ter", cwd: "/tmp", pid: process.pid, nameExplicit: true },
-		});
-		try {
+		withRegistry({ name: "work\ter", nameExplicit: true }, (registry) => {
 			expect(registry.self.name).toBe("work er");
 			expect(registry.registrationName()).toBe("work er");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
-		}
+		});
 	});
 
 	test("an absent name clears instead of throwing", () => {
 		// The policy covers undefined and null as names that carry
-		// nothing, so neither entry point may throw on them.
-		const dir = tempDir("peer-registry-absent-");
-		const registry = createPeerRegistry({
-			agentDir: dir,
-			tmpRoot: dir,
-			session: { id: "0192abcd1234", name: "alpha", cwd: "/tmp", pid: process.pid },
-		});
-		try {
-			expect(registry.rename(undefined as unknown as string, true)).toBe("0192abcd");
-			expect(registry.rename(null as unknown as string, true)).toBe("0192abcd");
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
-		}
-	});
-
-	test("an absent name at construction clears instead of throwing", () => {
-		// The constructor is the other entry point, so it has to tolerate
-		// an absent name the same way rename() does: the session carries
-		// no name, and it publishes the derived base.
+		// nothing, so neither entry point may throw on them: rename()
+		// clears the name, and the constructor publishes the derived base.
 		for (const name of [undefined, null]) {
-			const dir = tempDir("peer-registry-absent-ctor-");
-			const registry = createPeerRegistry({
-				agentDir: dir,
-				tmpRoot: dir,
-				session: {
-					id: "0192abcd1234",
-					name: name as unknown as string,
-					cwd: "/tmp",
-					pid: process.pid,
-					nameExplicit: true,
-				},
+			withRegistry({ name, nameExplicit: true }, (registry) => {
+				expect(registry.rename(name as unknown as string, true)).toBe("0192abcd");
 			});
-			try {
-				expect(registry.registrationName()).toBe("0192abcd");
+			withRegistry({ name, nameExplicit: true }, (registry) => {
 				expect(registry.self.name).toBe("0192abcd");
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-				rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
-			}
+				expect(registry.registrationName()).toBe("0192abcd");
+			});
 		}
 	});
 
@@ -289,19 +257,10 @@ describe("peer rename", () => {
 		// otherwise be stored as chosen and publish the shared
 		// "unnamed-session" address that every such session would hold.
 		for (const name of ["   ", "\u200b", "\u200b\u0000"]) {
-			const dir = tempDir("peer-registry-blank-");
-			const registry = createPeerRegistry({
-				agentDir: dir,
-				tmpRoot: dir,
-				session: { id: "0192abcd1234", name, cwd: "/tmp", pid: process.pid, nameExplicit: true },
-			});
-			try {
+			withRegistry({ name, nameExplicit: true }, (registry) => {
 				expect(registry.registrationName()).toBe("0192abcd");
 				expect(registry.self.name).toBe("0192abcd");
-			} finally {
-				rmSync(dir, { recursive: true, force: true });
-				rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
-			}
+			});
 		}
 	});
 });
