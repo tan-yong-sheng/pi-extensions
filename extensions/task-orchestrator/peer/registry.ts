@@ -31,7 +31,7 @@ import {
 } from "./protocol.ts";
 import { createRequestedName } from "./requested-name.ts";
 import { fallbackNameBase } from "./fallback-name.ts";
-import { currentUser, winAclSeam, type AclSeam } from "./win-acl.ts";
+import { currentIdentity, winAclSeam, type AclSeam } from "./win-acl.ts";
 
 export type PeerPaths = {
 	/** <tmp>/pi-bg-tasks/peers/<namespace>: one registration per session. */
@@ -101,8 +101,9 @@ export function ensurePrivateDir(dir: string, platform: NodeJS.Platform = proces
 		throw new DeliveryError("unsafe_peer_dir", `Peer directory is not a real directory: ${dir}`);
 	}
 	if (platform === "win32") {
-		const user = currentUser();
-		if (!user || !acl.makePrivate(dir, user)) {
+		// The seam decides whether the directory is private; the real
+		// seam refuses when the account cannot be identified.
+		if (!acl.makePrivate(dir, currentIdentity())) {
 			throw new DeliveryError("unsafe_peer_dir", `Peer directory is not private to this user: ${dir}`);
 		}
 		return;
@@ -269,7 +270,7 @@ export function createPeerRegistry(opts: {
 				// that platform instead: a registration is only read from a
 				// directory that grants access to this user alone.
 				if (platform === "win32") {
-					if (!acl.isPrivate(dirname(path), currentUser())) continue;
+					if (!acl.isPrivate(dirname(path), currentIdentity())) continue;
 				} else if ((stat.mode & 0o077) !== 0) continue;
 				try {
 					const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
