@@ -116,12 +116,11 @@ location, or a newer copy that disappeared while the older one stayed,
 leaves the peers resolving the older name, and the published address
 has to follow them. A write that reached the primary location alone
 resolves as the new name, because that is the location the peers read
-first. When nothing reads
-back at all, nothing is published: the address is held back rather
-than naming a registration that is not there, and the published
-identity is forgotten, so the next readable registration is published
-again rather than taken for a no-op. The session itself is
-unaffected: a failed write never takes it down.
+first. When nothing reads back at all, nothing is published: the
+address is held back rather than naming a registration that is not
+there, and the published identity is forgotten, so the next readable
+registration is published again rather than taken for a no-op. The
+session itself is unaffected: a failed write never takes it down.
 
 ## Consequences
 

@@ -75,12 +75,12 @@ import { createPeerService, type PeerInbox, type PeerService } from "./peer/serv
 import { fallbackNameBase } from "./peer/fallback-name.ts";
 import { createCollisionHook } from "./peer/collision-hook.ts";
 import { createPeerLifecycleHandlers } from "./peer/peer-lifecycle.ts";
+import { createRunIdentityPublisher } from "./peer/run-identity-publisher.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
 import { createInboundPeerDelivery, PEER_AUTHORITY, type InboundPeerDelivery } from "./peer/inbound-peer.ts";
 import { peerActivityAnnotations, managedPeerTasks } from "./peer/activity.ts";
-import { publishRunIdentity } from "./subagents/run-identity.ts";
 import { collectChildPeerIds, type ChildPeerId } from "./subagents/child-peer-ids.ts";
 import {
 	peerRowSummary,
@@ -638,29 +638,22 @@ function stopFooter(): void {
 	footerPollInFlight = false;
 }
 
+/** Publish this run's peer identity into the parent control inbox.
+ *
+ * A rename has to republish it: the parent's inbox would otherwise keep
+ * the old name and the named address would no longer resolve. The
+ * publisher owns when that happens (ADR-0016). */
+const runIdentityPublisher = createRunIdentityPublisher({
+	inboxDir: () => process.env.PI_AGENT_INBOX,
+	readable: () => peerService?.published ?? null,
+	notify: (text) => peerNotify?.(text),
+});
+
 let peerService: PeerService | null = null;
 let peerNotify: ((text: string) => void) | null = null;
 let peerLastStatus: string | null = null;
 let inboundPeer: InboundPeerDelivery | null = null;
 const peerGitContext = createGitContext();
-
-/** Publish this run's peer identity into the parent control inbox.
- *
- * A rename has to republish it: the parent's inbox would otherwise keep
- * the old name and the named address would no longer resolve. */
-function publishPeerRunIdentity(): void {
-	const inbox = process.env.PI_AGENT_INBOX;
-	const registration = peerService?.registration;
-	if (!inbox || !registration) return;
-	const published = publishRunIdentity(inbox, {
-		instanceId: registration.instanceId,
-		sessionId: registration.id,
-		name: registration.name,
-	});
-	if (!published.ok) {
-		peerNotify?.(`Peer identity not published: ${published.reason}`);
-	}
-}
 
 function peerServiceFor(): PeerService {
 	if (!peerService) throw new Error("peer service is not running");
@@ -1519,7 +1512,7 @@ export default function (pi: ExtensionAPI) {
 		const republished = peerLifecycle.sessionInfoChanged(event, ctx);
 		// The parent's control inbox holds the old name; an unrelated
 		// session-info change did not touch it.
-		if (republished) publishPeerRunIdentity();
+		if (republished) runIdentityPublisher.publish();
 	});
 
 	pi.on("tool_execution_end", (event) => {
@@ -1710,6 +1703,11 @@ export default function (pi: ExtensionAPI) {
 				authority: () => PEER_AUTHORITY,
 				notify: (text) => peerNotify?.(text),
 				gitContext: peerGitContext,
+				// The registration reached the disk (ADR-0016).
+				onPublished: () => runIdentityPublisher.publish(),
+				// A publication that failed is retried on the next
+				// status, so a rename is not lost to one bad write.
+				onStatus: () => runIdentityPublisher.publish(),
 			},
 		});
 		// The registration carries this name as soon as it starts, so the
@@ -1729,7 +1727,7 @@ export default function (pi: ExtensionAPI) {
 			peerService = null;
 			peerNotify?.(`Peer service failed to start: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		publishPeerRunIdentity();
+		runIdentityPublisher.publish();
 		startPeerPresence({
 			list: () => peerService?.list() ?? [],
 			self: () => {
