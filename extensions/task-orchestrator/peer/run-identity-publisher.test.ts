@@ -102,8 +102,9 @@ describe("the run identity publisher", () => {
 
 	test("a registration that disappears forgets the published identity", () => {
 		// The published address pointed at a registration that is gone.
-		// The identity is forgotten, so the next readable registration
-		// is published again instead of being taken for a no-op.
+		// The identity is removed from the control inbox, so the parent
+		// stops resolving it, and the next readable registration is
+		// published again instead of being taken for a no-op.
 		const inbox = tempDir("run-identity-");
 		let current: Peer | null = peer("alpha");
 		const publisher = createRunIdentityPublisher({
@@ -213,28 +214,6 @@ describe("the run identity publisher", () => {
 		} finally {
 			rmSync(first, { recursive: true, force: true });
 			rmSync(second, { recursive: true, force: true });
-		}
-	});
-
-	test("a registration that disappears removes the published identity", () => {
-		// The parent resolves the address in the file, so a leftover
-		// identity keeps the parent sending to a peer that is gone.
-		const inbox = tempDir("run-identity-");
-		let current: Peer | null = peer("alpha");
-		const publisher = createRunIdentityPublisher({
-			inboxDir: () => inbox,
-			readable: () => current,
-			notify: () => {},
-		});
-		try {
-			publisher.publish();
-			expect(readIdentity(inbox)?.name).toBe("alpha");
-
-			current = null;
-			publisher.publish();
-			expect(readIdentity(inbox)).toBeNull();
-		} finally {
-			rmSync(inbox, { recursive: true, force: true });
 		}
 	});
 
