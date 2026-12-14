@@ -74,6 +74,7 @@ import { createNativePeerTransport } from "./peer/peer-transport.ts";
 import { createPeerService, type PeerInbox, type PeerService } from "./peer/service.ts";
 import { fallbackNameBase } from "./peer/fallback-name.ts";
 import { createCollisionHook } from "./peer/collision-hook.ts";
+import { createPeerLifecycleHandlers } from "./peer/peer-lifecycle.ts";
 import { refreshPeerPresence, startPeerPresence, stopPeerPresence } from "./peer/presence.ts";
 import { createGitContext } from "./peer/git-context.ts";
 import { assistantStatus } from "./peer/assistant-status.ts";
@@ -642,6 +643,24 @@ let peerNotify: ((text: string) => void) | null = null;
 let peerLastStatus: string | null = null;
 let inboundPeer: InboundPeerDelivery | null = null;
 const peerGitContext = createGitContext();
+
+/** Publish this run's peer identity into the parent control inbox.
+ *
+ * A rename has to republish it: the parent's inbox would otherwise keep
+ * the old name and the named address would no longer resolve. */
+function publishPeerRunIdentity(): void {
+	const inbox = process.env.PI_AGENT_INBOX;
+	const registration = peerService?.registration;
+	if (!inbox || !registration) return;
+	const published = publishRunIdentity(inbox, {
+		instanceId: registration.instanceId,
+		sessionId: registration.id,
+		name: registration.name,
+	});
+	if (!published.ok) {
+		peerNotify?.(`Peer identity not published: ${published.reason}`);
+	}
+}
 
 function peerServiceFor(): PeerService {
 	if (!peerService) throw new Error("peer service is not running");
@@ -1490,6 +1509,19 @@ export default function (pi: ExtensionAPI) {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
 	});
 
+	const peerLifecycle = createPeerLifecycleHandlers({
+		getService: () => peerService,
+	});
+
+	// A /name rename would leave a stale row until the next restart. The
+	// handler is SDK-free; this subscription is the seam.
+	pi.on("session_info_changed", (event, ctx) => {
+		const republished = peerLifecycle.sessionInfoChanged(event, ctx);
+		// The parent's control inbox holds the old name; an unrelated
+		// session-info change did not touch it.
+		if (republished) publishPeerRunIdentity();
+	});
+
 	pi.on("tool_execution_end", (event) => {
 		collisionGuard.onToolExecutionEnd(event.toolName, event.toolCallId, event.isError === true);
 	});
@@ -1655,7 +1687,8 @@ export default function (pi: ExtensionAPI) {
 		};
 		bindInboundPeer();
 		const chosenName = ctx.sessionManager.getSessionName();
-		const peerName = chosenName ?? (sessionId ? fallbackNameBase(sessionId) : "pi");
+		const peerFallbackBase = sessionId ? fallbackNameBase(sessionId) : "pi";
+		const peerName = chosenName ?? peerFallbackBase;
 		const previousPeer = peerService;
 		peerService = createPeerService({
 			agentDir: getAgentDir(),
@@ -1664,11 +1697,8 @@ export default function (pi: ExtensionAPI) {
 				name: peerName,
 				cwd: process.cwd(),
 				nameExplicit: chosenName !== null && chosenName !== undefined,
-				// The base to return to when the user clears the name. An
-				// ID-less session has a synthetic id, and a base derived
-				// from it would publish a name the user never saw, so the
-				// base is "pi" there.
-				fallbackBase: sessionId ? fallbackNameBase(sessionId) : "pi",
+				// The name to fall back to when the user clears it.
+				fallbackBase: peerFallbackBase,
 			},
 			host: {
 				name: peerName,
@@ -1682,6 +1712,11 @@ export default function (pi: ExtensionAPI) {
 				gitContext: peerGitContext,
 			},
 		});
+		// The registration carries this name as soon as it starts, so the
+		// first session-info event does not rewrite it. Seeded before the
+		// awaits: a rename that lands during startup must not be undone
+		// by the stale name.
+		peerLifecycle.seed(chosenName ?? undefined);
 		if (previousPeer) {
 			try {
 				await previousPeer.stop();
@@ -1694,18 +1729,7 @@ export default function (pi: ExtensionAPI) {
 			peerService = null;
 			peerNotify?.(`Peer service failed to start: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		const runInbox = process.env.PI_AGENT_INBOX;
-		const runRegistration = peerService?.registration;
-		if (runInbox && runRegistration) {
-			const published = publishRunIdentity(runInbox, {
-				instanceId: runRegistration.instanceId,
-				sessionId: runRegistration.id,
-				name: runRegistration.name,
-			});
-			if (!published.ok) {
-				peerNotify?.(`Peer identity not published: ${published.reason}`);
-			}
-		}
+		publishPeerRunIdentity();
 		startPeerPresence({
 			list: () => peerService?.list() ?? [],
 			self: () => {

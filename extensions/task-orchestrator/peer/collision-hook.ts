@@ -44,24 +44,33 @@ export function toolPath(input: unknown): string | undefined {
 export function createCollisionHook(options: CollisionHookOptions): CollisionHook {
 	let guard: CollisionGuard | null = null;
 	let guardService: PeerService | null = null;
+	// The guard reads its own name from this object, so refreshing the
+	// name in place reaches it without dropping its warning bookkeeping.
+	let guardSession: { instanceId: string; name: string; cwd: string } | null = null;
 
 	const current = (): CollisionGuard | null => {
 		const service = options.getPeerService();
 		if (!service) {
 			guard = null;
 			guardService = null;
+			guardSession = null;
 			return null;
 		}
-		if (guard && guardService === service) return guard;
+		if (guard && guardService === service) {
+			if (guardSession) guardSession.name = service.registry.self.name;
+			return guard;
+		}
 		if (options.enabled === false) {
 			guard = null;
 			guardService = null;
+			guardSession = null;
 			return null;
 		}
 		const self = service.registry.self;
+		guardSession = { instanceId: self.instanceId, name: self.name, cwd: self.cwd };
 		guard = createCollisionGuard({
 			registry: service.registry,
-			session: { instanceId: self.instanceId, name: self.name, cwd: self.cwd },
+			session: guardSession,
 			enabled: true,
 			warn: options.deliver,
 		});
@@ -79,6 +88,7 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 		onShutdown() {
 			guard = null;
 			guardService = null;
+			guardSession = null;
 		},
 	};
 }

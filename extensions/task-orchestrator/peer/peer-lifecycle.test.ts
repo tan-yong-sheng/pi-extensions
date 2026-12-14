@@ -1,0 +1,164 @@
+// peer-lifecycle.test.ts
+//
+// The peer handlers that need the session lifecycle (ADR-0016): the
+// rename.
+
+import { describe, expect, test } from "bun:test";
+import { createPeerLifecycleHandlers } from "./peer-lifecycle.ts";
+import type { PeerService } from "./service.ts";
+
+/** A session context stand-in: the SDK holds the session name here. */
+function ctxWith(name: string | undefined): { sessionManager: { getSessionName(): string | undefined } } {
+	return { sessionManager: { getSessionName: () => name } };
+}
+
+function serviceStub(): { service: PeerService; renames: string[]; clears: { count: number } } {
+	const renames: string[] = [];
+	const clears = { count: 0 };
+	const service = {
+		rename(name: string, explicit: boolean) {
+			renames.push(`${name}:${explicit}`);
+		},
+		clearName() {
+			clears.count += 1;
+		},
+	} as unknown as PeerService;
+	return { service, renames, clears };
+}
+
+describe("the peer lifecycle", () => {
+	test("a rename republishes the name the user chose", () => {
+		const { service, renames } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		// The event carries no name, but the session still has one: the
+		// session manager answers, not the payload.
+		handlers.sessionInfoChanged({}, ctxWith("other"));
+		expect(renames).toEqual(["worker:true", "other:true"]);
+	});
+
+	test("a cleared name republishes the fallback name", () => {
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		// No name is a clear, not a rename.
+		handlers.sessionInfoChanged({ name: undefined }, ctxWith(undefined));
+		expect(renames).toEqual([]);
+		expect(clears.count).toBe(1);
+	});
+
+	test("an unchanged name does not rewrite the registration", () => {
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		// The event fires for unrelated session-info changes too, so the
+		// same name must not rewrite the registration again.
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		expect(renames).toEqual(["worker:true"]);
+		expect(clears.count).toBe(0);
+	});
+
+	test("the seeded name is not rewritten by the first event", () => {
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		// The registration already carries this name.
+		handlers.seed("worker");
+		// An unchanged name reports nothing to republish.
+		expect(handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).toBe(false);
+		expect(renames).toEqual([]);
+		expect(clears.count).toBe(0);
+		// A name that differs from the seed is renamed.
+		expect(handlers.sessionInfoChanged({ name: "other" }, ctxWith("other"))).toBe(true);
+		expect(renames).toEqual(["other:true"]);
+	});
+
+	test("a replaced service starts a new cache", () => {
+		// The cache belongs to one session, so the first rename of a new
+		// session is a rename and not a repeat of the old name.
+		const first = serviceStub();
+		const second = serviceStub();
+		let current = first.service;
+		const handlers = createPeerLifecycleHandlers({ getService: () => current });
+
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		expect(first.renames).toEqual(["worker:true"]);
+
+		// A new session gets a new service, so the cache is dropped.
+		current = second.service;
+		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		expect(second.renames).toEqual(["worker:true"]);
+	});
+
+	test("a null session name is the same as no name", () => {
+		// The seeded value is undefined, and an unnamed session may be
+		// reported as null. Without coalescing, the dedupe never
+		// matches and every unrelated session-info change is handled
+		// as a clear.
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		handlers.seed(undefined);
+		const nullCtx = { sessionManager: { getSessionName: () => null as unknown as string | undefined } };
+		expect(handlers.sessionInfoChanged({ name: undefined }, nullCtx)).toBe(false);
+		expect(renames).toEqual([]);
+		expect(clears.count).toBe(0);
+	});
+
+	test("no service yet means nothing to republish", () => {
+		const handlers = createPeerLifecycleHandlers({ getService: () => null });
+
+		expect(handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).toBe(false);
+	});
+
+	test("an absent session manager means nothing to republish", () => {
+		// An absent manager is not a cleared name: there is no authority
+		// to read, so the name the user chose is not thrown away.
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		expect(handlers.sessionInfoChanged({ name: "worker" }, {})).toBe(false);
+		expect(renames).toEqual([]);
+		expect(clears.count).toBe(0);
+	});
+
+	test("an event for another session does not rename this one", () => {
+		// During `/new` the new service is assigned before the old one
+		// stops, so an event for the old session must not rename the
+		// new one.
+		const { renames } = serviceStub();
+		const owned = {
+			registry: { self: { id: "s-new" } },
+			rename: (name: string, explicit: boolean) => renames.push(`${name}:${explicit}`),
+		} as unknown as PeerService;
+		const handlers = createPeerLifecycleHandlers({ getService: () => owned });
+
+		const ctx = {
+			sessionManager: { getSessionName: () => "old", getSessionId: () => "s-old" },
+		};
+		expect(handlers.sessionInfoChanged({ name: "old" }, ctx)).toBe(false);
+		expect(renames).toEqual([]);
+
+		// The ownership check does not wait for the service to start: the
+		// replacement service is assigned before it starts, so the
+		// registration is still null and cannot be the authority.
+		const unstarted = {
+			registry: { self: { id: "s-new" } },
+			registration: null,
+			rename: (name: string, explicit: boolean) => renames.push(`${name}:${explicit}`),
+		} as unknown as PeerService;
+		const unstartedHandlers = createPeerLifecycleHandlers({ getService: () => unstarted });
+		expect(unstartedHandlers.sessionInfoChanged({ name: "old" }, ctx)).toBe(false);
+		expect(renames).toEqual([]);
+
+		// The owning session renames it.
+		const ownCtx = {
+			sessionManager: { getSessionName: () => "new", getSessionId: () => "s-new" },
+		};
+		expect(handlers.sessionInfoChanged({ name: "new" }, ownCtx)).toBe(true);
+		expect(renames).toEqual(["new:true"]);
+	});
+});
+

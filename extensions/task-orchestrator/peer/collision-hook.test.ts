@@ -134,6 +134,66 @@ describe("collision hook", () => {
 		expect(warnings[0]).toContain('session "alpha"');
 	});
 
+	test("a rename reaches the running guard", async () => {
+		// The guard qualifies peers against this session's own name, so a
+		// guard that kept the old one prints the collision bare: the name
+		// no longer resolves.
+		const dir = tempDir("collision-hook-rename-");
+		const alpha = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp" },
+			host: host("alpha"),
+		});
+		const beta = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp" },
+			host: host("beta"),
+		});
+		cleanups.push(async () => {
+			await alpha.stop();
+			await beta.stop();
+		});
+		await alpha.start();
+		await beta.start();
+
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => beta,
+			deliver: (message) => warnings.push(message),
+		});
+
+		// Alpha writes the file, the way the guard publishes a write.
+		const logPath = alpha.registry.paths.writeLogPathFor(alpha.registry.self.instanceId);
+		writeFileSync(
+			logPath,
+			JSON.stringify({
+				v: 1,
+				writes: [{ path: "/tmp/x.ts", ts: Date.now() }],
+				stats: { warned: 0, reread: 0, overwritten: 0 },
+			}),
+		);
+
+		// A read builds the guard, with the name beta holds at that moment.
+		hook.onToolCall("read", "c0", { path: "/tmp/y.ts" });
+
+		// Beta takes the name alpha already holds, so the names collide.
+		beta.rename("alpha", true);
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+		expect(warnings).toHaveLength(1);
+		// The collided name carries its ref, so it is still a target.
+		expect(warnings[0]).toMatch(/session "alpha \[.+\]"/);
+
+		// The per-pair cap survived the rename: the pair is warned three
+		// times, and the fourth write after another rename stays silent.
+		hook.onToolCall("write", "c2", { path: "/tmp/x.ts" });
+		hook.onToolCall("write", "c3", { path: "/tmp/x.ts" });
+		beta.rename("gamma", true);
+		hook.onToolCall("write", "c4", { path: "/tmp/x.ts" });
+		expect(warnings).toHaveLength(3);
+	});
+
 	test("a shutdown drops the guard", async () => {
 		const { service } = await oneSession("collision-hook-down-", "/tmp");
 		const warnings: string[] = [];
