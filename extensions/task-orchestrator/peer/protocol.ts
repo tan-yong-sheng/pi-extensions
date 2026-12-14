@@ -98,7 +98,7 @@ export type Peer = {
 	 * absence means "do not notify me", not "corrupt registration". */
 	notify?: boolean;
 	/** What this peer is working on, when it published an intent
-	 * (ADR-0016). Optional, like `notify`: its absence means "no
+	 * (ADR-0017). Optional, like `notify`: its absence means "no
 	 * intent", not "corrupt registration". */
 	intent?: PeerIntent;
 	socketPath: string;

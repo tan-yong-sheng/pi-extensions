@@ -1,6 +1,6 @@
 // publication.ts
 //
-// What this session publishes to its peers, and when (ADR-0016).
+// What this session publishes to its peers, and when (ADR-0016, ADR-0017).
 //
 // Seam: the module owns the two things a session may change about its
 // own registration after it has started: the intent (what it is working

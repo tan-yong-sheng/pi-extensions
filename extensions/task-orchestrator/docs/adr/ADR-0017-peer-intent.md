@@ -32,14 +32,25 @@ files it touched. Both are already in the process.
 - The paths are the files the turn's `read`, `write` and `edit` calls
   touched, resolved against the session's cwd. They are a rolling
   window over the last turns: a turn that touches no file does not erase
-  the files the session was working on.
+  the files the session was working on, and a turn that touches files
+  but says nothing adds them all the same.
 
 **Only labels and paths cross.** No command, no tool argument body, no
-environment value and no prompt body ever rides an intent (ADR-0013's
-rule, applied to a second surface). The denied-path denylist that
-governs the collision write log governs the intent too: the filter runs
+environment value and no prompt body ever rides an intent. The label is
+the assistant's own first line, the paths are the files its tools named,
+and nothing else is read. The denied-path denylist that governs the
+collision write log governs the intent too (ADR-0013): the filter runs
 at the last point before the registration is written, so a denied path
 never reaches the file.
+
+A path is copied verbatim, never cleaned: truncating it would cut the
+basename the denylist matches on and publish a prefix of a secret
+instead, and collapsing its whitespace would name a different file. A
+path that is too long, carries a control character, or resolves past the
+bound the reader enforces is dropped rather than rewritten. Denied
+segments compare case-insensitively, because macOS and Windows resolve
+paths that way, and a denied *file* name is matched on the basename, so
+an ordinary directory called `credentials` is not hidden.
 
 The denylist moves out of the collision guard into its own module,
 `peer/denied-path.ts`. The collision guard re-exports it, so its own
@@ -51,11 +62,16 @@ read by every peer on every poll. The comparison ignores the timestamp,
 so a turn that says the same words about the same files is not a change.
 
 **Bounds are enforced twice.** `validIntent` rejects a malformed intent
-in a registration read from disk (label at most 120 code points, at most
-5 paths, each at most 200 code points, a real timestamp); `cleanIntent`
-normalizes before publication. The field is optional, so a registration
-written by a build without it still reads as valid — the wire version,
-the registration protocol and the capability string are unchanged.
+in a registration read from disk (label at most 120 code points and free
+of control characters, at most 5 paths, each at most 200 code points and
+free of control characters, a real timestamp); `cleanIntent` normalizes
+before publication. A malformed intent rejects the *whole* registration,
+not just the field: the peer is reported invalid and drops out of
+listings until it republishes. That is the cost of treating the field as
+part of the registration, and it is why the bounds are mirrored on the
+writing side. The field is optional, so a registration written by a
+build without it still reads as valid — the wire version, the
+registration protocol and the capability string are unchanged.
 
 ## Consequences
 

@@ -65,9 +65,10 @@ const DENIED_FILE_SUFFIXES = [
 
 /** True when the path must never be published to peers. */
 export function isDeniedPath(path: string): boolean {
-	const segments = path.split(/[\\/]/);
+	// Segments compare lowercased: macOS and Windows resolve paths
+	// case-insensitively, so `.SSH` is the same home as `.ssh`.
+	const segments = path.split(/[\\/]/).map((segment) => segment.toLowerCase());
 	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
-	if (segments.some((segment) => DENIED_FILE_NAMES.includes(segment))) return true;
 	const slashed = path.split("\\").join("/").toLowerCase();
 	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
 	const name = basename(path).toLowerCase();
