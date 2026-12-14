@@ -61,7 +61,11 @@ export function createIntentWiring(options: {
 
 	const publish = (label: string, paths: readonly string[]): void => {
 		liveLabel = label;
-		const intent = { label, paths: [...paths], at: Date.now() };
+		// The newest paths come first. The intent carries at most five
+		// (ADR-0017), and the paths are published oldest-first, so a
+		// long-running session would have the file it is working on now
+		// cut in favour of the ones it touched twenty turns ago.
+		const intent = { label, paths: [...paths].reverse(), at: Date.now() };
 		const service = options.getService();
 		if (!service) {
 			// The service is not up yet: the intent waits, and the first
@@ -93,20 +97,22 @@ export function createIntentWiring(options: {
 			// segment) is one file, and twenty spellings of it must not
 			// crowd out the files the session moves to afterwards.
 			const path = resolve(options.cwd(), raw);
-			if (turnPaths.length >= MAX_SESSION_PATHS) {
-				// The window is rolling: the oldest path makes room for
-				// the newest, so later work does not disappear after
-				// consecutive turns that said nothing.
-				turnPaths = turnPaths.slice(turnPaths.length - MAX_SESSION_PATHS + 1);
-			}
 			// The budget counts distinct files. A file read five times is
-			// one file.
+			// one file. The check comes before the eviction: a repeat of a
+			// file the session already knows must not make room by
+			// dropping another one.
 			if (turnPaths.includes(path)) {
 				// The file is already known, but the turn may have a
 				// label now, and the peer should see it.
 				if (liveLabel) publish(liveLabel, turnPaths);
 				else flushPending();
 				return;
+			}
+			if (turnPaths.length >= MAX_SESSION_PATHS) {
+				// The window is rolling: the oldest path makes room for
+				// the newest, so later work does not disappear after
+				// consecutive turns that said nothing.
+				turnPaths = turnPaths.slice(turnPaths.length - MAX_SESSION_PATHS + 1);
 			}
 			turnPaths.push(path);
 			// Publish now: a peer should see which files this session is

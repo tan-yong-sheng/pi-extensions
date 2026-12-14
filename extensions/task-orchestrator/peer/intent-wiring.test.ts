@@ -155,8 +155,46 @@ describe("intent wiring", () => {
 		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
 		wiring.onAgentSettled();
 		const last = published[published.length - 1];
-		// The newest file is there: the window makes room for it.
-		expect(last.paths).toContain("/tmp/work/f24.ts");
+		// The window holds the twenty newest files, oldest first: f5 is
+		// the oldest one still in it, and f4 was pushed out.
+		expect(last.paths).toEqual([
+			"/tmp/work/f5.ts",
+			"/tmp/work/f6.ts",
+			"/tmp/work/f7.ts",
+			"/tmp/work/f8.ts",
+			"/tmp/work/f9.ts",
+			"/tmp/work/f10.ts",
+			"/tmp/work/f11.ts",
+			"/tmp/work/f12.ts",
+			"/tmp/work/f13.ts",
+			"/tmp/work/f14.ts",
+			"/tmp/work/f15.ts",
+			"/tmp/work/f16.ts",
+			"/tmp/work/f17.ts",
+			"/tmp/work/f18.ts",
+			"/tmp/work/f19.ts",
+			"/tmp/work/f20.ts",
+			"/tmp/work/f21.ts",
+			"/tmp/work/f22.ts",
+			"/tmp/work/f23.ts",
+			"/tmp/work/f24.ts",
+		]);
+	});
+
+	test("the current turn's file survives the path cap", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// Twenty files, so the window is full.
+		for (let i = 0; i < 20; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
+		// The file being worked on now is the newest, so it must be among
+		// the five the intent carries.
+		wiring.onToolCall("read", { path: "/tmp/work/current.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toContain("/tmp/work/current.ts");
+		// The newest paths come first: the file in hand leads.
+		expect(last.paths?.[0]).toBe("/tmp/work/current.ts");
 	});
 
 	test("a file already known still carries a new label", () => {
