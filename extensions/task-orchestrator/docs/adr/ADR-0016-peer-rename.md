@@ -104,7 +104,7 @@ would otherwise put the same warning in front of the user on every
 heartbeat.
 
 **The published identity comes from the registration on disk.** A
-registration write can fail — the directory is gone, the disk is full —
+registration write can fail - the directory is gone, the disk is full -
 and the peers then keep the old registration while the session intends
 a new one. An address published from the intended registration names a
 peer nobody can resolve, so the identity is published from the
