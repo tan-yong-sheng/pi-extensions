@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { createCollisionHook, toolPath } from "./collision-hook.ts";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
+import type { Peer } from "./protocol.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -338,13 +339,25 @@ describe("collision hook", () => {
 		// only.
 		const { service } = await oneSession("collision-hook-reads-", "/tmp");
 		const original = service.registry.readPeer.bind(service.registry);
+		const originalRegistered = service.registry.registeredPeers.bind(service.registry);
 		const selfId = service.registry.self.instanceId;
 		let reads = 0;
+		// The peer scan reads every registration, this session's included,
+		// so a read made inside it is not the hook's extra read.
+		let scanning = false;
+		service.registry.registeredPeers = (): Peer[] => {
+			scanning = true;
+			try {
+				return originalRegistered();
+			} finally {
+				scanning = false;
+			}
+		};
 		service.registry.readPeer = (instanceId: string) => {
 			// Only this session's own registration is the extra read the
 			// hook makes; the guard reads the other peers' registrations on
 			// its own.
-			if (instanceId === selfId) reads += 1;
+			if (instanceId === selfId && !scanning) reads += 1;
 			return original(instanceId);
 		};
 
