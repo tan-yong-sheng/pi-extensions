@@ -87,7 +87,7 @@ describe("the peer publication", () => {
 		// The name reaches a shared log and the registry, so a control
 		// character in it has to go.
 		const { registry, patches } = registryStub("work\ter");
-		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
 		publication.rename("worker", true);
 		expect(patches[0].name).toBe("work er");
@@ -96,7 +96,7 @@ describe("the peer publication", () => {
 
 	test("a cleared name is published cleaned too", () => {
 		const { registry, patches } = registryStub("work\ter");
-		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
 		publication.clear();
 		expect(patches[0].name).toBe("work er");
@@ -104,7 +104,7 @@ describe("the peer publication", () => {
 
 	test("a cleared name asks the registry for the fallback name", () => {
 		const { registry, clears, patches } = registryStub("worker-2");
-		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
 		// The clear is not a rename: the registry owns the fallback name.
 		publication.clear();
