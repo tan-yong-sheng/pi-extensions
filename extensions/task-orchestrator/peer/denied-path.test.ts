@@ -109,6 +109,21 @@ describe("the denied paths", () => {
 		expect(isDeniedPath("/\u0130/.docker/CONFIG.JSON", "linux")).toBe(true);
 	});
 
+	test("a credential home's file ends the path, it does not open a directory", () => {
+		// `hosts.yml` here is a directory, not the credential file, so a
+		// path under it is not the secret. The same reason a denied file
+		// name only denies the file applies to the file inside a home.
+		expect(isDeniedPath("/a/.config/gh/hosts.yml/notes.txt")).toBe(false);
+		expect(isDeniedPath("/a/.config/gh/hosts.yml/notes.txt/.config/gh/other.md")).toBe(false);
+		// Still denied: the file itself, with or without a trailing
+		// separator.
+		expect(isDeniedPath("/a/.config/gh/hosts.yml")).toBe(true);
+		expect(isDeniedPath("/a/.config/gh/hosts.yml/")).toBe(true);
+		// A home that denies the whole directory is unaffected: every path
+		// under it is denied, whatever follows.
+		expect(isDeniedPath("/a/.config/gcloud/notes.txt")).toBe(true);
+	});
+
 	test("a credential home must be whole segments", () => {
 		// `.docker` inside a longer directory name is a different
 		// directory, and the file inside it is not the credential.

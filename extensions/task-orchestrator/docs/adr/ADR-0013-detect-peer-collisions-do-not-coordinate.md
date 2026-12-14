@@ -85,7 +85,10 @@ Four rules make the experiment cheap and safe:
   as `keys/id_rsa` does. A credential home that lives inside a shared
   directory (`~/.config/gcloud`, `~/.config/gh/hosts.yml`,
   `~/.docker/config.json`) splits the same way: its directory follows
-  the filesystem and its file name folds everywhere.
+  the filesystem and its file name folds everywhere. The file inside a
+  home ends the path, for the same reason a denied file name does: a
+  directory named `hosts.yml` is not the credential, so a path under it
+  is not the secret.
 - **The guard is all or nothing.** `BG_TASKS_PEER_COLLISION=0` turns it
   off completely — no log, no warning. Half-on would write logs nobody
   reads.

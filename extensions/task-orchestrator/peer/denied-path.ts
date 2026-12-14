@@ -119,7 +119,11 @@ export function isDeniedPath(path: string, platform: NodeJS.Platform = process.p
 			if (!matches) continue;
 			if (file === "") return true;
 			const after = segments[start + dir.length];
-			if (after !== undefined && after.toLowerCase() === file) return true;
+			if (after === undefined || after.toLowerCase() !== file) continue;
+			// The credential FILE, not a directory that happens to carry
+			// its name: the segment has to end the path.
+			if (segments.slice(start + dir.length + 1).some((segment) => segment.length > 0)) continue;
+			return true;
 		}
 		return false;
 	};
