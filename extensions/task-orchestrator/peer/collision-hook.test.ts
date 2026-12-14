@@ -330,4 +330,45 @@ describe("collision hook", () => {
 
 		expect(warnings).toEqual([]);
 	});
+
+	test("reads the registration only when a write needs the name", async () => {
+		// The published name is read back from disk. That read is a file
+		// access, and the hook sees every tool event, so it must not happen
+		// for a tool the guard ignores or for a read that records a path
+		// only.
+		const { service } = await oneSession("collision-hook-reads-", "/tmp");
+		const original = service.registry.readPeer.bind(service.registry);
+		const selfId = service.registry.self.instanceId;
+		let reads = 0;
+		service.registry.readPeer = (instanceId: string) => {
+			// Only this session's own registration is the extra read the
+			// hook makes; the guard reads the other peers' registrations on
+			// its own.
+			if (instanceId === selfId) reads += 1;
+			return original(instanceId);
+		};
+
+		const hook = createCollisionHook({
+			getPeerService: () => service,
+			deliver: () => {},
+		});
+
+		// A tool the guard ignores: no path, no read.
+		hook.onToolCall("bash", "c1", { command: "ls" });
+		expect(reads).toBe(0);
+
+		// A read records the path but does not qualify a peer, so it does
+		// not need the name.
+		hook.onToolCall("read", "c2", { path: "/tmp/x.ts" });
+		expect(reads).toBe(0);
+
+		// A write can collide, so it needs the name.
+		hook.onToolCall("write", "c3", { path: "/tmp/x.ts" });
+		const afterWrite = reads;
+		expect(afterWrite).toBeGreaterThan(0);
+
+		// The end of that call does not read again.
+		hook.onToolExecutionEnd("write", "c3", false);
+		expect(reads).toBe(afterWrite);
+	});
 });
