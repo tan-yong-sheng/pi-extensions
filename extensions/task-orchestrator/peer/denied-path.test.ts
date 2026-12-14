@@ -92,4 +92,27 @@ describe("the denied paths", () => {
 		expect(isDeniedPath("/home/u/.config/gh/HOSTS.YML", "linux")).toBe(true);
 		expect(isDeniedPath("/home/u/.docker/CONFIG.JSON", "linux")).toBe(true);
 	});
+
+	test("a credential home is found at every place it appears", () => {
+		// The first `.docker` is not the one that holds the file; the
+		// second is. Matching only the first would let the real one
+		// through.
+		expect(isDeniedPath("/a/.docker/notes/.docker/config.json")).toBe(true);
+		expect(isDeniedPath("/a/.config/gh/notes/.config/gh/hosts.yml")).toBe(true);
+	});
+
+	test("a credential home is found after a parent whose case changes its length", () => {
+		// Lowercasing can change a string's length, so an offset taken
+		// from the original path points at the wrong place in the folded
+		// one. Matching by segment instead of by offset cannot drift.
+		expect(isDeniedPath("/\u0130/.config/gh/HOSTS.YML", "linux")).toBe(true);
+		expect(isDeniedPath("/\u0130/.docker/CONFIG.JSON", "linux")).toBe(true);
+	});
+
+	test("a credential home must be whole segments", () => {
+		// `.docker` inside a longer directory name is a different
+		// directory, and the file inside it is not the credential.
+		expect(isDeniedPath("/a/.docker-tools/config.json")).toBe(false);
+		expect(isDeniedPath("/a/.config-old/gh/hosts.yml")).toBe(false);
+	});
 });

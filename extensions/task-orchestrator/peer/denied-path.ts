@@ -29,12 +29,13 @@ const DENIED_PATH_SEGMENTS = [
 /** Locations that must never reach a shared log: a directory, and the file
  * inside it. The directory follows the filesystem's case rules, like a
  * denied segment; the file name folds everywhere, like a denied file name.
- * Split at the last separator so both halves can be matched by their own
- * rule. */
-const DENIED_PATH_FRAGMENTS: Array<[dir: string, file: string]> = [
-	["/.config/gcloud/", ""],
-	["/.config/gh/", "hosts.yml"],
-	["/.docker/", "config.json"],
+ * Both are written as segments, so the match is a segment match and not a
+ * substring match - a substring match would find the home inside a longer
+ * name, and would fold text the filesystem keeps. */
+const DENIED_PATH_FRAGMENTS: Array<{ dir: string[]; file: string }> = [
+	{ dir: [".config", "gcloud"], file: "" },
+	{ dir: [".config", "gh"], file: "hosts.yml" },
+	{ dir: [".docker"], file: "config.json" },
 ];
 
 /** File names that must never reach a shared log. */
@@ -104,17 +105,23 @@ export function isDeniedPath(path: string, platform: NodeJS.Platform = process.p
 	const segmentDenied = (segment: string): boolean =>
 		DENIED_PATH_SEGMENTS.includes(folded ? segment.toLowerCase() : segment);
 	if (segments.some(segmentDenied)) return true;
-	// Windows separators agree with the slash the fragments are written with,
-	// and the offset stays the same whether or not the path is folded, so the
-	// directory is matched by its own rule and the file name by its own. The
-	// fragments are written lowercase, so each haystack carries the rule.
-	const slashed = path.split("\\").join("/");
-	const dirHaystack = folded ? slashed.toLowerCase() : slashed;
-	const fileHaystack = slashed.toLowerCase();
-	const fragmentDenied = ([dir, file]: [string, string]): boolean => {
-		const at = dirHaystack.indexOf(dir);
-		if (at < 0) return false;
-		return file === "" || fileHaystack.startsWith(file, at + dir.length);
+	// The credential homes are matched as SEGMENTS: the directory parts
+	// must be whole segments, in order, and the file name is the segment
+	// that follows them. Each part keeps the case the filesystem would
+	// use - the directory folds only where the platform folds, the file
+	// name folds everywhere.
+	const fragmentDenied = ({ dir, file }: { dir: string[]; file: string }): boolean => {
+		for (let start = 0; start + dir.length <= segments.length; start += 1) {
+			const matches = dir.every((part, offset) => {
+				const segment = segments[start + offset];
+				return folded ? segment.toLowerCase() === part : segment === part;
+			});
+			if (!matches) continue;
+			if (file === "") return true;
+			const after = segments[start + dir.length];
+			if (after !== undefined && after.toLowerCase() === file) return true;
+		}
+		return false;
 	};
 	if (DENIED_PATH_FRAGMENTS.some(fragmentDenied)) return true;
 	const name = fileName(path).toLowerCase();
