@@ -1498,16 +1498,40 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.on("tool_call", (event) => {
-		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
-	});
-
 	const peerLifecycle = createPeerLifecycleHandlers({
 		getService: () => peerService,
+		cwd: () => process.cwd(),
 	});
 
-	// A /name rename would leave a stale row until the next restart. The
-	// handler is SDK-free; this subscription is the seam.
+	// The SDK seam is here, in `index.ts`: the handlers themselves are
+	// SDK-free.
+	pi.on("tool_call", (event) => {
+		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
+		peerLifecycle.toolCall(event.toolName, event.input);
+	});
+
+	pi.on("message_end", (event) => {
+		peerLifecycle.messageEnd(event.message);
+	});
+
+	pi.on("agent_start", () => {
+		peerLifecycle.agentStart();
+	});
+
+	pi.on("agent_settled", () => {
+		peerLifecycle.agentSettled();
+	});
+
+	// A session replacement starts a new session: the previous one's paths
+	// are not this session's work.
+	pi.on("session_start", () => {
+		peerLifecycle.sessionStart();
+	});
+
+	// The user renamed this session with /name. The registration still
+	// carries the old name, so peers see a stale row until the next
+	// restart. Republish under the new name now. The handler is SDK-free;
+	// this subscription is the seam.
 	pi.on("session_info_changed", (event, ctx) => {
 		const republished = peerLifecycle.sessionInfoChanged(event, ctx);
 		// The parent's control inbox holds the old name; an unrelated

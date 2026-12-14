@@ -1,11 +1,14 @@
 // peer-lifecycle.ts
 //
-// The peer handlers that need the session lifecycle (ADR-0016).
+// The peer handlers that need the session lifecycle (ADR-0016, ADR-0017).
 //
 // Seam: SDK-free (CODING_STANDARDS.md). The module owns what a lifecycle
-// event means for the peer registration; `index.ts` owns the Pi
-// subscription and passes the session context in.
+// event means for the peer registration: the intent (what this session
+// is working on) and the name (the one the user chose after the session
+// started). `index.ts` owns the Pi subscription and passes the session
+// context in.
 
+import { createIntentWiring } from "./intent-wiring.ts";
 import { renamePeer } from "./peer-rename.ts";
 import type { PeerService } from "./service.ts";
 
@@ -28,16 +31,29 @@ export type PeerLifecycleHandlers = {
 	sessionInfoChanged: (event: unknown, ctx: PeerSessionContext) => boolean;
 	/** The name the session already publishes. */
 	seed(name: string | undefined): void;
+	/** A tool ran. The paths it touched are this session's work. */
+	toolCall: (toolName: string, input: unknown) => void;
+	/** A message ended. The assistant's message carries the label. */
+	messageEnd: (message: unknown) => void;
+	/** A turn started. The last turn's label is over. */
+	agentStart: () => void;
+	/** A turn settled. The intent for that turn is published. */
+	agentSettled: () => void;
+	/** The session was replaced. The old session's work is over. */
+	sessionStart: () => void;
 };
 
 /**
  * Build the lifecycle handlers.
  *
  * `getService` returns the peer service, or undefined before it starts:
- * there is nothing to republish yet.
+ * there is nothing to republish yet. The intent still tracks the turn, so
+ * it is ready when the service comes up. `cwd` is the session's working
+ * directory, the base every relative path is resolved against.
  */
 export function createPeerLifecycleHandlers(options: {
 	getService: () => PeerService | null | undefined;
+	cwd: () => string;
 }): PeerLifecycleHandlers {
 	// The name the registration last carried: an unchanged name is not
 	// republished, because the rename rewrites the registration file. The
@@ -45,6 +61,11 @@ export function createPeerLifecycleHandlers(options: {
 	let publishedName: string | undefined;
 	let published = false;
 	let cacheService: PeerService | null | undefined;
+
+	const intent = createIntentWiring({
+		getService: () => options.getService() ?? undefined,
+		cwd: options.cwd,
+	});
 	return {
 		seed(name: string | undefined) {
 			// The registration already carries this name.
@@ -89,5 +110,10 @@ export function createPeerLifecycleHandlers(options: {
 			publishedName = name;
 			return true;
 		},
+		toolCall: (toolName, input) => intent.onToolCall(toolName, input),
+		messageEnd: (message) => intent.onMessageEnd(message),
+		agentStart: () => intent.onAgentStart(),
+		agentSettled: () => intent.onAgentSettled(),
+		sessionStart: () => intent.onSessionStart(),
 	};
 }

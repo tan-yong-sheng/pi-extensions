@@ -1,7 +1,7 @@
 // peer-lifecycle.test.ts
 //
-// The peer handlers that need the session lifecycle (ADR-0016): the
-// rename.
+// The peer handlers that need the session lifecycle (ADR-0016, ADR-0017): the
+// rename and the intent.
 
 import { describe, expect, test } from "bun:test";
 import { createPeerLifecycleHandlers } from "./peer-lifecycle.ts";
@@ -12,9 +12,15 @@ function ctxWith(name: string | undefined): { sessionManager: { getSessionName()
 	return { sessionManager: { getSessionName: () => name } };
 }
 
-function serviceStub(): { service: PeerService; renames: string[]; clears: { count: number } } {
+function serviceStub(): {
+	service: PeerService;
+	renames: string[];
+	clears: { count: number };
+	intents: { label: string; paths?: string[] }[];
+} {
 	const renames: string[] = [];
 	const clears = { count: 0 };
+	const intents: { label: string; paths?: string[] }[] = [];
 	const service = {
 		rename(name: string, explicit: boolean) {
 			renames.push(`${name}:${explicit}`);
@@ -22,14 +28,21 @@ function serviceStub(): { service: PeerService; renames: string[]; clears: { cou
 		clearName() {
 			clears.count += 1;
 		},
+		setIntent(intent: { label: string; paths?: string[] } | undefined) {
+			if (intent) intents.push(intent);
+		},
 	} as unknown as PeerService;
-	return { service, renames, clears };
+	return { service, renames, clears, intents };
+}
+
+function handlersStub(service: PeerService | null) {
+	return createPeerLifecycleHandlers({ getService: () => service, cwd: () => "/tmp/work" });
 }
 
 describe("the peer lifecycle", () => {
 	test("a rename republishes the name the user chose", () => {
 		const { service, renames } = serviceStub();
-		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+		const handlers = handlersStub(service);
 
 		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
 		// The event carries no name, but the session still has one: the
@@ -40,7 +53,7 @@ describe("the peer lifecycle", () => {
 
 	test("a cleared name republishes the fallback name", () => {
 		const { service, renames, clears } = serviceStub();
-		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+		const handlers = handlersStub(service);
 
 		// No name is a clear, not a rename.
 		handlers.sessionInfoChanged({ name: undefined }, ctxWith(undefined));
@@ -50,7 +63,7 @@ describe("the peer lifecycle", () => {
 
 	test("a stale event name does not rewrite the registration", () => {
 		const { service, renames, clears } = serviceStub();
-		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+		const handlers = handlersStub(service);
 
 		// The event fires for unrelated session-info changes too, so the
 		// same name must not rewrite the registration again. The event
@@ -109,7 +122,7 @@ describe("the peer lifecycle", () => {
 	});
 
 	test("no service yet means nothing to republish", () => {
-		const handlers = createPeerLifecycleHandlers({ getService: () => null });
+		const handlers = handlersStub(null);
 
 		expect(handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).toBe(false);
 	});
@@ -183,6 +196,52 @@ describe("the peer lifecycle", () => {
 		handlers.sessionInfoChanged({}, ctxWith("worker"));
 		handlers.sessionInfoChanged({}, ctxWith("other"));
 		expect(renames).toEqual(["worker:true", "other:true"]);
+	});
+
+	test("the intent follows the turn", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		handlers.toolCall("read", { path: "/tmp/work/a.ts" });
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
+		handlers.agentSettled();
+		expect(intents.map((intent) => intent.label)).toContain("reading it");
+	});
+
+	test("every handler the lifecycle needs is there", () => {
+		const { service } = serviceStub();
+		const handlers = handlersStub(service);
+
+		for (const handler of [
+			"sessionInfoChanged",
+			"toolCall",
+			"messageEnd",
+			"agentStart",
+			"agentSettled",
+			"sessionStart",
+		]) {
+			expect(typeof handlers[handler as keyof typeof handlers]).toBe("function");
+		}
+	});
+
+	test("a session replacement resets what the session is working on", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
+		handlers.toolCall("read", { path: "/tmp/work/a.ts" });
+		handlers.agentSettled();
+		const first = intents[intents.length - 1];
+		expect(first.paths).toEqual(["/tmp/work/a.ts"]);
+
+		// The session is replaced: the paths the old session touched are
+		// not the new session's work.
+		handlers.sessionStart();
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.toolCall("read", { path: "/tmp/work/b.ts" });
+		handlers.agentSettled();
+		const last = intents[intents.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
 	});
 });
 
