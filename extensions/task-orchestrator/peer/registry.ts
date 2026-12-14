@@ -31,6 +31,7 @@ import {
 } from "./protocol.ts";
 import { createRequestedName } from "./requested-name.ts";
 import { fallbackNameBase } from "./fallback-name.ts";
+import { validIntent } from "./intent.ts";
 import { currentIdentity, winAclSeam, type AclSeam } from "./win-acl.ts";
 
 export type PeerPaths = {
@@ -139,6 +140,7 @@ function validPeer(value: unknown, socketPathFor: (id: string) => string): value
 		(peer.status === "idle" || peer.status === "busy") &&
 		(peer.inbound === "accept" || peer.inbound === "refuse") &&
 		(peer.notify === undefined || typeof peer.notify === "boolean") &&
+		(peer.intent === undefined || validIntent(peer.intent)) &&
 		typeof peer.socketPath === "string" &&
 		peer.socketPath === socketPathFor(peer.instanceId) &&
 		typeof peer.token === "string" &&
