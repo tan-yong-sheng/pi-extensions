@@ -194,6 +194,69 @@ describe("peer rename", () => {
 		}
 	});
 
+	test("a name that is cleaned at construction is stored cleaned", () => {
+		// The constructor and rename() keep the same form: the peers read
+		// cleaned names off the disk, so an uncleaned requested name would
+		// never match one and two peers could publish the same name.
+		const dir = tempDir("peer-registry-clean-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "0192abcd1234", name: "work\ter", cwd: "/tmp", pid: process.pid, nameExplicit: true },
+		});
+		try {
+			expect(registry.self.name).toBe("work er");
+			expect(registry.registrationName()).toBe("work er");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+		}
+	});
+
+	test("an absent name clears instead of throwing", () => {
+		// The policy covers undefined and null as names that carry
+		// nothing, so neither entry point may throw on them.
+		const dir = tempDir("peer-registry-absent-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "0192abcd1234", name: "alpha", cwd: "/tmp", pid: process.pid },
+		});
+		try {
+			expect(registry.rename(undefined as unknown as string, true)).toBe("0192abcd");
+			expect(registry.rename(null as unknown as string, true)).toBe("0192abcd");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+		}
+	});
+
+	test("an ID-less session returns to the fallback base, not to its synthetic id", () => {
+		// A session without an id gets a synthetic pi-<time> one. A base
+		// derived from that id is a name the user never saw, so the
+		// fallback base is passed in and the clear returns to it.
+		const dir = tempDir("peer-registry-idless-");
+		const registry = createPeerRegistry({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: {
+				id: "pi-mfx1y2z3",
+				name: "pi-mfx1y2z3",
+				cwd: "/tmp",
+				pid: process.pid,
+				nameExplicit: false,
+				fallbackBase: "pi",
+			},
+		});
+		try {
+			expect(registry.clearName()).toBe("pi");
+			expect(registry.self.name).toBe("pi");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+			rmSync(registry.paths.runtimeDir, { recursive: true, force: true });
+		}
+	});
+
 	test("a blank name at construction is no name", () => {
 		// The constructor is an entry point too: an explicit blank would
 		// otherwise be stored as chosen and publish the shared

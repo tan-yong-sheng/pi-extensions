@@ -208,14 +208,24 @@ export function createPeerRegistry(opts: {
 		opts.session.fallbackBase ??
 			(opts.session.nameExplicit === false ? opts.session.name : fallbackNameBase(opts.session.id)),
 	);
+
 	// The requested name and whether the user chose it. `self.name` is
 	// the requested name and `registrationName()` is the name actually
-	// published.
-	const requested = createRequestedName(opts.session.name, opts.session.nameExplicit, fallbackBase);
+	// published. The name is cleaned before it is stored, so the
+	// constructor and rename() keep the same form: the peers read
+	// cleaned names off the disk, so an uncleaned requested name would
+	// never match one and two peers could publish the same name.
+	const requested = createRequestedName(
+		cleanName(opts.session.name),
+		opts.session.nameExplicit,
+		fallbackBase,
+	);
+	self.name = requested.requested.name;
 	// A name that carries nothing is no name here too: the constructor is
 	// an entry point, and an explicit blank would publish the shared
 	// "unnamed-session" address that every such session would then hold.
-	if (cleanLine(opts.session.name).length === 0) {
+	// An absent name is the same thing, so the check tolerates it.
+	if (typeof opts.session.name !== "string" || cleanLine(opts.session.name).length === 0) {
 		requested.clear();
 		self.name = requested.requested.name;
 	}
@@ -291,8 +301,9 @@ export function createPeerRegistry(opts: {
 			// Cleaning maps it to the shared "unnamed-session" literal, and
 			// pinning that as an explicit name would publish the same
 			// address to every such session and never let the derived name
-			// come back.
-			if (cleanLine(name).length === 0) return this.clearName();
+			// come back. An absent name is the same thing: the caller
+			// sends null or undefined when there is no name to set.
+			if (typeof name !== "string" || cleanLine(name).length === 0) return this.clearName();
 			// The name is cleaned before it is stored, so the collision
 			// check compares like with like: the peers read cleaned names
 			// off the disk, so an uncleaned candidate would never match

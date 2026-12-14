@@ -25,9 +25,9 @@ discriminator still separates it from a peer holding the same base. The
 requested name lives in its own module, `peer/requested-name.ts`, and
 what the session publishes lives in `peer/publication.ts`, so the
 service only has to write a patch. The stored name is cleaned before it
-is kept, so the collision check compares like with like: an uncleaned
-candidate would never match a live peer, and two peers could publish the
-same name.
+is kept, at both entry points, so the collision check compares like with
+like: an uncleaned candidate would never match a live peer, and two peers
+could publish the same name.
 
 **A cleared name is a cleared name.** `undefined`, `null` and a name
 that cleans to nothing all mean the session carries no name: it was
@@ -42,10 +42,11 @@ session - but the fallback base stays derived, so the clear above resets
 the explicit flag and the derived discriminator comes back. The
 fallback base is the name the session started under when that name was
 derived, cleaned: an ID-less session returns to "pi" rather than to a
-base derived from its synthetic id. The base is also cleaned before the
-collision check, because the published name is the cleaned one, and a
-base at the name limit gives up the room its discriminator needs so the
-cleaning cannot truncate the discriminator away.
+base derived from its synthetic id, so the base is passed in by the
+caller that knows the real session id. The base is also cleaned before
+the collision check, because the published name is the cleaned one, and
+a base at the name limit gives up the room its discriminator needs so
+the cleaning cannot truncate the discriminator away.
 
 ## Consequences
 

@@ -1664,6 +1664,11 @@ export default function (pi: ExtensionAPI) {
 				name: peerName,
 				cwd: process.cwd(),
 				nameExplicit: chosenName !== null && chosenName !== undefined,
+				// The base to return to when the user clears the name. An
+				// ID-less session has a synthetic id, and a base derived
+				// from it would publish a name the user never saw, so the
+				// base is "pi" there.
+				fallbackBase: sessionId ? fallbackNameBase(sessionId) : "pi",
 			},
 			host: {
 				name: peerName,
