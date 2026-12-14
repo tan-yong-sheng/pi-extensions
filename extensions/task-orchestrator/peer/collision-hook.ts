@@ -48,6 +48,12 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 	// name in place reaches it without dropping its warning bookkeeping.
 	let guardSession: { instanceId: string; name: string; cwd: string } | null = null;
 
+	/** The name this session is addressed by, which is the registered one:
+	 * a derived name carries a discriminator that the requested name does
+	 * not, and the guard matches peers against the name they can use. */
+	const publishedName = (service: PeerService): string =>
+		service.registration?.name ?? service.registry.self.name;
+
 	const current = (): CollisionGuard | null => {
 		const service = options.getPeerService();
 		if (!service) {
@@ -57,7 +63,7 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		if (guard && guardService === service) {
-			if (guardSession) guardSession.name = service.registry.self.name;
+			if (guardSession) guardSession.name = publishedName(service);
 			return guard;
 		}
 		if (options.enabled === false) {
@@ -67,7 +73,7 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		const self = service.registry.self;
-		guardSession = { instanceId: self.instanceId, name: self.name, cwd: self.cwd };
+		guardSession = { instanceId: self.instanceId, name: publishedName(service), cwd: self.cwd };
 		guard = createCollisionGuard({
 			registry: service.registry,
 			session: guardSession,

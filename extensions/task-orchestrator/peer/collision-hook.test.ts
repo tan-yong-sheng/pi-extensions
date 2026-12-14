@@ -194,6 +194,62 @@ describe("collision hook", () => {
 		expect(warnings).toHaveLength(3);
 	});
 
+	test("the guard qualifies with the name this session published", async () => {
+		// Two sessions start from the same derived name, so the second one
+		// publishes a name with a discriminator while its requested name
+		// stays the base. The guard must use the published one: the base
+		// resolves to the first session alone, so a name shared with it is
+		// not ambiguous.
+		const dir = tempDir("collision-hook-derived-");
+		const alpha = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd"),
+		});
+		const beta = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-b", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd"),
+		});
+		cleanups.push(async () => {
+			await alpha.stop();
+			await beta.stop();
+		});
+		await alpha.start();
+		await beta.start();
+
+		// The published name is the discriminated one, and it is not the
+		// requested name the guard used to qualify with.
+		const published = beta.registration?.name;
+		expect(published).toBeDefined();
+		expect(published).not.toBe(beta.registry.self.name);
+
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => beta,
+			deliver: (message) => warnings.push(message),
+		});
+
+		const logPath = alpha.registry.paths.writeLogPathFor(alpha.registry.self.instanceId);
+		writeFileSync(
+			logPath,
+			JSON.stringify({
+				v: 1,
+				writes: [{ path: "/tmp/x.ts", ts: Date.now() }],
+				stats: { warned: 0, reread: 0, overwritten: 0 },
+			}),
+		);
+
+		hook.onToolCall("write", "c1", { path: "/tmp/x.ts" });
+
+		expect(warnings).toHaveLength(1);
+		// The name resolves to the first session alone, so it carries no ref.
+		expect(warnings[0]).toContain('session "0192abcd"');
+		expect(warnings[0]).not.toContain("0192abcd [");
+	});
+
 	test("a shutdown drops the guard", async () => {
 		const { service } = await oneSession("collision-hook-down-", "/tmp");
 		const warnings: string[] = [];
