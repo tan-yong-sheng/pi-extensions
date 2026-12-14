@@ -67,15 +67,19 @@ const DENIED_FILE_SUFFIXES = [
 
 /** True when the path must never be published to peers. */
 export function isDeniedPath(path: string): boolean {
-	const segments = path.split(/[\\/]/);
+	// Segments compare lowercased: macOS and Windows resolve paths
+	// case-insensitively, so `.SSH` is the same home as `.ssh`.
+	const segments = path.split(/[\\/]/).map((segment) => segment.toLowerCase());
 	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
-	if (segments.some((segment) => DENIED_FILE_NAMES.includes(segment))) return true;
 	const slashed = path.split("\\").join("/").toLowerCase();
 	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
 	const name = basename(path).toLowerCase();
 	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
 	// ".env", ".env.local", ".env.production" — every dotfile variant.
 	if (name === ".env" || name.startsWith(".env.")) return true;
+	// A denied file NAME matches the file itself, not a directory that
+	// happens to carry the name: `credentials` as a directory is
+	// ordinary, and only the file is secret.
 	if (DENIED_FILE_NAMES.some((denied) => name === denied || name.startsWith(`${denied}.`))) return true;
 	return false;
 }
