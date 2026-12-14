@@ -31,12 +31,24 @@ function registryStub(renameResult = "chosen"): {
 }
 
 describe("the peer publication", () => {
-	test("a rename publishes the name the registry derived", () => {
-		const { registry, renames, patches } = registryStub("worker-2");
+	test("a rename publishes the explicit name the registry kept", () => {
+		const { registry, renames, patches } = registryStub("worker");
 		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
 
 		publication.rename("worker", true);
 		expect(renames).toEqual(["worker:true"]);
+		expect(patches).toHaveLength(1);
+		expect(patches[0].name).toBe("worker");
+	});
+
+	test("a derived rename publishes the name with its discriminator", () => {
+		// A derived name is checked against the live peers, so the registry
+		// may answer with a name that carries a discriminator.
+		const { registry, renames, patches } = registryStub("worker-2");
+		const publication = createPublication({ registry, publish: (p) => patches.push(p) });
+
+		publication.rename("worker", false);
+		expect(renames).toEqual(["worker:false"]);
 		expect(patches).toHaveLength(1);
 		expect(patches[0].name).toBe("worker-2");
 	});

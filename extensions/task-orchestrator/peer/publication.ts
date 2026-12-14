@@ -1,10 +1,11 @@
 // publication.ts
 //
-// What this session publishes to its peers, and when (ADR-0016).
+// The name this session publishes to its peers, and when it changes
+// (ADR-0016).
 //
-// Seam: the module owns the one thing a session may change about its
-// own registration after it has started: the name. It ends as a patch
-// on the registration, so the service only has to write it.
+// Seam: the module owns the published name. The service asks for a
+// rename or a clear and gets a patch on the registration to write;
+// status and inbound are patched elsewhere.
 
 import { cleanName, type Peer } from "./protocol.ts";
 import type { PeerRegistry } from "./registry.ts";

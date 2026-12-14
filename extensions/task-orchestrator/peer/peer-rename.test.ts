@@ -55,6 +55,8 @@ async function startedService(): Promise<{ service: PeerService; dir: string }> 
 async function stopped(service: PeerService, dir: string): Promise<void> {
 	await service.stop();
 	rmSync(dir, { recursive: true, force: true });
+	// The socket directory lives outside the temp root.
+	rmSync(service.registry.paths.runtimeDir, { recursive: true, force: true });
 }
 
 describe("peer rename", () => {
@@ -112,6 +114,25 @@ describe("peer rename", () => {
 		try {
 			renamePeer(service, "   ");
 			expect(service.registration?.name).toBe("0192abcd");
+			// The registry clears a blank name too, so every entry point
+			// agrees: an explicit rename through the service as well.
+			service.rename("\u200b", true);
+			expect(service.registration?.name).toBe("0192abcd");
+		} finally {
+			await stopped(service, dir);
+		}
+	});
+
+	test("a name of only control and format characters is no name", async () => {
+		// trim() keeps these, but cleaning strips them, and the cleaned
+		// name of a name that carries nothing is the shared
+		// "unnamed-session" literal.
+		const { service, dir } = await startedService();
+		try {
+			service.rename("refactor", true);
+			expect(service.registration?.name).toBe("refactor");
+			renamePeer(service, "\u200b\u0000");
+			expect(service.registration?.name).toBe("0192abcd");
 		} finally {
 			await stopped(service, dir);
 		}
@@ -148,7 +169,7 @@ describe("peer rename", () => {
 		expect(derived.startsWith("0192abcd")).toBe(true);
 		// A rename back to the same base re-derives, keeping the
 		// discriminator rather than colliding.
-		expect(registry.rename("0192abcd", false)).not.toBe("0192abcd");
+		expect(registry.rename("0192abcd", false)).toBe(derived);
 		// The socket directory lives outside the temp root.
 		rmSync(dir, { recursive: true, force: true });
 		rmSync(registry.paths.runtimeDir, { recursive: true, force: true });

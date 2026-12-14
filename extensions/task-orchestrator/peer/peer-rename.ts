@@ -16,18 +16,14 @@ import type { PeerService } from "./service.ts";
  * the registry owns.
  *
  * A derived base is never pinned as explicit. */
-export function renamePeer(service: PeerService | null | undefined, name: string | undefined): void {
-	if (name === undefined || name === null) {
+export function renamePeer(service: PeerService | null | undefined, name: string | null | undefined): void {
+	if (typeof name !== "string") {
 		service?.clearName();
 		return;
 	}
-	// A name that is only whitespace is no name: the cleaned name would
-	// be the shared "unnamed-session" literal, and pinning that as an
-	// explicit name would publish the same address to every such
-	// session and never let the derived name come back.
-	if (typeof name !== "string" || name.trim().length === 0) {
-		service?.clearName();
-		return;
-	}
+	// A blank name clears: the registry cleans before it stores, and the
+	// cleaned name of a blank one is the shared "unnamed-session"
+	// literal, which pinned as an explicit name would publish the same
+	// address to every such session.
 	service?.rename(name, true);
 }

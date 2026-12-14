@@ -30,17 +30,22 @@ candidate would never match a live peer, and two peers could publish the
 same name.
 
 **A cleared name is a cleared name.** `undefined`, `null` and a name
-that is only whitespace all mean the session carries no name: it was
-never named, or the user cleared it. The cleaned name of a whitespace
-name is the shared "unnamed-session" literal, and pinning that as an
-explicit name would publish the same address to every such session and
-never let the derived name come back, so a whitespace-only name clears
-the name like an empty one.
+that cleans to nothing all mean the session carries no name: it was
+never named, or the user cleared it. The cleaned name of such a name is
+the shared "unnamed-session" literal, and pinning that as an explicit
+name would publish the same address to every such session and never let
+the derived name come back, so it clears the name like an empty one.
 
 **A derived base is never pinned as explicit.** A name read from the
 session manager is a chosen name - only the user puts a name into the
 session - but the fallback base stays derived, so the clear above resets
-the explicit flag and the derived discriminator comes back.
+the explicit flag and the derived discriminator comes back. The
+fallback base is the name the session started under when that name was
+derived, cleaned: an ID-less session returns to "pi" rather than to a
+base derived from its synthetic id. The base is also cleaned before the
+collision check, because the published name is the cleaned one, and a
+base at the name limit gives up the room its discriminator needs so the
+cleaning cannot truncate the discriminator away.
 
 ## Consequences
 

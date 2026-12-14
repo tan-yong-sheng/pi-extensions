@@ -19,6 +19,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync,
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, posix } from "node:path";
 import {
+	cleanLine,
 	cleanName,
 	DeliveryError,
 	MAX_REGISTRATION_BYTES,
@@ -198,14 +199,19 @@ export function createPeerRegistry(opts: {
 		pid: opts.session.pid,
 		startedAt: Date.now(),
 	};
+	// The name to publish when the user clears the name. A session that
+	// started under a derived name goes back to that name: an ID-less
+	// session publishes "pi", not a base derived from its synthetic
+	// pi-<time> id. The base is cleaned here, so the collision check and
+	// the name peers read off the disk are the same string.
+	const fallbackBase = cleanName(
+		opts.session.fallbackBase ??
+			(opts.session.nameExplicit === false ? opts.session.name : fallbackNameBase(opts.session.id)),
+	);
 	// The requested name and whether the user chose it. `self.name` is
 	// the requested name and `registrationName()` is the name actually
 	// published.
-	const requested = createRequestedName(
-		opts.session.name,
-		opts.session.nameExplicit,
-		opts.session.fallbackBase ?? fallbackNameBase(opts.session.id),
-	);
+	const requested = createRequestedName(opts.session.name, opts.session.nameExplicit, fallbackBase);
 
 	return {
 		paths,
@@ -274,6 +280,12 @@ export function createPeerRegistry(opts: {
 		},
 
 		rename(name: string, explicit: boolean): string {
+			// A name that carries nothing is no name: the user cleared it.
+			// Cleaning maps it to the shared "unnamed-session" literal, and
+			// pinning that as an explicit name would publish the same
+			// address to every such session and never let the derived name
+			// come back.
+			if (cleanLine(name).length === 0) return this.clearName();
 			// The name is cleaned before it is stored, so the collision
 			// check compares like with like: the peers read cleaned names
 			// off the disk, so an uncleaned candidate would never match
