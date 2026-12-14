@@ -10,6 +10,7 @@
 import { turnIntent } from "./intent.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { toolPath } from "./collision-hook.ts";
+import { resolve } from "node:path";
 import type { PeerService } from "./service.ts";
 
 /** The tools whose target path is worth naming. A `bash` command is not:
@@ -85,13 +86,26 @@ export function createIntentWiring(options: {
 	return {
 		onToolCall(toolName, input) {
 			if (!PATH_TOOLS.has(toolName)) return;
-			const path = toolPath(input);
-			if (!path || turnPaths.length >= MAX_SESSION_PATHS) return;
+			const raw = toolPath(input);
+			if (!raw) return;
+			// The path is canonical before the budget is applied: the same
+			// file spelled two ways (relative, absolute, with a dot
+			// segment) is one file, and twenty spellings of it must not
+			// crowd out the files the session moves to afterwards.
+			const path = resolve(options.cwd(), raw);
+			if (turnPaths.length >= MAX_SESSION_PATHS) {
+				// The window is rolling: the oldest path makes room for
+				// the newest, so later work does not disappear after
+				// consecutive turns that said nothing.
+				turnPaths = turnPaths.slice(turnPaths.length - MAX_SESSION_PATHS + 1);
+			}
 			// The budget counts distinct files. A file read five times is
-			// one file, and letting the repeats fill the budget would
-			// hide the files the session moves to afterwards.
+			// one file.
 			if (turnPaths.includes(path)) {
-				flushPending();
+				// The file is already known, but the turn may have a
+				// label now, and the peer should see it.
+				if (liveLabel) publish(liveLabel, turnPaths);
+				else flushPending();
 				return;
 			}
 			turnPaths.push(path);

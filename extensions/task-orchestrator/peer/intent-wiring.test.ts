@@ -110,6 +110,7 @@ describe("intent wiring", () => {
 		wiring.onAgentSettled();
 		// The next turn says something, and the file it touched earlier is
 		// still there.
+		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
 		wiring.onToolCall("write", { path: "/tmp/work/b.ts" });
 		wiring.onAgentSettled();
@@ -131,6 +132,45 @@ describe("intent wiring", () => {
 		ready = true;
 		wiring.onAgentStart();
 		expect(published).toEqual([]);
+	});
+
+	test("the same file spelled two ways is one file", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// The same file, spelled three ways.
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		wiring.onToolCall("read", { path: "a.ts" });
+		wiring.onToolCall("read", { path: "/tmp/work/./a.ts" });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("the path window rolls, so later work is not crowded out", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// More files than the window holds.
+		for (let i = 0; i < 25; i++) wiring.onToolCall("read", { path: `/tmp/work/f${i}.ts` });
+		wiring.onAgentSettled();
+		const last = published[published.length - 1];
+		// The newest file is there: the window makes room for it.
+		expect(last.paths).toContain("/tmp/work/f24.ts");
+	});
+
+	test("a file already known still carries a new label", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		// The next turn speaks, then touches the same file again: the
+		// peer should see the new label.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Rewriting it"));
+		wiring.onToolCall("read", { path: "/tmp/work/a.ts" });
+		const last = published[published.length - 1];
+		expect(last.label).toBe("Rewriting it");
 	});
 
 	test("the paths are cleared between turns", () => {
