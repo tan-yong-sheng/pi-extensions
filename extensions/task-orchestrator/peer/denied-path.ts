@@ -26,13 +26,15 @@ const DENIED_PATH_SEGMENTS = [
 	".docker",
 ];
 
-/** Path fragments that must never reach a shared log — the credential homes
- * that live inside an otherwise harmless directory (`.config`, `.docker`).
- * Matched against a slash-normalized path, so Windows separators agree. */
-const DENIED_PATH_FRAGMENTS = [
-	"/.config/gcloud/",
-	"/.config/gh/hosts.yml",
-	"/.docker/config.json",
+/** Locations that must never reach a shared log: a directory, and the file
+ * inside it. The directory follows the filesystem's case rules, like a
+ * denied segment; the file name folds everywhere, like a denied file name.
+ * Split at the last separator so both halves can be matched by their own
+ * rule. */
+const DENIED_PATH_FRAGMENTS: Array<[dir: string, file: string]> = [
+	["/.config/gcloud/", ""],
+	["/.config/gh/", "hosts.yml"],
+	["/.docker/", "config.json"],
 ];
 
 /** File names that must never reach a shared log. */
@@ -102,8 +104,19 @@ export function isDeniedPath(path: string, platform: NodeJS.Platform = process.p
 	const segmentDenied = (segment: string): boolean =>
 		DENIED_PATH_SEGMENTS.includes(folded ? segment.toLowerCase() : segment);
 	if (segments.some(segmentDenied)) return true;
-	const slashed = path.split("\\").join("/").toLowerCase();
-	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
+	// Windows separators agree with the slash the fragments are written with,
+	// and the offset stays the same whether or not the path is folded, so the
+	// directory is matched by its own rule and the file name by its own. The
+	// fragments are written lowercase, so each haystack carries the rule.
+	const slashed = path.split("\\").join("/");
+	const dirHaystack = folded ? slashed.toLowerCase() : slashed;
+	const fileHaystack = slashed.toLowerCase();
+	const fragmentDenied = ([dir, file]: [string, string]): boolean => {
+		const at = dirHaystack.indexOf(dir);
+		if (at < 0) return false;
+		return file === "" || fileHaystack.startsWith(file, at + dir.length);
+	};
+	if (DENIED_PATH_FRAGMENTS.some(fragmentDenied)) return true;
 	const name = fileName(path).toLowerCase();
 	if (DENIED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
 	// ".env", ".env.local", ".env.production" — every dotfile variant.

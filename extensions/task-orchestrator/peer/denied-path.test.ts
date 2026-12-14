@@ -76,4 +76,20 @@ describe("the denied paths", () => {
 		expect(isDeniedPath("keys\\id_rsa", "linux")).toBe(true);
 		expect(isDeniedPath("keys\\ordinary.txt")).toBe(false);
 	});
+
+	test("a credential home inside .config is a directory, so its case follows the filesystem", () => {
+		// `.CONFIG` is a different directory on a case-sensitive
+		// filesystem, the same rule the denied segments follow.
+		expect(isDeniedPath("/work/.CONFIG/GCLOUD/x", "linux")).toBe(false);
+		expect(isDeniedPath("/work/.CONFIG/GCLOUD/x", "darwin")).toBe(true);
+		expect(isDeniedPath("/work/.CONFIG/GH/HOSTS.YML", "linux")).toBe(false);
+		expect(isDeniedPath("/work/.CONFIG/GH/HOSTS.YML", "win32")).toBe(true);
+	});
+
+	test("the file inside a credential home folds everywhere", () => {
+		// The directory is the real one; only the file name's case differs,
+		// and a secret file's case does not depend on the filesystem.
+		expect(isDeniedPath("/home/u/.config/gh/HOSTS.YML", "linux")).toBe(true);
+		expect(isDeniedPath("/home/u/.docker/CONFIG.JSON", "linux")).toBe(true);
+	});
 });

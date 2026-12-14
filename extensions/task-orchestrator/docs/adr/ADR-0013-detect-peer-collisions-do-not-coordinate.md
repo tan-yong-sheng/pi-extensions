@@ -82,7 +82,10 @@ Four rules make the experiment cheap and safe:
   directory that happens to carry the name: `credentials` as a directory
   is ordinary, and only the file is secret. The file name is the last
   segment under either separator, so `keys\id_rsa` names the same file
-  as `keys/id_rsa` does.
+  as `keys/id_rsa` does. A credential home that lives inside a shared
+  directory (`~/.config/gcloud`, `~/.config/gh/hosts.yml`,
+  `~/.docker/config.json`) splits the same way: its directory follows
+  the filesystem and its file name folds everywhere.
 - **The guard is all or nothing.** `BG_TASKS_PEER_COLLISION=0` turns it
   off completely — no log, no warning. Half-on would write logs nobody
   reads.
