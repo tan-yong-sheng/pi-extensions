@@ -130,8 +130,21 @@ describe("intentPaths", () => {
 		expect(intentPaths(["a.ts"], deepCwd)).toEqual([]);
 	});
 
-	test("matches a denied segment case-insensitively", () => {
-		expect(intentPaths(["/home/u/.SSH/id_rsa_copy", "/tmp/ok.ts"], "/tmp/work")).toEqual(["/tmp/ok.ts"]);
+	test("drops a secret file whatever its case", () => {
+		// A file name folds everywhere, so `.ENV` is a secret on any
+		// filesystem.
+		expect(intentPaths(["/tmp/app/.ENV", "/tmp/ok.ts"], "/tmp/work")).toEqual(["/tmp/ok.ts"]);
+	});
+
+	test("folds a denied segment only where the filesystem does", () => {
+		// `.SSH` is the same home as `.ssh` on macOS and Windows, and a
+		// different directory on Linux - the same policy `pathKey` uses.
+		// The intent resolves against the real platform, so the
+		// expectation follows it rather than assuming one.
+		const folds = process.platform === "darwin" || process.platform === "win32";
+		expect(intentPaths(["/home/u/.SSH/id_rsa_copy", "/tmp/ok.ts"], "/tmp/work")).toEqual(
+			folds ? ["/tmp/ok.ts"] : ["/home/u/.SSH/id_rsa_copy", "/tmp/ok.ts"],
+		);
 	});
 
 	test("keeps a directory whose name is a denied file name", () => {
