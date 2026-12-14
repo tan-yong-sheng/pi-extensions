@@ -73,11 +73,14 @@ Four rules make the experiment cheap and safe:
   so a denied path is never written and no peer can learn that it
   existed. It is a sample of credential homes, not a guarantee — the
   log holds only paths that passed it, and the denylist is a module
-  constant, no configuration. Paths compare case-insensitively on
-  macOS and Windows, where the filesystem does. A denied file NAME
-  matches the file itself, not a directory that happens to carry the
-  name: `credentials` as a directory is ordinary, and only the file is
-  secret.
+  constant, no configuration. A denied SEGMENT is a directory name, so
+  it follows the filesystem: macOS and Windows resolve paths
+  case-insensitively and `.SSH` is the same home as `.ssh` there, while
+  on Linux it is a different directory and an ordinary one. A denied
+  FILE name and suffix are folded everywhere: `.ENV` is a secret file
+  wherever it lives. A denied file NAME matches the file itself, not a
+  directory that happens to carry the name: `credentials` as a directory
+  is ordinary, and only the file is secret.
 - **The guard is all or nothing.** `BG_TASKS_PEER_COLLISION=0` turns it
   off completely — no log, no warning. Half-on would write logs nobody
   reads.

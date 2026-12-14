@@ -29,13 +29,33 @@ describe("the denied paths", () => {
 		expect(isDeniedPath("/home/u/project/notes.md")).toBe(false);
 	});
 
-	test("a denied segment matches whatever its case", () => {
+	test("a denied segment matches whatever its case on macOS and Windows", () => {
 		// macOS and Windows resolve paths case-insensitively, so `.SSH`
 		// is the same home as `.ssh`. A case-sensitive comparison would
 		// let the credential through on those systems.
-		expect(isDeniedPath("/home/u/.SSH/id_rsa")).toBe(true);
-		expect(isDeniedPath("/home/u/.Ssh/config")).toBe(true);
-		expect(isDeniedPath("/home/u/.AWS/credentials")).toBe(true);
+		expect(isDeniedPath("/home/u/.SSH/id_rsa", "darwin")).toBe(true);
+		expect(isDeniedPath("/home/u/.Ssh/config", "darwin")).toBe(true);
+		expect(isDeniedPath("/home/u/.AWS/credentials", "win32")).toBe(true);
+	});
+
+	test("a denied segment keeps its case on a case-sensitive filesystem", () => {
+		// On Linux `.SSH` is a different directory from `.ssh`, and an
+		// ordinary directory called `.SSH` must still reach the log. The
+		// same policy `pathKey` uses to decide whether two paths are one
+		// file.
+		expect(isDeniedPath("/work/.SSH/notes.md", "linux")).toBe(false);
+		expect(isDeniedPath("/home/u/.ssh/config", "linux")).toBe(true);
+		// The FILE name is still denied on its own, whatever the platform.
+		expect(isDeniedPath("/home/u/.SSH/id_rsa", "linux")).toBe(true);
+	});
+
+	test("a secret FILE is denied whatever its case, everywhere", () => {
+		// `.ENV` is a secret file wherever it lives, so the file name
+		// and the suffix are folded on every platform. Denying it costs
+		// one ordinary file and buys one fewer leak.
+		expect(isDeniedPath("/home/u/project/.ENV", "linux")).toBe(true);
+		expect(isDeniedPath("/home/u/project/server.PEM", "linux")).toBe(true);
+		expect(isDeniedPath("/home/u/project/ID_RSA", "linux")).toBe(true);
 	});
 
 	test("a denied file name matches the file, not a directory of that name", () => {

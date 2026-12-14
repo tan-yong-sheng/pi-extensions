@@ -65,12 +65,30 @@ const DENIED_FILE_SUFFIXES = [
 	"_credentials.json",
 ];
 
-/** True when the path must never be published to peers. */
-export function isDeniedPath(path: string): boolean {
-	// Segments compare lowercased: macOS and Windows resolve paths
-	// case-insensitively, so `.SSH` is the same home as `.ssh`.
-	const segments = path.split(/[\\/]/).map((segment) => segment.toLowerCase());
-	if (segments.some((segment) => DENIED_PATH_SEGMENTS.includes(segment))) return true;
+/** True when the platform resolves paths case-insensitively. macOS and
+ * Windows do; Linux does not. */
+function caseInsensitive(platform: NodeJS.Platform): boolean {
+	return platform === "darwin" || platform === "win32";
+}
+
+/** True when the path must never be published to peers.
+ *
+ * A SEGMENT is a directory name, so its case follows the filesystem: on
+ * macOS and Windows `.SSH` is the same home as `.ssh` and is denied, and
+ * on Linux it is a different directory and is not. That is the same
+ * platform policy `pathKey` uses to decide whether two paths are one
+ * file.
+ *
+ * A FILE name and a suffix are matched against the denylist's own
+ * entries, lowercased unconditionally: `.ENV` is a secret file wherever
+ * it lives, so denying it on a case-sensitive filesystem costs one
+ * ordinary file and buying one fewer leak. */
+export function isDeniedPath(path: string, platform: NodeJS.Platform = process.platform): boolean {
+	const segments = path.split(/[\\/]/);
+	const folded = caseInsensitive(platform);
+	const segmentDenied = (segment: string): boolean =>
+		DENIED_PATH_SEGMENTS.includes(folded ? segment.toLowerCase() : segment);
+	if (segments.some(segmentDenied)) return true;
 	const slashed = path.split("\\").join("/").toLowerCase();
 	if (DENIED_PATH_FRAGMENTS.some((fragment) => slashed.includes(fragment))) return true;
 	const name = basename(path).toLowerCase();
