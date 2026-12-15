@@ -36,7 +36,7 @@ describe("the peer publication", () => {
 		const patches: Partial<Peer>[] = [];
 		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
-		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 });
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
 		expect(patches).toHaveLength(1);
 		expect(patches[0].intent?.label).toBe("reading the registry");
 		expect(publication.fields().intent?.label).toBe("reading the registry");
@@ -47,8 +47,8 @@ describe("the peer publication", () => {
 		const patches: Partial<Peer>[] = [];
 		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
-		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 });
-		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 2 });
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 2 }, 2);
 		expect(patches).toHaveLength(1);
 	});
 
@@ -57,8 +57,62 @@ describe("the peer publication", () => {
 		const patches: Partial<Peer>[] = [];
 		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
 
-		publication.setIntent({ label: "reading the secret", paths: ["/tmp/work/.env"], at: 1 });
+		publication.setIntent({ label: "reading the secret", paths: ["/tmp/work/.env"], at: 1 }, 1);
 		expect(patches[0].intent?.paths ?? []).toEqual([]);
+	});
+
+	test("an aborted turn puts the label the peer saw before back", () => {
+		const { registry } = registryStub();
+		const patches: Partial<Peer>[] = [];
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
+
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		// The next turn says something else and is cut off.
+		publication.setIntent({ label: "rewriting the registr", paths: ["/tmp/work/a.ts"], at: 2 }, 2);
+		publication.abortIntent(2, []);
+		expect(patches).toHaveLength(3);
+		expect(patches[2].intent?.label).toBe("reading the registry");
+	});
+
+	test("an aborted turn that changed nothing leaves the intent standing", () => {
+		const { registry } = registryStub();
+		const patches: Partial<Peer>[] = [];
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
+
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		// The turn was cut off before it published anything. There is
+		// nothing to put right, and the registration must not be rewritten:
+		// an intent that was never in question must not be erased.
+		publication.abortIntent(2, []);
+		expect(patches).toHaveLength(1);
+		expect(publication.fields().intent?.label).toBe("reading the registry");
+	});
+
+	test("an aborted turn before any label clears the registration", () => {
+		const { registry } = registryStub();
+		const patches: Partial<Peer>[] = [];
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
+
+		publication.setIntent({ label: "rewriting the registr", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		// Nothing was published before the turn, so the peer must not be
+		// left with the cut-off turn's label.
+		publication.abortIntent(1, []);
+		expect(patches).toHaveLength(2);
+		expect(patches[1].intent).toBeUndefined();
+		expect(publication.fields().intent).toBeUndefined();
+	});
+
+	test("an aborted turn keeps the files its own tools touched", () => {
+		const { registry } = registryStub();
+		const patches: Partial<Peer>[] = [];
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
+
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		publication.setIntent({ label: "rewriting the registr", paths: ["/tmp/work/b.ts"], at: 2 }, 2);
+		// The turn's own files are handed over by the caller: the store
+		// cannot guess them from the published intent.
+		publication.abortIntent(2, ["/tmp/work/b.ts"]);
+		expect(patches[2].intent?.paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
 	});
 
 	test("a rename publishes the explicit name the registry kept", () => {

@@ -38,8 +38,9 @@ export type PeerLifecycleHandlers = {
 	messageEnd: (message: unknown) => void;
 	/** A turn started. The last turn's label is over. */
 	agentStart: () => void;
-	/** A turn settled. The intent for that turn is published. */
-	agentSettled: () => void;
+	/** A turn settled. The intent for that turn is published. An aborted
+	 * turn published none: its message was cut off mid-work. */
+	agentSettled: (aborted: boolean) => void;
 	/** The session was replaced. The old session's work is over. */
 	sessionStart: () => void;
 };
@@ -114,7 +115,7 @@ export function createPeerLifecycleHandlers(options: {
 		toolResult: (toolName, input, isError) => intent.onToolResult(toolName, input, isError),
 		messageEnd: (message) => intent.onMessageEnd(message),
 		agentStart: () => intent.onAgentStart(),
-		agentSettled: () => intent.onAgentSettled(),
+		agentSettled: (aborted) => intent.onAgentSettled(aborted),
 		sessionStart: () => intent.onSessionStart(),
 	};
 }
