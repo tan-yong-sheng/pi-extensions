@@ -18,7 +18,7 @@
 import { cleanLine, codePointLength, validTimestamp, type PeerIntent } from "./protocol.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { isDeniedPath } from "./denied-path.ts";
-import { resolve } from "node:path";
+import { resolveToolPath } from "./tool-path.ts";
 
 // The intent's shape lives with the wire shapes in protocol.ts, so the
 // registration can carry it without importing this module. It is re-exported
@@ -108,7 +108,7 @@ export function intentPaths(paths: readonly string[], cwd: string): string[] {
 		// denylist matches on, and publishes a prefix instead.
 		const named = cleanPath(path);
 		if (!named) continue;
-		const absolute = resolve(cwd, named);
+		const absolute = resolveToolPath(named, cwd);
 		// The denylist sees the resolved path, and the published path has
 		// to fit the same bound the reader applies: a path that only fits
 		// before resolution would make the registration invalid on the

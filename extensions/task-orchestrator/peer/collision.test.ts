@@ -188,6 +188,45 @@ describe("collision guard", () => {
 		expect(log?.writes ?? []).toEqual([]);
 	});
 
+	test("a denied path stays denied when the tool spelled it with an at-prefix", async () => {
+		// The SDK's file tools strip a leading `@` before they write, so
+		// `@.config/gh/hosts.yml` is written to `.config/gh/hosts.yml` -
+		// the GitHub CLI token file. The guard used to resolve the raw
+		// spelling, so the `@` became a path segment and the denylist,
+		// which matches on segments, no longer matched. The path of a
+		// secret file then reached the shared write log.
+		const { a, b } = await twoSessions("collision-alias-deny-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "@.config/gh/hosts.yml");
+		guardB.onToolCall("write", "c2", "@.config/gh/hosts.yml");
+
+		expect(warnings).toEqual([]);
+		const logPath = a.registry.paths.writeLogPathFor(a.registry.self.instanceId);
+		const log = readWriteLog(logPath);
+		expect(log?.writes ?? []).toEqual([]);
+	});
+
+	test("a collision is seen when the two sessions spelled the file differently", async () => {
+		// One session writes `app.ts`, the other `@app.ts`. The SDK
+		// strips the `@`, so both write the same file - and the guard
+		// used to watch two different paths, so it saw no collision.
+		const { a, b } = await twoSessions("collision-alias-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		write(guardA, "c1", "app.ts");
+		guardB.onToolCall("write", "c2", "@app.ts");
+
+		expect(warnings.length).toBe(1);
+		expect(warnings[0]).toContain("app.ts");
+	});
+
 	test("a disabled guard writes no log and warns nobody", async () => {
 		const { a, b } = await twoSessions("collision-off-", "/tmp");
 		const at = Date.now();
