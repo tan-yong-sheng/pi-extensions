@@ -164,10 +164,9 @@ addressing and a reply-scoped inbox, so it lands first.
 23. As a session whose wait timed out, I want the matching messages that were
     never delivered to be listed as still in flight, so that a lost message
     is visible as lost rather than as silence.
-24. As a session whose wait timed out, I want a matching message that had
-    arrived but was still queued for delivery to be reported as arrived rather
-    than as lost, so that a timeout does not hide an answer that was already
-    there.
+24. As a session whose wait is holding a matching reply that had arrived but
+    was still queued for delivery, I want the wait to return that reply
+    immediately rather than time out on an answer that was already there.
 25. As a session that is interrupted while waiting, I want the wait to end
     and report that it was interrupted, so that an aborted turn does not leave
     me blocked.
@@ -265,10 +264,9 @@ addressing and a reply-scoped inbox, so it lands first.
     on.
   - A caller-supplied id that is already in use by one of this session's
     questions is refused. The id must be unique across the session's live
-    outbox rows and across the ids this session has already used, which the
-    durable transcript records, so that a match identifies exactly one
-    question and an answer to one question cannot satisfy the wait for
-    another.
+    outbox rows and across the ids the durable transcript records, so that a
+    match identifies exactly one question and an answer to one question
+    cannot satisfy the wait for another.
   - A caller who supplies no id gets none. The one-way send contract is
     unchanged and no id is minted on its behalf: a send carries a correlation
     id only when the caller supplies one, or asks the tool to mint one.
@@ -329,7 +327,7 @@ addressing and a reply-scoped inbox, so it lands first.
 
 ### The wait matches where the reply is
 
-A reply has two possible lives, and the wait reads both.
+A reply has three sources it can be found in, and the wait reads all three.
 
 - **A reply that arrives during the wait** is matched from the inbound
   delivery event. The delivery path emits, per delivered frame, the sender,
@@ -342,12 +340,15 @@ A reply has two possible lives, and the wait reads both.
   session transcript, which is durable and survives delivery confirmation.
 - **A reply that arrived but is still queued for delivery** is visible in the
   receiver's inbound ledger record, which keeps the delivered details
-  including the correlation id. It is therefore matched there as well, and
-  the wait reports it as arrived rather than as lost.
+  including the correlation id. It is matched there as well, and a matching
+  queued reply satisfies the wait just as a delivered one does: the wait
+  returns it immediately and does not wait out its timeout on a message it
+  has already found.
 
 So the match rule is one rule applied to three sources: a candidate matches
 when its sender is the target peer and, when the wait names a correlation id,
-its correlation id equals that id.
+its correlation id equals that id and the message arrived at or after the
+question was sent.
 
 ### The wait subscribes before it scans
 
@@ -366,9 +367,17 @@ its correlation id equals that id.
 
 ### The wait anchors on the question, not on the whole history
 
-- When the wait names a correlation id, the match is that id, and there is no
-  lower bound to apply: the id is unique among this session's live
-  questions by construction.
+- When the wait names a correlation id, the match is that id and the message
+  must also have arrived at or after the question was sent, using the
+  question's send time from the outbox row. The id is unique by construction
+  (see the minting rule), so the lower bound is a second guard: it keeps an
+  id that was somehow reused after its row was delivered from matching the
+  earlier question's reply.
+- When the question's outbox row is no longer retained, there is no send
+  time to bound on. The wait then falls back to the wait start as its lower
+  bound, the same as a no-correlation wait, and says so in its result, so a
+  caller whose row has aged out knows a reply delivered before the wait will
+  not be matched.
 - When the wait names no correlation id, the match is any message from the
   target peer **that arrived at or after the wait started**. Messages the
   peer sent earlier are excluded from the match and from the further-reply
@@ -384,8 +393,8 @@ its correlation id equals that id.
 - On a timeout, the wait returns the target's last observed phase and its
   published intent (label and touched paths, as published by the peer
   intent), plus the matching messages that were never delivered. A matching
-  message that had arrived but was still queued is reported as arrived, not
-  as lost.
+  message that had arrived but was still queued would have satisfied the
+  wait, so it never appears as a timeout hint.
 - On an abort, the wait returns that it was interrupted and the same
   in-flight hint. It does not cancel the peer's message.
 - The wait does not consume the reply. The reply stays in the session
@@ -455,8 +464,9 @@ its correlation id equals that id.
   match; a different correlation id does not match; a different sender does
   not match; a candidate with no correlation id matches only a wait that
   names none; a candidate older than the wait start is excluded from a
-  no-correlation wait; a malformed correlation id is refused by the
-  parameter check.
+  no-correlation wait; a candidate with the right id but older than the
+  question's send time is excluded; a malformed correlation id is refused by
+  the parameter check.
 - **Wire**: the frame encoder and validators accept a message frame that
   carries a valid correlation id, accept one that does not, and refuse one
   whose correlation id contains a control character, a newline, or is the
@@ -478,12 +488,14 @@ its correlation id equals that id.
   the same id does not satisfy peer A's wait; a wait that starts after the
   answer was delivered still finds it; a reply that arrives while the wait is
   blocked is matched from the delivery event even though it has not yet
-  become a transcript entry; a wait with an expired timeout returns the
-  target's last observed state, reports an arrived-but-queued match as
-  arrived, and lists a never-delivered match as in flight; a wait for a
+  become a transcript entry; a wait whose matching reply is queued but not
+  yet delivered returns that reply immediately instead of timing out; a wait
+  with an expired timeout returns the target's last observed state and lists
+  a never-delivered match as in flight; a wait for a
   target that is not live refuses immediately; a wait on an ambiguous target
   refuses and names each candidate's branch and working directory; a wait
-  on a subagent target refuses by name rather than blocking.
+  on a subagent target refuses by name rather than blocking; a wait whose
+  question row has aged out falls back to the wait start and says so.
 - **Tool surface**: the parameter checks for the new action and its
   parameters are tested in the existing pure parameter module, so the tool
   body stays free of checks.
@@ -521,9 +533,9 @@ its correlation id equals that id.
 - The diagnosis also warns that the wait must not anchor on a run-finished
   event: a peer may end a turn without replying, may be compacted, or may
   have queued follow-ups. A reply is a delivered message, not a lifecycle
-  event, so this spec anchors on the delivery event and the transcript only.
-  The target's phase is reported as context on a timeout, never used as the
-  match condition.
+  event, so this spec anchors on the delivery event, the transcript, and the
+  inbound ledger record, and never on a lifecycle event. The target's phase
+  is reported as context on a timeout, never used as the match condition.
 - The transcript is the durable record, but it is not the only record. A
   steering delivery becomes a transcript entry only when the agent loop
   drains it, so a wait that blocks on the agent loop cannot rely on the
