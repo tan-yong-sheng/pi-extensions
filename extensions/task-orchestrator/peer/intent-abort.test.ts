@@ -160,6 +160,35 @@ describe("intent abort", () => {
 		expect(calls).toEqual(["setIntent", "setIntent"]);
 	});
 
+	test("the work and the retractions go out in the order the turns happened", () => {
+		const { service, published, aborts, calls, turns } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// Three turns happen with the service down, so all of them wait:
+		// the first publishes, the second is cut off, the third publishes.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("First work"));
+		wiring.onAgentSettled(false);
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/cut.ts" }, false);
+		wiring.onAgentSettled(true);
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Third work"));
+		wiring.onAgentSettled(false);
+		// The service comes up. The queue is one queue: the retraction of
+		// the cut-off turn goes between the two intents, because the peer
+		// must read the session's work as it happened. A retraction that
+		// went last would undo the third turn's work on its way past.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
+		expect(calls).toEqual(["setIntent", "abortIntent", "setIntent"]);
+		expect(turns).toEqual([1, 2, 3]);
+		expect(published.map((entry) => entry.label)).toEqual(["First work", "Third work"]);
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(2);
+	});
+
 	test("an aborted turn's retraction goes after the older work that waited", () => {
 		const { service, published, aborts, calls } = recorder();
 		let ready = false;

@@ -292,4 +292,24 @@ describe("the intent's path window", () => {
 		expect(aborts.all[1].turn).toBe(2);
 		expect(aborts.all[1].paths).toEqual(["/tmp/work/c.ts"]);
 	});
+
+	test("an aborted turn's files survive a full window", () => {
+		const { service, published, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// Twenty files, so the window is full.
+		for (let i = 0; i < 20; i++) wiring.onToolResult("read", { path: `/tmp/work/f${i}.ts` }, false);
+		// The turn is cut off. The file it was working on must survive:
+		// the tools ran, so the work they did is this session's work.
+		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
+		wiring.onAgentSettled(true);
+		// The handover is what carries the file: the window the store
+		// keeps is moved by the aborted turn's own files, and the file
+		// in hand leads them.
+		expect(aborts.count).toBe(1);
+		expect(aborts.paths).toContain("/tmp/work/current.ts");
+		const last = published[published.length - 1];
+		// The newest paths come first: the file in hand leads.
+		expect(last.paths?.[0]).toBe("/tmp/work/current.ts");
+	});
 });

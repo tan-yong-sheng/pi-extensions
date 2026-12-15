@@ -124,6 +124,13 @@ now with the aborted turn's files in it. A *move* is a publication, not
 a retraction, so it goes to the peer through the same path an intent
 does and it is ordered with the other work by the turn it belongs to.
 
+A window that moves without a label standing is not a *move*. There is
+no intent to move, so the peer has nothing to read yet, and the files
+stay in the window until a turn publishes a label that carries them.
+A window change is published on its own only when the peer already
+knows the label: the peer is told about the new window because it is
+still reading the same work under that label.
+
 ## Consequences
 
 - A peer sees what the other sessions are working on without asking.
