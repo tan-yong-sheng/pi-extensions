@@ -10,7 +10,8 @@
 // own resolver and requires the same answers.
 
 import { describe, expect, test } from "bun:test";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -88,6 +89,31 @@ describe("the tool path mirror", () => {
 	test("a leading at-prefix names the file the tool writes", () => {
 		expect(resolveToolPath("@a.ts", "/work")).toBe("/work/a.ts");
 		expect(resolveToolPath("a.ts", "/work")).toBe("/work/a.ts");
+	});
+
+	test("a leading at-prefix is stripped even when the literal path exists", async () => {
+		// The SDK strips a leading `@` unconditionally - the rule does not
+		// depend on whether the literal path is there. A mirror that
+		// stripped only when the literal path was ABSENT would still pass
+		// every test that resolves against a directory where nothing
+		// exists, so the rule is pinned against a directory where the
+		// literal spelling really is a file.
+		const cwd = mkdtempSync(join(tmpdir(), "tool-path-"));
+		try {
+			// The literal spelling really is a file, so an
+			// existence-dependent strip would keep the `@` and name a
+			// different file.
+			mkdirSync(join(cwd, "@dir"));
+			writeFileSync(join(cwd, "@dir", "x.ts"), "");
+			mkdirSync(join(cwd, "dir"));
+			writeFileSync(join(cwd, "dir", "x.ts"), "");
+			expect(resolveToolPath("@dir/x.ts", cwd)).toBe(join(cwd, "dir", "x.ts"));
+			// And the SDK agrees.
+			const resolveToCwd = await sdkResolver();
+			expect(resolveToolPath("@dir/x.ts", cwd)).toBe(resolveToCwd("@dir/x.ts", cwd));
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
 	});
 
 	test("a leading tilde names the home directory", () => {
