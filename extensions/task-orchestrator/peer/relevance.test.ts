@@ -70,6 +70,19 @@ describe("relevance", () => {
 		expect(peerRelevance({ paths: ["/work/b.ts"] }, "/work", undefined, ["/work/a.ts"])).toBe(Relevance.Relevant);
 	});
 
+	test("direct compares resolved paths on both sides, not just the peer's", () => {
+		// The two sides were normalized differently - the peer's path through
+		// the resolver, mine only keyed - so on Windows, where a POSIX spelling
+		// resolves to a different file, a peer on my own file fell back to
+		// merely relevant. Both sides go through the resolver now.
+		expect(peerRelevance({ paths: ["/work/a.ts"] }, "/work", "win32", ["/work/a.ts"])).toBe(Relevance.Direct);
+		expect(
+			peerRelevance({ paths: [String.raw`C:\work\a.ts`] }, String.raw`C:\work`, "win32", [
+				String.raw`C:\work\a.ts`,
+			]),
+		).toBe(Relevance.Direct);
+	});
+
 	test("direct survives a different spelling and a case-insensitive platform", () => {
 		// The two sides are compared with the stack's own path identity, so
 		// a peer that spelled the same file another way still matches.

@@ -121,7 +121,17 @@ export function peerRelevance(
 	// the two sides are compared under one set of rules.
 	const myCwd = resolveToolPath(cwd, cwd, { platform });
 	if (!myCwd) return Relevance.Unknown;
-	const mine = new Set(selfPaths.map((path) => pathKey(path, platform)));
+	// Both sides are resolved, not just the peer's: a path I published is
+	// normalized the same way, so the comparison cannot hinge on how either
+	// side happened to spell the same file. Resolving an already-resolved
+	// path is idempotent, so this costs nothing in production and keeps the
+	// rule one rule.
+	const mine = new Set(
+		selfPaths
+			.map((path) => resolveToolPath(path, myCwd, { platform }))
+			.filter((path): path is string => path !== undefined)
+			.map((path) => pathKey(path, platform)),
+	);
 	// A published path is absolute and already resolved by the publisher,
 	// so it names one file. A path that is not absolute names no file I
 	// could compare against - and resolving it against MY cwd would
