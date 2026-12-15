@@ -1867,7 +1867,7 @@ export default function (pi: ExtensionAPI) {
 									return 0;
 								}
 							},
-							peerRows: () => loadPeerRows(peerService?.list() ?? [], () => allStatusSnapshot()),
+							peerRows: () => loadPeerRows(peerService?.list() ?? [], () => allStatusSnapshot(), process.cwd()),
 						},
 					),
 					{ overlay: true, overlayOptions: { anchor: "center", width: "90%", minWidth: 50, maxHeight: "80%", margin: 1 } },

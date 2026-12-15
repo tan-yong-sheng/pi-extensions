@@ -1,0 +1,177 @@
+// relevance.test.ts
+//
+// The relevance order for the peer overlay.
+//
+// Three things are load-bearing here and each has its own test:
+//
+//   - a peer is NEVER dropped, whatever its relevance;
+//   - "unknown" is not "unrelated", and sorts between the two;
+//   - the sort is stable, so equal relevance keeps the `startedAt` order.
+
+import { describe, expect, test } from "bun:test";
+import { pathWithin, peerRelevance, Relevance } from "./relevance.ts";
+import { buildPeerRows } from "./peer-rows.ts";
+import type { PublicPeer } from "./protocol.ts";
+
+/** A live peer as the registry hands it over. */
+function peer(overrides: Partial<PublicPeer> = {}): PublicPeer {
+	return {
+		version: 2,
+		protocol: 2,
+		id: "peer-1",
+		instanceId: "inst-1",
+		name: "worker",
+		cwd: "/tmp/worker",
+		pid: 4242,
+		startedAt: 1_700_000_000_000,
+		updatedAt: 1_700_000_000_000,
+		status: "busy",
+		inbound: "accept",
+		socketPath: "/tmp/peer.sock",
+		ref: "a1b2",
+		...overrides,
+	};
+}
+
+/** The refs of the rows, in order - the thing the overlay shows. */
+function refs(rows: { ref: string }[]): string[] {
+	return rows.map((row) => row.ref);
+}
+
+describe("relevance", () => {
+	test("a peer whose intent names a path inside my cwd is relevant", () => {
+		expect(peerRelevance({ paths: ["/work/app.ts"] }, "/work")).toBe(Relevance.Relevant);
+	});
+
+	test("a peer whose intent names a path outside my cwd is unrelated", () => {
+		expect(peerRelevance({ paths: ["/elsewhere/app.ts"] }, "/work")).toBe(Relevance.Unrelated);
+	});
+
+	test("a peer that published no intent is unknown, not unrelated", () => {
+		expect(peerRelevance(undefined, "/work")).toBe(Relevance.Unknown);
+	});
+
+	test("a peer that named only a label is unknown, not unrelated", () => {
+		expect(peerRelevance({}, "/work")).toBe(Relevance.Unknown);
+	});
+
+	test("without a cwd there is nothing to compare, so every peer is unknown", () => {
+		expect(peerRelevance({ paths: ["/work/app.ts"] }, undefined)).toBe(Relevance.Unknown);
+	});
+
+	test("a peer that named some paths and one of them is mine is relevant", () => {
+		expect(peerRelevance({ paths: ["/elsewhere/a.ts", "/work/b.ts"] }, "/work")).toBe(Relevance.Relevant);
+	});
+
+	test("a path inside a sibling directory is not inside my cwd", () => {
+		// `/work/app-2` shares a string prefix with `/work/app`, but it is
+		// a different directory. A string-prefix containment check would
+		// call this relevant.
+		expect(peerRelevance({ paths: ["/work/app-2/a.ts"] }, "/work/app")).toBe(Relevance.Unrelated);
+	});
+
+	test("containment is by segment, not by string prefix", () => {
+		expect(pathWithin("/work/app", "/work/app/a.ts")).toBe(true);
+		expect(pathWithin("/work/app", "/work/app")).toBe(true);
+		expect(pathWithin("/work/app", "/work/app-2/a.ts")).toBe(false);
+		expect(pathWithin("/work/app", "/work")).toBe(false);
+	});
+
+	test("containment compares case-insensitively where the platform does", () => {
+		expect(pathWithin("/work/app", "/WORK/APP/a.ts", "win32")).toBe(true);
+		expect(pathWithin("/work/app", "/WORK/APP/a.ts", "darwin")).toBe(true);
+		expect(pathWithin("/work/app", "/WORK/APP/a.ts", "linux")).toBe(false);
+	});
+});
+
+describe("the peer rows in relevance order", () => {
+	test("a relevant peer comes first", () => {
+		// The relevant peer has the LATER ref, so a sort that did not put
+		// relevance first would leave it second.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-unr", startedAt: 3, intent: { label: "elsewhere", paths: ["/other/a.ts"], at: 1 } }),
+				peer({ ref: "z-rel", startedAt: 2, intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+		);
+		expect(refs(rows)).toEqual(["z-rel", "a-unr"]);
+	});
+
+	test("a relevant peer outranks an unknown one", () => {
+		// The UNKNOWN peer has the EARLIER ref, so a tier order that put
+		// unknown on a par with relevant - or above it - would keep the
+		// unknown peer first.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-unk" }),
+				peer({ ref: "z-rel", intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+		);
+		expect(refs(rows)).toEqual(["z-rel", "a-unk"]);
+	});
+
+	test("every peer keeps its row, whatever its relevance", () => {
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "rel", intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+				peer({ ref: "unk" }),
+				peer({ ref: "unr", intent: { label: "theirs", paths: ["/other/a.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+		);
+		expect(refs(rows).sort()).toEqual(["rel", "unk", "unr"]);
+		expect(rows).toHaveLength(3);
+	});
+
+	test("unknown sorts between relevant and unrelated", () => {
+		// The refs are chosen so the UNKNOWN peer's ref sorts LAST and the
+		// UNRELATED peer's ref sorts FIRST. A test where the accidental
+		// order happens to match the right one cannot tell a wrong tier
+		// order from the right one.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-unr", intent: { label: "theirs", paths: ["/other/a.ts"], at: 1 } }),
+				peer({ ref: "z-unk" }),
+				peer({ ref: "m-rel", intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+		);
+		expect(refs(rows)).toEqual(["m-rel", "z-unk", "a-unr"]);
+	});
+
+	test("peers of equal relevance keep the startedAt order", () => {
+		// Two unrelated peers. The NEWER session has the LATER ref, so a
+		// sort that broke the tie on the ref instead of keeping the
+		// `startedAt` order would put `older` first.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-older", startedAt: 1, intent: { label: "theirs", paths: ["/other/a.ts"], at: 1 } }),
+				peer({ ref: "z-newer", startedAt: 2, intent: { label: "theirs", paths: ["/other/b.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+		);
+		expect(refs(rows)).toEqual(["z-newer", "a-older"]);
+	});
+
+	test("without a cwd the order is the startedAt order", () => {
+		// The peer whose intent IS mine has the EARLIER ref and the LATER
+		// session, so a sort that ran without a cwd - and so reordered by
+		// relevance - would put it first. Without a cwd there is nothing
+		// to compare, so the order is the `startedAt` order.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-older", startedAt: 1, intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+				peer({ ref: "z-newer", startedAt: 2 }),
+			],
+			undefined,
+		);
+		expect(refs(rows)).toEqual(["z-newer", "a-older"]);
+	});
+});

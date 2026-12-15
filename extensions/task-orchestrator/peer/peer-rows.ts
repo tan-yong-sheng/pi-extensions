@@ -3,6 +3,7 @@ import { taskSessionIdOf } from "../model/task-state.ts";
 import { peerActivityAnnotations, managedPeerTasks } from "./activity.ts";
 import { cleanLine, type PublicPeer } from "./protocol.ts";
 import { renderedIntent } from "./intent-render.ts";
+import { compareRelevance, peerRelevance } from "./relevance.ts";
 
 /**
  * Peer rows for the /tasks overlay, assembled from the peer registry and
@@ -43,10 +44,15 @@ export interface PeerRow {
  * Load rows for the overlay: resolve the Pueue snapshot, then map. A
  * failed snapshot still yields rows without activity rather than an
  * empty section.
+ *
+ * `cwd` is MY working directory, used to order the peers by relevance.
+ * It is optional: without it there is nothing to compare against, so
+ * the rows keep the order they were built in.
  */
 export async function loadPeerRows(
 	peers: readonly PublicPeer[],
 	snapshot: () => Promise<PueueState>,
+	cwd?: string,
 ): Promise<PeerState> {
 	if (peers.length === 0) return { rows: [] };
 	let state: PueueState | undefined;
@@ -55,7 +61,7 @@ export async function loadPeerRows(
 	} catch {
 		/* daemon hiccup: render names/status/cwd, skip activity */
 	}
-	return { rows: buildPeerRows(peers, state), snapshot: state };
+	return { rows: buildPeerRows(peers, state, cwd), snapshot: state };
 }
 
 /** Rows plus the snapshot they were built from, so the overlay can answer
@@ -77,10 +83,15 @@ export function peerTasks(peer: PeerRow, snapshot: PueueState | undefined): Pueu
  * `snapshot` may be `undefined` when the Pueue probe failed — the section
  * still renders names, refs, status and cwd, just without activity. This
  * keeps a daemon hiccup from hiding the whole section.
+ *
+ * `cwd` is my working directory. When it is given, the rows are ordered
+ * by relevance: a peer whose published intent names a path inside it
+ * comes first. Without it the rows keep the `startedAt` order.
  */
 export function buildPeerRows(
 	peers: readonly PublicPeer[],
 	snapshot: PueueState | undefined,
+	cwd?: string,
 ): PeerRow[] {
 	if (peers.length === 0) return [];
 	const tasks = snapshot ? managedPeerTasks(Object.values(snapshot.tasks ?? {})) : undefined;
@@ -89,7 +100,7 @@ export function buildPeerRows(
 	// peer, so the order is stable across polls; `updatedAt` (used by the
 	// registry listing) would reshuffle rows every time a peer sends.
 	const ordered = [...peers].sort((a, b) => b.startedAt - a.startedAt || a.ref.localeCompare(b.ref));
-	return ordered.map((peer) => {
+	const rows = ordered.map((peer) => {
 		const annotation = activity.get(peer.instanceId)?.trim();
 		const intent = renderedIntent(peer.intent);
 		return {
@@ -104,4 +115,20 @@ export function buildPeerRows(
 			...(intent ? { intent } : {}),
 		};
 	});
+	// Relevance reorders the rows so the peers touching my work come
+	// first. It is a STABLE sort over the order above, and its comparator
+	// returns 0 for equal relevance, so peers of equal relevance keep the
+	// `startedAt` order and the overlay does not reshuffle on every poll.
+	//
+	// It is a reorder, never a filter: every peer keeps its row. A peer I
+	// cannot see is a peer whose collision I cannot avoid.
+	if (!cwd) return rows;
+	return rows
+		.map((row, index) => ({
+			row,
+			index,
+			relevance: peerRelevance(row.intent, cwd),
+		}))
+		.sort((a, b) => compareRelevance(a.relevance, b.relevance) || a.index - b.index)
+		.map((entry) => entry.row);
 }
