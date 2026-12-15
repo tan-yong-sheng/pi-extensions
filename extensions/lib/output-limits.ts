@@ -26,37 +26,29 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * `[31mred [0m` in the line a human is looking at. Removing the whole sequence
  * is the difference between text a terminal shows and text it obeys.
  *
- * The trailing OSC pattern catches one whose terminator never arrived: a
- * hostile or truncated input would otherwise leave `]8;;http://...` on the
- * line. It runs last, because the passes above can expose an introducer that
- * was not unterminated when first seen.
+ * Each introducer is matched in both its forms: the 7-bit ESC-prefixed one and
+ * the single-byte C1 one (0x9B for CSI, 0x9D for OSC). A peer can send either,
+ * and a pass that handled only ESC left the C1 form's parameters on the line.
  *
  * The CSI pattern follows the real grammar - parameter bytes, then
  * intermediate bytes, then a final byte - so a colon-separated colour
- * (`ESC [ 38:5:196 m`) is removed whole. A pattern that stopped at the
- * first letter would leave `[38:5:196m` on the line, and that residue is
- * printable: a caller that strips only control bytes keeps it.
+ * (`ESC [ 38:5:196 m`) and a private mode (`ESC [ ? 25 l`) are removed whole. A
+ * pattern that stopped at the first letter would leave `[38:5:196m` behind,
+ * and that residue is printable.
  *
- * It matches up to the end of the input, excluding only BEL, and stops at
- * nothing else. A malformed OSC such as `ESC ] payload ESC [` carries an ESC
- * that is not a terminator, and a pattern that stopped at that ESC would
- * remove the introducer alone and leave `]payload` on the line - the residue
- * the whole pass exists to prevent.
- *
- * An OSC ends where a real terminal ends it: at a BEL, at the string
- * terminator `ESC \`, or at an ESC that begins some other sequence. The body
- * is matched lazily and may carry an ESC, so the pass stops at the first real
- * terminator instead of running to the end of the input and taking good text
- * with it. A lazy body also keeps two adjacent OSCs from merging into one
- * match. What is left over - an OSC with no terminator at all - falls to the
- * tail.
+ * An OSC ends where a terminal ends it: at a BEL, at the string terminator
+ * `ESC \`, at the C1 terminator, or at the end of the input when none of those
+ * arrive. Its body is lazy and may carry a lone ESC, so a malformed sequence
+ * is still removed whole without a greedy scan eating the text after it. The
+ * body excludes BEL, so every scan advances at most to the next BEL - the
+ * whole pass stays linear in the input, which matters because a peer can send
+ * a megabyte and `cleanLine` strips before it truncates.
  */
 export function stripTerminalSequences(value: string): string {
 	return value
-		.replace(/\u001b\][^\u0007]*?(?:\u0007|\u001b\\)/g, "")
-		.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
-		.replace(/\u001b[()][0-9A-B]/g, "")
-		.replace(/\u001b\][^\u0007]*$/g, "");
+		.replace(/(?:\u001b\]|\u009d)[^\u0007]*?(?:\u0007|\u001b\\|\u009c|$)/g, "")
+		.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*[@-~]/g, "")
+		.replace(/\u001b[()][0-9A-B]/g, "");
 }
 
 /**

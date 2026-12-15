@@ -281,9 +281,28 @@ describe("stripTerminalSequences", () => {
 		expect(stripTerminalSequences("\u001b]8;;a\u001b\\b\u001b]9;;c\u0007d")).toBe("bd");
 	});
 
+	test("a C1 CSI and a C1 OSC are removed whole", () => {
+		// A peer can send the single-byte C1 introducer instead of ESC-prefixed
+		// ASCII. A pass written for ESC alone deleted the C1 byte and left the
+		// parameters as visible text.
+		expect(stripTerminalSequences("a\u009b31mred")).toBe("ared");
+		expect(stripTerminalSequences("a\u009d8;;url\u009cb")).toBe("ab");
+	});
+
 	test("text that only looks like a sequence is left alone", () => {
 		expect(stripTerminalSequences("a[31mred")).toBe("a[31mred");
 		expect(stripTerminalSequences("100% sure")).toBe("100% sure");
+	});
+
+	test("a megabyte of unterminated introducers is stripped in linear time", () => {
+		// Each OSC scan must advance to the next BEL or to the end, never
+		// rescan the rest of the input: cleanLine strips before it truncates,
+		// so a peer controls this length. A quadratic pass turned a 1 MB frame
+		// into a multi-second hang on every listing.
+		const hostile = "\u001b]".repeat(500_000);
+		const started = performance.now();
+		expect(stripTerminalSequences(hostile)).toBe("");
+		expect(performance.now() - started).toBeLessThan(1000);
 	});
 
 	test("text after a terminated OSC is kept", () => {
