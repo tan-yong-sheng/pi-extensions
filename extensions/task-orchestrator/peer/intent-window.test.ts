@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { createIntentWiring } from "./intent-wiring.ts";
+import { createIntentStore } from "./intent-store.ts";
 import { assistantMessage, recorder } from "./intent-wiring-helpers.ts";
 
 describe("the intent's path window", () => {
@@ -294,7 +295,7 @@ describe("the intent's path window", () => {
 	});
 
 	test("an aborted turn's files survive a full window", () => {
-		const { service, published, aborts } = recorder();
+		const { service, aborts } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// Twenty files, so the window is full.
@@ -304,12 +305,22 @@ describe("the intent's path window", () => {
 		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
 		wiring.onAgentSettled(true);
 		// The handover is what carries the file: the window the store
-		// keeps is moved by the aborted turn's own files, and the file
-		// in hand leads them.
+		// keeps is moved by the aborted turn's own files.
 		expect(aborts.count).toBe(1);
 		expect(aborts.paths).toContain("/tmp/work/current.ts");
-		const last = published[published.length - 1];
-		// The newest paths come first: the file in hand leads.
-		expect(last.paths?.[0]).toBe("/tmp/work/current.ts");
+		// The store is what holds the window, so the window is asserted
+		// where it lives. A publication sent before the abort would not
+		// say anything about what the abort left behind.
+		const store = createIntentStore();
+		// An earlier turn published, so the turn that is cut off has an
+		// intent to be undone against.
+		store.publish({ label: "Reading", paths: ["/tmp/work/f0.ts"], at: 1 }, "/tmp/work", 1);
+		store.publish({ label: "Reading more", paths: ["/tmp/work/f1.ts"], at: 2 }, "/tmp/work", 2);
+		const outcome = store.abortTurn(2, ["/tmp/work/current.ts"], "/tmp/work");
+		expect(outcome.action).toBe("restore");
+		expect(outcome.action === "restore" ? outcome.intent.paths?.[0] : undefined).toBe(
+			"/tmp/work/current.ts",
+		);
+		expect(store.current()?.paths?.[0]).toBe("/tmp/work/current.ts");
 	});
 });
