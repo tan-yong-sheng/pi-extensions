@@ -269,6 +269,18 @@ describe("stripTerminalSequences", () => {
 		expect(stripTerminalSequences("a\u001b[>0;276;0cb")).toBe("ab");
 	});
 
+	test("every charset designation is removed whole", () => {
+		// G0 through G3 are designated by `( ) * +` and the 96-character sets by
+		// `- . /`. A pattern covering only `(` and `)` left `*B` on the line.
+		expect(stripTerminalSequences("a\u001b(Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b)Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b*Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b+Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b-Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b.Bb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b/Bb")).toBe("ab");
+	});
+
 	test("an OSC carrying a lone ESC ends at its real terminator", () => {
 		// The lone ESC is body, not a terminator: running to the end of the
 		// input on the first ESC ate the text that came after the sequence.

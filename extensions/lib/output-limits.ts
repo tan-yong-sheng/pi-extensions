@@ -43,12 +43,16 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * body excludes BEL, so every scan advances at most to the next BEL - the
  * whole pass stays linear in the input, which matters because a peer can send
  * a megabyte and `cleanLine` strips before it truncates.
+ *
+ * A charset designation is `ESC` then one of `( ) * + - . /` then a final
+ * byte. The whole set is matched, not just the `(` and `)` that name G0 and G1:
+ * a peer that sends `ESC * B` would otherwise leave `*B` on the line.
  */
 export function stripTerminalSequences(value: string): string {
 	return value
 		.replace(/(?:\u001b\]|\u009d)[^\u0007]*?(?:\u0007|\u001b\\|\u009c|$)/g, "")
 		.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*[@-~]/g, "")
-		.replace(/\u001b[()][0-9A-B]/g, "");
+		.replace(/\u001b[\x28-\x2B\x2D-\x2F][0-~]/g, "");
 }
 
 /**
