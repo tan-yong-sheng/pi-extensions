@@ -109,7 +109,7 @@ export type PublicPeer = Omit<Peer, "token"> & { ref: string; git?: GitContext |
  * it touched, and when the label was taken (ADR-0017).
  *
  * A label and a path are the only things that cross: never a command, an
- * environment value, or a prompt body (ADR-0013). Optional, so a
+ * environment value, or a prompt body (ADR-0017). Optional, so a
  * registration written by a build without it still reads as valid. */
 export type PeerIntent = {
 	/** One short line describing the current work. */
