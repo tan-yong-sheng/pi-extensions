@@ -64,6 +64,12 @@ describe("validIntent", () => {
 		expect(validIntent({ label: "work", at: -1 })).toBe(false);
 	});
 
+	test("rejects a relative path", () => {
+		// The published paths are absolute (ADR-0017): a relative one
+		// would name a different file on every reader's machine.
+		expect(validIntent({ label: "work", paths: ["a.ts"], at: 1 })).toBe(false);
+	});
+
 	test("rejects too many paths and a non-string path", () => {
 		expect(validIntent({ label: "work", paths: ["a", "b", "c", "d", "e", "f"], at: 1 })).toBe(false);
 		expect(validIntent({ label: "work", paths: [7], at: 1 })).toBe(false);
