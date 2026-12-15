@@ -108,7 +108,8 @@ addressing and a reply-scoped inbox, so it lands first.
    that the receiver cannot produce.
 6. As a sender, I want a peer that does not understand correlation ids to be
    detected before I send the question, so that the send result can say the
-   answer will never come.
+   answer will never come. This warning is for questions only; an answer
+   does not expect an answer, so it does not get one.
 7. As a sender, I want a malformed correlation id I supplied to be refused
    rather than silently replaced, so that a typo does not become an id I
    cannot wait on.
@@ -300,11 +301,14 @@ addressing and a reply-scoped inbox, so it lands first.
   the dialer and advertises the caller's own support, and the target's
   capabilities only come back in the exchange response, after the message
   was already dispatched.
-- A send carrying a correlation id, or minting one, whose target is a live
-  peer that does not advertise the support returns a result that says the
-  answer will never arrive. The message is still delivered; the sender is
-  told the truth about the reply. A one-way send carries no id and gets no
-  such warning, so its result is unchanged.
+- A send carrying a correlation id as a question (through `correlation` or
+  `mintCorrelation`), whose target is a live peer that does not advertise
+  the support, returns a result that says the answer will never arrive. The
+  message is still delivered; the sender is told the truth about the reply.
+  An answer (a send through `replyTo`) is excluded from that warning: an
+  answer does not expect an answer, so telling the sender one will never
+  arrive would be false. A one-way send carries no id and gets no warning,
+  so its result is unchanged.
 
 ### The outbox row keeps the correlation id
 
