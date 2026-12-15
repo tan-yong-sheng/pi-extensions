@@ -1508,7 +1508,9 @@ export default function (pi: ExtensionAPI) {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
 	});
 
-	pi.on("message_end", (e) => peerLifecycle.messageEnd(e.message));
+	pi.on("message_end", (e) => {
+		peerLifecycle.messageEnd(e.message);
+	});
 	pi.on("agent_start", () => peerLifecycle.agentStart());
 	pi.on("agent_settled", () => peerLifecycle.agentSettled());
 	pi.on("session_start", () => peerLifecycle.sessionStart());
@@ -1526,7 +1528,9 @@ export default function (pi: ExtensionAPI) {
 		collisionGuard.onToolExecutionEnd(event.toolName, event.toolCallId, event.isError === true);
 	});
 
-	pi.on("tool_result", (e) => peerLifecycle.toolResult(e.toolName, e.input, e.isError === true));
+	pi.on("tool_result", (e) => {
+		peerLifecycle.toolResult(e.toolName, e.input, e.isError === true);
+	});
 
 	pi.on("tool_call", async (event, ctx) => {
 		const command = executionCommand(event.toolName, event.input);
