@@ -70,6 +70,22 @@ describe("relevance", () => {
 		expect(peerRelevance({ paths: ["/work/app-2/a.ts"] }, "/work/app")).toBe(Relevance.Unrelated);
 	});
 
+	test("a relative path names no file, so it is unknown rather than relevant", () => {
+		// A published path is always absolute, so this state cannot reach
+		// the comparator in production. But if it ever did, resolving it
+		// against MY cwd would invent a match: a peer working in another
+		// directory that published "app.ts" would look like it was working
+		// on my "app.ts".
+		expect(peerRelevance({ paths: ["app.ts"] }, "/work")).toBe(Relevance.Unknown);
+		expect(peerRelevance({ paths: ["app.ts"] }, "/work", "win32")).toBe(Relevance.Unknown);
+	});
+
+	test("a relative path beside an absolute one does not decide the tier", () => {
+		// The absolute path decides: it is outside my cwd, so the peer is
+		// unrelated. The relative one must not turn it into a match.
+		expect(peerRelevance({ paths: ["app.ts", "/other/a.ts"] }, "/work")).toBe(Relevance.Unrelated);
+	});
+
 	test("containment is by segment, not by string prefix", () => {
 		expect(pathWithin("/work/app", "/work/app/a.ts")).toBe(true);
 		expect(pathWithin("/work/app", "/work/app")).toBe(true);

@@ -30,6 +30,7 @@
 // not two spellings of one file. Containment is by SEGMENT, never by
 // string prefix: `/work/app-2` is not inside `/work/app`.
 
+import { isAbsolute, posix, win32 } from "node:path";
 import { pathKey } from "./intent.ts";
 import { resolveToolPath } from "./tool-path.ts";
 
@@ -89,10 +90,21 @@ export function peerRelevance(
 	if (!cwd) return Relevance.Unknown;
 	const paths = intent?.paths ?? [];
 	if (paths.length === 0) return Relevance.Unknown;
+	const pathsApi = platform === "win32" ? win32 : posix;
+	// A published path is absolute and already resolved by the publisher,
+	// so it names one file. A path that is not absolute names no file I
+	// could compare against - and resolving it against MY cwd would
+	// invent a match: a peer working in another directory that published
+	// "app.ts" would look like it was working on my "app.ts".
+	let comparable = 0;
 	for (const path of paths) {
+		if (!pathsApi.isAbsolute(path)) continue;
+		comparable++;
 		const resolved = resolveToolPath(path, cwd, { platform });
 		if (resolved && pathWithin(cwd, resolved, platform)) return Relevance.Relevant;
 	}
+	// No comparable path means I cannot say the peer is elsewhere either.
+	if (comparable === 0) return Relevance.Unknown;
 	return Relevance.Unrelated;
 }
 
