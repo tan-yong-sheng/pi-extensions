@@ -244,5 +244,33 @@ describe("the peer lifecycle", () => {
 		const last = intents[intents.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
 	});
+
+	test("a relative path resolves against the directory the SDK runs the session in", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// The SDK can run a session against a directory other than the
+		// process's. The tool wrote into the session's directory, so the
+		// intent must name that directory's file - not the process's.
+		handlers.sessionStart({ cwd: "/project/B" });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		const last = intents[intents.length - 1];
+		expect(last.paths).toEqual(["/project/B/src/a.ts"]);
+	});
+
+	test("the process's directory is the base until the SDK says otherwise", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// A session that has not reported its directory yet resolves
+		// against the process's, so the intent is never relative.
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		const last = intents[intents.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/src/a.ts"]);
+	});
 });
 

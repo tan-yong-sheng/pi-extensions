@@ -19,9 +19,23 @@ describe("intent wiring", () => {
 		// publication has a label to carry.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		expect(published).toHaveLength(1);
-		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
+		// The label went out when the message ended, and the path with
+		// the tool that touched the file.
+		expect(published).toHaveLength(2);
 		expect(published[0].label).toBe("Reading the registry");
+		expect(published[1].paths).toEqual(["/tmp/work/a.ts"]);
+		expect(published[1].label).toBe("Reading the registry");
+	});
+
+	test("the label goes out when the message ends, not at the next file tool", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// The assistant describes new work. A peer must read it now: a
+		// turn that then runs only a command would otherwise leave the
+		// peer on the previous turn's label until this one settles.
+		wiring.onMessageEnd(assistantMessage("Writing the fix"));
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Writing the fix");
 	});
 
 	test("a turn with no label yet publishes nothing while it runs", () => {
@@ -71,7 +85,11 @@ describe("intent wiring", () => {
 		wiring.onMessageEnd(assistantMessage("Old work"));
 		wiring.onAgentStart();
 		wiring.onAgentSettled(false);
-		expect(published).toEqual([]);
+		// The label was published while the turn ran, and the turn that
+		// followed said nothing, so the peer keeps that label: the
+		// session is still doing that work.
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Old work");
 	});
 
 	test("an aborted turn publishes no intent", () => {
@@ -131,10 +149,13 @@ describe("intent wiring", () => {
 		// publication has a label to carry and really goes out.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		// The live publication is on the wire. Without it there is nothing
-		// to retract, and this test would pass whatever the code did.
-		expect(published).toHaveLength(1);
+		// The live publications are on the wire: the label when the
+		// message ended, the path when the tool touched the file.
+		// Without them there is nothing to retract, and this test would
+		// pass whatever the code did.
+		expect(published.length).toBeGreaterThan(0);
 		expect(published[0].label).toBe("Reading the registry");
+		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The turn is cut off. The peer must be put right.
 		wiring.onAgentSettled(true);
 		expect(aborts.count).toBe(1);
@@ -317,7 +338,10 @@ describe("intent wiring", () => {
 		// The service comes up. Both turns' work is published.
 		ready = true;
 		wiring.onAgentStart();
-		wiring.onMessageEnd(assistantMessage("Writing"));
+		wiring.onMessageEnd(assistantMessage("Reading the registry again"));
+		// The work that waited for the service is published when the
+		// service comes up, and then this turn's label goes out.
+		expect(published.length).toBeGreaterThan(0);
 		const labels = published.map((entry) => entry.label);
 		expect(labels).toContain("Reading the registry");
 		expect(labels).toContain("Reading it again");

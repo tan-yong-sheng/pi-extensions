@@ -269,7 +269,19 @@ export function createIntentWiring(options: {
 			// The label is known before the turn settles, so a live update
 			// can carry it instead of a placeholder.
 			liveLabel = label;
+			// The older work that waited for the service goes first: it
+			// came before this turn's, and a peer must not lose it.
 			flushPending();
+			// The label goes out now, not at the next file tool. A turn
+			// that describes new work and then runs only a command would
+			// otherwise leave the peer reading the previous turn's label
+			// until this one settles.
+			//
+			// Without a service the intent waits, the way it waits at
+			// settlement: the work is not lost, it is published when the
+			// service comes up.
+			if (!options.getService()) return;
+			publish(label, turnPaths);
 		},
 		onAgentStart() {
 			turn += 1;
