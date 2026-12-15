@@ -215,8 +215,17 @@ describe("the intent store and a turn that was cut off", () => {
 		);
 		expect(outcome.action).toBe("restore");
 		const paths = outcome.action === "restore" ? outcome.intent.paths : undefined;
-		expect(paths).toContain("/tmp/n5.ts");
-		expect(paths).not.toContain("/tmp/n0.ts");
+		// The exact window, in order: the newest file first, and only as
+		// many as the window holds. A set-membership assertion would pass
+		// on a window in the wrong order, or on one that kept a file the
+		// window had no room for.
+		expect(paths).toEqual([
+			"/tmp/n5.ts",
+			"/tmp/n4.ts",
+			"/tmp/n3.ts",
+			"/tmp/n2.ts",
+			"/tmp/n1.ts",
+		]);
 	});
 
 	test("an aborted turn that published nothing still moves the window", () => {

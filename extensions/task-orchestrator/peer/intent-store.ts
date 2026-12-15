@@ -39,7 +39,8 @@ export type AbortOutcome =
 	 * files joined it, and the peer has to be told about the move. */
 	| { action: "move"; intent: PeerIntent }
 	/** The registration stands: the turn published nothing the store
-	 * knows of, and nothing moved. */
+	 * knows of and nothing moved, or the intent the peer already shows
+	 * is the one the turn would be restored to. */
 	| { action: "keep" };
 
 /** What the store hands back to the peer service. */

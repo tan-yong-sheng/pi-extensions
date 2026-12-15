@@ -17,7 +17,7 @@ export type Published = { label: string; paths?: string[]; at: number };
 /** The aborts the wiring asked for.
  *
  * Every abort is recorded, so a test can check each one and that each
- * names its own turn. `count`, `turn` and `paths` describe the last
+ * names its own turn. `turn` and `paths` describe the last
  * abort, which is what a single-abort test reads. */
 export type Aborts = {
 	/** Every abort, in order. */

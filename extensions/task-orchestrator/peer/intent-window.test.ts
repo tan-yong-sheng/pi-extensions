@@ -277,12 +277,19 @@ describe("the intent's path window", () => {
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
 		wiring.onAgentSettled(true);
+		// A second turn is cut off too. The old shape kept only the last
+		// abort's turn and paths, so the second abort silently
+		// overwrote the first and the first went unchecked.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading again"));
+		wiring.onToolResult("read", { path: "/tmp/work/c.ts" }, false);
+		wiring.onAgentSettled(true);
 		// Every abort is recorded, so a test can check each one and that
-		// each names its own turn. The old shape kept only the last
-		// abort's turn and paths, so a second abort silently overwrote
-		// the first and the first went unchecked.
-		expect(aborts.all).toHaveLength(1);
+		// each names its own turn.
+		expect(aborts.all).toHaveLength(2);
 		expect(aborts.all[0].turn).toBe(1);
 		expect(aborts.all[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+		expect(aborts.all[1].turn).toBe(2);
+		expect(aborts.all[1].paths).toEqual(["/tmp/work/c.ts"]);
 	});
 });
