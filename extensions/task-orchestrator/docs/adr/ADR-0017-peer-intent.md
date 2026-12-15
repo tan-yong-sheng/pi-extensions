@@ -73,6 +73,27 @@ writing side. The field is optional, so a registration written by a
 build without it still reads as valid — the wire version, the
 registration protocol and the capability string are unchanged.
 
+**An aborted turn publishes no intent.** A turn that was cut off — the
+model stopped mid-sentence — did not finish its work, and its message
+was cut off with it. The label it would have published describes work
+that never completed, so it is not published. The files stay: a tool
+that ran really did touch its file, so that work is this session's work
+and the file remains in the window.
+
+The live publication is retracted. The assistant's first line reaches
+the peer *during* the turn, before the turn settles, so a cut-off turn
+has already put its label on the peer's registration. The retraction
+restores what the peer saw before the turn: the store remembers the
+label and the path window at the start of the turn, puts them back, and
+re-adds the files the aborted turn's tools really touched. The snapshot
+lives in the store, not in the wiring, because by the time the turn is
+known to have been cut off the wiring's own state no longer says what
+the peer saw.
+
+A turn that was cut off leaves an earlier turn's waiting intent alone.
+Each pending intent remembers the turn it came from, so the abort takes
+only its own.
+
 ## Consequences
 
 - A peer sees what the other sessions are working on without asking.
@@ -84,3 +105,6 @@ registration protocol and the capability string are unchanged.
   registration written by a build with it, and vice versa. The wire
   version, the registration protocol and the capability string are
   unchanged.
+- A peer never reads a cut-off turn's label as this session's
+  description of its work: the aborted turn publishes none, and the
+  live one is retracted.
