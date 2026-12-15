@@ -46,14 +46,16 @@ export interface PeerRow {
  * failed snapshot still yields rows without activity rather than an
  * empty section.
  *
- * `cwd` is MY working directory, used to order the peers by relevance.
- * It is optional: without it there is nothing to compare against, so
- * the rows keep the order they were built in.
+ * `cwd` is MY working directory and `selfPaths` are the files I am
+ * working on, used to order the peers by relevance. Both are optional:
+ * without them there is nothing to compare against, so the rows keep the
+ * order they were built in.
  */
 export async function loadPeerRows(
 	peers: readonly PublicPeer[],
 	snapshot: () => Promise<PueueState>,
 	cwd?: string,
+	selfPaths?: readonly string[],
 ): Promise<PeerState> {
 	if (peers.length === 0) return { rows: [] };
 	let state: PueueState | undefined;
@@ -62,7 +64,7 @@ export async function loadPeerRows(
 	} catch {
 		/* daemon hiccup: render names/status/cwd, skip activity */
 	}
-	return { rows: buildPeerRows(peers, state, cwd), snapshot: state };
+	return { rows: buildPeerRows(peers, state, cwd, selfPaths), snapshot: state };
 }
 
 /** Rows plus the snapshot they were built from, so the overlay can answer
@@ -85,14 +87,16 @@ export function peerTasks(peer: PeerRow, snapshot: PueueState | undefined): Pueu
  * still renders names, refs, status and cwd, just without activity. This
  * keeps a daemon hiccup from hiding the whole section.
  *
- * `cwd` is my working directory. When it is given, the rows are ordered
- * by relevance: a peer whose published intent names a path inside it
- * comes first. Without it the rows keep the `startedAt` order.
+ * `cwd` is my working directory and `selfPaths` are the files I am
+ * working on. When they are given, the rows are ordered by relevance: a
+ * peer touching one of my files comes first, then a peer inside my
+ * directory. Without a `cwd` the rows keep the `startedAt` order.
  */
 export function buildPeerRows(
 	peers: readonly PublicPeer[],
 	snapshot: PueueState | undefined,
 	cwd?: string,
+	selfPaths?: readonly string[],
 ): PeerRow[] {
 	if (peers.length === 0) return [];
 	const tasks = snapshot ? managedPeerTasks(Object.values(snapshot.tasks ?? {})) : undefined;
@@ -128,7 +132,7 @@ export function buildPeerRows(
 		.map((row, index) => ({
 			row,
 			index,
-			relevance: peerRelevance(row.intent, cwd),
+			relevance: peerRelevance(row.intent, cwd, process.platform, selfPaths),
 		}))
 		.sort((a, b) => compareRelevance(a.relevance, b.relevance) || a.index - b.index)
 		.map((entry) => entry.row);

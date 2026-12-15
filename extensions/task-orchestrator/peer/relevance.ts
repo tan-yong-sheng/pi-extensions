@@ -10,9 +10,11 @@
 //
 // What counts as relevant:
 //
-//   RELEVANT   - the peer's intent names a path that resolves inside my
-//                working directory. We are working in the same tree, so
-//                its edits can collide with mine.
+//   DIRECT     - the peer's intent names a path I am also working on.
+//                This is the strongest signal there is: we are editing
+//                one file, so we will collide.
+//   RELEVANT   - the peer names a path inside my working directory but
+//                not one of mine. Same tree, different file.
 //   UNKNOWN    - the peer published no intent, or an intent with no
 //                paths, or there is no working directory to compare
 //                against. Unknown is NOT unrelated: a peer that named
@@ -21,9 +23,15 @@
 //   UNRELATED  - the peer named paths and none of them resolve inside my
 //                working directory.
 //
-// The order is RELEVANT, then UNKNOWN, then UNRELATED. Unknown sits in
-// the middle on purpose: sinking it below known-unrelated would bury the
-// peers that have not reported yet, which is the opposite of helpful.
+// The order is DIRECT, RELEVANT, UNKNOWN, UNRELATED. Unknown sits above
+// known-unrelated on purpose: sinking it below would bury the peers that
+// have not reported yet, which is the opposite of helpful.
+//
+// DIRECT needs MY paths, not just my directory, so the caller that has
+// them passes them in. `peer-rows.ts` reads them from this session's own
+// published intent. Without them every peer falls back to the
+// directory comparison, which is the older and weaker answer - never a
+// wrong order, only a coarser one.
 //
 // Path identity is the stack's own: `pathKey` from `peer/intent.ts`, so
 // macOS and Windows compare case-insensitively, and `resolveToolPath`
@@ -35,14 +43,16 @@ import { isAbsolute, posix, win32 } from "node:path";
 import { pathKey } from "./intent.ts";
 import { resolveToolPath } from "./tool-path.ts";
 
-/** How relevant a peer is to my working directory. Lower sorts first. */
+/** How relevant a peer is to my work. Lower sorts first. */
 export enum Relevance {
+	/** The peer names a path I am also working on. */
+	Direct = 0,
 	/** The peer names a path inside my working directory. */
-	Relevant = 0,
+	Relevant = 1,
 	/** Nothing to compare: no intent, no paths, or no cwd. */
-	Unknown = 1,
+	Unknown = 2,
 	/** The peer names paths, and none of them are inside my cwd. */
-	Unrelated = 2,
+	Unrelated = 3,
 }
 
 /** Split a path into its segments.
@@ -77,12 +87,18 @@ export function pathWithin(
 	return true;
 }
 
-/** How relevant a peer's intent is to `cwd`.
+/** How relevant a peer's intent is to my work.
  *
  * `cwd` is MY working directory. It is resolved here rather than
  * trusted, so the comparison is against a normalized path whatever the
  * caller passed: `resolveToolPath` resolves, collapses and normalizes
  * it, and is idempotent on an already-absolute path.
+ *
+ * `selfPaths` are the paths I am working on, from this session's own
+ * published intent. They are what makes a same-file peer DIRECT; without
+ * them the best answer is the directory comparison. They are compared by
+ * `pathKey`, so a peer that spelled the same file another way still
+ * matches.
  *
  * The peer's paths are absolute already - the publisher resolved them
  * against its own cwd, and the wire contract rejects a path that is not
@@ -95,6 +111,7 @@ export function peerRelevance(
 	intent: { paths?: string[] } | undefined,
 	cwd: string | undefined,
 	platform: NodeJS.Platform = process.platform,
+	selfPaths: readonly string[] = [],
 ): Relevance {
 	if (!cwd) return Relevance.Unknown;
 	const paths = intent?.paths ?? [];
@@ -104,18 +121,25 @@ export function peerRelevance(
 	// the two sides are compared under one set of rules.
 	const myCwd = resolveToolPath(cwd, cwd, { platform });
 	if (!myCwd) return Relevance.Unknown;
+	const mine = new Set(selfPaths.map((path) => pathKey(path, platform)));
 	// A published path is absolute and already resolved by the publisher,
 	// so it names one file. A path that is not absolute names no file I
 	// could compare against - and resolving it against MY cwd would
 	// invent a match: a peer working in another directory that published
 	// "app.ts" would look like it was working on my "app.ts".
 	let comparable = 0;
+	let insideCwd = false;
 	for (const path of paths) {
 		if (!pathsApi.isAbsolute(path)) continue;
 		comparable++;
 		const resolved = resolveToolPath(path, myCwd, { platform });
-		if (resolved && pathWithin(myCwd, resolved, platform)) return Relevance.Relevant;
+		if (!resolved) continue;
+		// Same file beats same tree: the strongest collision signal wins
+		// even when another of the peer's paths is merely nearby.
+		if (mine.has(pathKey(resolved, platform))) return Relevance.Direct;
+		if (pathWithin(myCwd, resolved, platform)) insideCwd = true;
 	}
+	if (insideCwd) return Relevance.Relevant;
 	// No comparable path means I cannot say the peer is elsewhere either.
 	if (comparable === 0) return Relevance.Unknown;
 	return Relevance.Unrelated;

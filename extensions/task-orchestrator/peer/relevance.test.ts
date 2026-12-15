@@ -63,6 +63,34 @@ describe("relevance", () => {
 		expect(peerRelevance({ paths: ["/elsewhere/a.ts", "/work/b.ts"] }, "/work")).toBe(Relevance.Relevant);
 	});
 
+	test("a peer on one of my files is direct, and outranks a peer in my directory", () => {
+		// Same file is the strongest collision signal there is, so it must
+		// beat a peer that is merely in the same tree.
+		expect(peerRelevance({ paths: ["/work/a.ts"] }, "/work", undefined, ["/work/a.ts"])).toBe(Relevance.Direct);
+		expect(peerRelevance({ paths: ["/work/b.ts"] }, "/work", undefined, ["/work/a.ts"])).toBe(Relevance.Relevant);
+	});
+
+	test("direct survives a different spelling and a case-insensitive platform", () => {
+		// The two sides are compared with the stack's own path identity, so
+		// a peer that spelled the same file another way still matches.
+		expect(peerRelevance({ paths: ["/work/./a.ts"] }, "/work", undefined, ["/work/a.ts"])).toBe(Relevance.Direct);
+		expect(peerRelevance({ paths: ["/WORK/A.ts"] }, "/work", "darwin", ["/work/a.ts"])).toBe(Relevance.Direct);
+	});
+
+	test("direct wins when the peer names a merely nearby path first", () => {
+		// The loop must not stop at the first path inside my cwd: the peer's
+		// second path is one of mine, so it is direct, not merely relevant.
+		expect(peerRelevance({ paths: ["/work/b.ts", "/work/a.ts"] }, "/work", undefined, ["/work/a.ts"])).toBe(
+			Relevance.Direct,
+		);
+	});
+
+	test("without my own paths every peer falls back to the directory comparison", () => {
+		// A session that has not touched a file publishes no paths, so the
+		// order is coarser but never wrong.
+		expect(peerRelevance({ paths: ["/work/a.ts"] }, "/work", undefined, [])).toBe(Relevance.Relevant);
+	});
+
 	test("a path inside a sibling directory is not inside my cwd", () => {
 		// `/work/app-2` shares a string prefix with `/work/app`, but it is
 		// a different directory. A string-prefix containment check would
@@ -121,6 +149,23 @@ describe("relevance", () => {
 });
 
 describe("the peer rows in relevance order", () => {
+	test("a peer on my file outranks a peer in my directory", () => {
+		// Both are inside /work, so the directory comparison alone cannot
+		// separate them. Only the same-file band puts the peer I would
+		// actually collide with first - and it has the LATER ref, so a sort
+		// that ignored the band would leave it second.
+		const rows = buildPeerRows(
+			[
+				peer({ ref: "a-near", startedAt: 3, intent: { label: "nearby", paths: ["/work/b.ts"], at: 1 } }),
+				peer({ ref: "z-same", startedAt: 2, intent: { label: "mine", paths: ["/work/a.ts"], at: 1 } }),
+			],
+			undefined,
+			"/work",
+			["/work/a.ts"],
+		);
+		expect(refs(rows)).toEqual(["z-same", "a-near"]);
+	});
+
 	test("a relevant peer comes first", () => {
 		// The relevant peer has the LATER ref, so a sort that did not put
 		// relevance first would leave it second.
