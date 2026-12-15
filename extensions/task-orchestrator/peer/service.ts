@@ -35,6 +35,7 @@ import {
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication, type PeerIntent } from "./publication.ts";
 import { createPublishedReg } from "./published-reg.ts";
+import { intentSuffix } from "./intent-render.ts";
 import {
 	notifyFrame,
 	notifyInboxRow,
@@ -912,7 +913,7 @@ export function createPeerService(opts: {
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}${intentSuffix(peer.intent)}`);
 		}
 		return lines.join("\n");
 	}
