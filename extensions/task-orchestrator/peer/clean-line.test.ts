@@ -94,8 +94,11 @@ describe("cleanLine", () => {
 	});
 
 	test("the clamp applies after the sequence is stripped", () => {
-		// The stripped result is shorter than the limit, so the line is not
-		// truncated. A clamp applied before the strip would cut the text.
+		// The clamp counts what survives, so it runs last. Swapping the two
+		// would spend the budget on the sequence's parameters: this line has
+		// three printable characters, but their first three code points are
+		// `ESC [ 3`, which is not text at all.
+		expect(cleanLine("\u001b[31mabc", 3)).toBe("abc");
 		expect(cleanLine("\u001b[31mred\u001b[0m", 10)).toBe("red");
 		expect(cleanLine("abcdef", 0)).toBe("");
 	});
