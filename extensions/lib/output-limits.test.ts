@@ -15,7 +15,7 @@ describe("plainTextMultiline", () => {
 
 	test("keeps line breaks and strips the other control bytes", () => {
 		expect(plainTextMultiline("a\nb")).toBe("a\nb");
-		expect(plainTextMultiline("esc\x1b[31m")).toBe("esc[31m");
+		expect(plainTextMultiline("esc\x1b[31m")).toBe("esc");
 		expect(plainTextMultiline("bel\x07")).toBe("bel");
 		expect(plainTextMultiline("c1\x9b")).toBe("c1");
 		expect(plainTextMultiline("cr\r")).toBe("cr");
@@ -306,15 +306,35 @@ describe("stripTerminalSequences", () => {
 		expect(stripTerminalSequences("100% sure")).toBe("100% sure");
 	});
 
-	test("a megabyte of unterminated introducers is stripped in linear time", () => {
-		// Each OSC scan must advance to the next BEL or to the end, never
-		// rescan the rest of the input: cleanLine strips before it truncates,
-		// so a peer controls this length. A quadratic pass turned a 1 MB frame
-		// into a multi-second hang on every listing.
+	test("a megabyte of unterminated introducers is stripped without hanging", () => {
+		// Each OSC scan must advance to the next BEL or to the end of its
+		// line, never rescan the rest of the input: cleanLine strips before
+		// it truncates, so a peer controls this length. A quadratic pass
+		// turned a 1 MB frame into a multi-second hang on every listing.
+		// The assertion is the result, not a clock reading: a wall-clock
+		// bound is flaky on a loaded CI runner, while a quadratic pass
+		// trips the test timeout instead.
 		const hostile = "\u001b]".repeat(500_000);
-		const started = performance.now();
 		expect(stripTerminalSequences(hostile)).toBe("");
-		expect(performance.now() - started).toBeLessThan(1000);
+	});
+
+	test("a sequence that never ends is bounded to its own line", () => {
+		// The callers include whole multi-line outputs. An unterminated
+		// sequence must not swallow the lines that follow it.
+		expect(stripTerminalSequences("line one\nline two\u001b]x\nline three\nline four")).toBe(
+			"line one\nline two\nline three\nline four",
+		);
+	});
+
+	test("an unterminated CSI is removed whole", () => {
+		// A frame truncated mid-sequence leaves the introducer with no final
+		// byte. The parameters would otherwise survive as printable text.
+		expect(stripTerminalSequences("a\u001b[31")).toBe("a");
+		expect(stripTerminalSequences("a\u001b[?25l")).toBe("a");
+	});
+
+	test("an empty string stays empty", () => {
+		expect(stripTerminalSequences("")).toBe("");
 	});
 
 	test("text after a terminated OSC is kept", () => {

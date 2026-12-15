@@ -21,6 +21,14 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * Terminal escape sequences: CSI (colours, cursor movement), OSC (titles,
  * hyperlinks) and charset selects.
  *
+ * The SDK's pi-tui exports a `stripTerminalSequences` too, and
+ * `ui/message-section.ts` uses that one. This is deliberately a separate
+ * function: the SDK's version leaves the C1 introducers, the charset
+ * designations and an unterminated sequence's parameters on the line, and it
+ * lets an unterminated sequence swallow the rest of a multi-line value. The
+ * peer layer needs the stronger behaviour and must not reach into the UI
+ * layer, so the shared copy lives here.
+ *
  * A caller that strips only control bytes removes each sequence's ESC byte and
  * leaves its parameters behind, so `\u001b[31mred\u001b[0m` reads as
  * `[31mred [0m` in the line a human is looking at. Removing the whole sequence
@@ -47,12 +55,19 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * A charset designation is `ESC` then one of `( ) * + - . /` then a final
  * byte. The whole set is matched, not just the `(` and `)` that name G0 and G1:
  * a peer that sends `ESC * B` would otherwise leave `*B` on the line.
+ *
+ * The string controls are OSC (`ESC ]`) and its siblings DCS (`ESC P`), SOS
+ * (`ESC X`), PM (`ESC ^`) and APC (`ESC _`), each with a single-byte C1 form.
+ * They all carry a body up to a terminator, and a body left on the line is the
+ * same residue as a leftover CSI. Every body is bounded to one line: the
+ * callers include whole multi-line outputs, and an unterminated sequence must
+ * not swallow the lines that follow it.
  */
 export function stripTerminalSequences(value: string): string {
 	return value
-		.replace(/(?:\u001b\]|\u009d)[^\u0007]*?(?:\u0007|\u001b\\|\u009c|$)/g, "")
-		.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*[@-~]/g, "")
-		.replace(/\u001b[\x28-\x2B\x2D-\x2F][0-~]/g, "");
+		.replace(/(?:\u001b[\]PX^_]|[\u009d\u0090\u0098\u009e\u009f])[^\u0007\n]*?(?:\u0007|\u001b\\|\u009c|$)/gm, "")
+		.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*(?:[@-~]|$)/gm, "")
+		.replace(/\u001b[\x28-\x2B\x2D-\x2F](?:[0-~]|$)/gm, "");
 }
 
 /**
@@ -71,7 +86,7 @@ export function stripTerminalSequences(value: string): string {
  * not a name — it is a second line trying to be read as one.
  */
 export function plainText(value: string): string {
-	return value.replace(CONTROL_BYTES, "");
+	return stripTerminalSequences(value).replace(CONTROL_BYTES, "");
 }
 
 /**
@@ -84,7 +99,7 @@ export function plainText(value: string): string {
  * range) still has to go.
  */
 export function plainTextMultiline(value: string): string {
-	return value.replace(CONTROL_BYTES, (ch) => (ch === "\n" ? ch : ""));
+	return stripTerminalSequences(value).replace(CONTROL_BYTES, (ch) => (ch === "\n" ? ch : ""));
 }
 
 /** Parse a positive environment-configured limit with a safe fallback. */

@@ -193,9 +193,10 @@ Six changes, all at the boundary, none touching the transport:
     silently.
 29. As an agent writing a 200-code-point `summary`, including astral
     characters, the schema accepts it and the wire carries its normalized
-    form: `cleanLine` replaces control and format characters with spaces,
-    collapses and trims whitespace, then clamps by code points. A ZWJ emoji
-    sequence is therefore changed during normalization.
+    form: `cleanLine` removes terminal escape sequences whole, replaces
+    control and format characters with spaces, collapses and trims
+    whitespace, then clamps by code points. A ZWJ emoji sequence is
+    therefore changed during normalization.
 30. As an agent writing a 250-code-point summary after this change, the
     refusal is a schema error, not a wire failure or a silent truncation.
 31. As a maintainer, the schema, `messageSummary`, wire validation and the
@@ -327,7 +328,8 @@ TypeBox `maxLength` guard counts code points (`CodePointCount` in
 already counts code points, so 200 astral characters pass and 201 code
 points fail. At send time, `messageSummary` calls `cleanLine`, which replaces
 Unicode control and format characters (`Cc` and `Cf`, including ZWJ) with
-spaces, collapses whitespace, trims it, and clamps by code points. Thus the
+spaces, removes terminal escape sequences whole, collapses whitespace, trims
+it, and clamps by code points. Thus the
 wire summary is normalized, and a ZWJ emoji sequence can change. The schema
 rejects model input over the cap before send, so this normalization does not
 silently truncate an over-cap model summary. `PeerOutbox` normalizes a
