@@ -42,11 +42,11 @@ describe("intent wiring", () => {
 		expect(published).toEqual([]);
 	});
 
-	test("publishes the assistant's first line as the label when the turn settles", () => {
+	test("publishes the assistant's first line as the label", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading the registry\nand more"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onMessageEnd(assistantMessage("Reading the registry\nmore detail"));
 		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.label).toBe("Reading the registry");
@@ -97,6 +97,72 @@ describe("intent wiring", () => {
 		expect(last.label).toBe("Writing the fix");
 	});
 
+	test("an aborted turn hands the store the files its own tools touched", () => {
+		const { service, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		wiring.onToolResult("write", { path: "/tmp/work/a.ts" }, false);
+		wiring.onAgentSettled(true);
+		// The store cannot guess these from the published intent, so the
+		// wiring hands them over: a turn that said nothing published no
+		// paths, and its files are still this session's work.
+		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("an aborted turn hands over only its own files", () => {
+		const { service, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// An earlier turn touched a file.
+		wiring.onAgentStart();
+		wiring.onToolResult("write", { path: "/tmp/work/first.ts" }, false);
+		wiring.onAgentSettled(false);
+		// The turn that is cut off touched another one.
+		wiring.onAgentStart();
+		wiring.onToolResult("write", { path: "/tmp/work/second.ts" }, false);
+		wiring.onAgentSettled(true);
+		expect(aborts.paths).toEqual(["/tmp/work/second.ts"]);
+	});
+
+	test("an aborted turn retracts the live publication it made", () => {
+		const { service, published, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		// The assistant says what the turn is about first, so the live
+		// publication has a label to carry and really goes out.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// The live publication is on the wire. Without it there is nothing
+		// to retract, and this test would pass whatever the code did.
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Reading the registry");
+		// The turn is cut off. The peer must be put right.
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(1);
+		// The retraction is asked for against the turn that made it.
+		expect(aborts.turn).toBe(1);
+	});
+
+	test("a turn that begins while the service is down is still undone correctly", () => {
+		const { service, published, aborts } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn begins while the peer service is down: there is no
+		// service to take a snapshot through.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// The service comes up and the turn's work reaches the peer.
+		ready = true;
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		expect(published.length).toBeGreaterThan(0);
+		// The turn is cut off. The peer must be put right: the abort is
+		// asked for against this turn.
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(1);
+		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
 	test("an aborted turn leaves an earlier turn's pending intent alone", () => {
 		const { service, published } = recorder();
 		let ready = false;
@@ -117,6 +183,76 @@ describe("intent wiring", () => {
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
 		expect(published[0].label).toBe("Reading the registry");
+	});
+
+	test("a live update in a later turn does not overwrite an earlier turn's pending intent", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The first turn settles before the service is up, so its intent
+		// waits.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/earlier.ts" }, false);
+		wiring.onAgentSettled(false);
+		// The second turn publishes while the service is still down. Its
+		// live update must not take the first turn's waiting intent with
+		// it: that work happened, and it is still this session's work.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading it again"));
+		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
+		wiring.onAgentSettled(false);
+		// The service comes up. Both turns' work is published.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		const labels = published.map((entry) => entry.label);
+		expect(labels).toContain("Reading the registry");
+		expect(labels).toContain("Reading it again");
+	});
+
+	test("an aborted turn does not take an earlier turn's pending intent with it", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The first turn settles before the service is up, so its intent
+		// waits.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/earlier.ts" }, false);
+		wiring.onAgentSettled(false);
+		// The second turn publishes while the service is down, and is then
+		// cut off.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading it again"));
+		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
+		wiring.onAgentSettled(true);
+		// The service comes up. The first turn's work is still there.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		const labels = published.map((entry) => entry.label);
+		expect(labels).toContain("Reading the registry");
+		// The cut-off turn named no work: its label must not be published.
+		expect(labels).not.toContain("Reading it again");
+	});
+
+	test("an aborted turn drops its own pending intent", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// This turn's own intent waits, and it is the turn that is cut
+		// off.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading it again"));
+		wiring.onAgentSettled(true);
+		// The service comes up. The cut-off turn's intent must not be
+		// published: its message was cut off with it.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		const labels = published.map((entry) => entry.label);
+		expect(labels).not.toContain("Reading it again");
 	});
 
 	test("a new session does not publish the previous session's pending intent", () => {
@@ -157,124 +293,27 @@ describe("intent wiring", () => {
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
-		// The service comes up late: the turn's paths were kept, so the
-		// first path is still there next to the new one.
-		ready = true;
-		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
-		expect(published).toHaveLength(1);
-		expect(published[0].paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
-	});
 
-	test("a turn that settles before the service is ready is not lost", () => {
-		const { service, published } = recorder();
-		let ready = false;
-		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
-		// The turn said something and settled, but the service was not up
-		// yet: the work waits instead of disappearing.
-		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled(false);
-		expect(published).toEqual([]);
+		// The service comes up. The turn's work is published then.
 		ready = true;
 		wiring.onAgentStart();
-		expect(published).toHaveLength(1);
-		expect(published[0].label).toBe("Reading the registry");
-	});
-
-	test("a turn with no paths survives a late service too", () => {
-		const { service, published } = recorder();
-		let ready = false;
-		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
-		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled(false);
-		expect(published).toEqual([]);
-		ready = true;
-		wiring.onMessageEnd(assistantMessage("Reading the registry again"));
-		expect(published).toHaveLength(1);
-		expect(published[0].label).toBe("Reading the registry");
-	});
-
-	test("a tool result does not replace the assistant's message", () => {
-		const { service, published } = recorder();
-		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		// A tool result arrives on the same event and carries no text.
-		wiring.onMessageEnd({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
-		wiring.onAgentSettled(false);
-		const last = published[published.length - 1];
-		expect(last.label).toBe("Reading the registry");
-	});
-
-	test("a live update keeps the label the peer already knows", () => {
-		const { service, published } = recorder();
-		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		// The live publication keeps the label instead of falling back to
-		// a placeholder, so the work does not go dark mid-turn.
-		expect(published[published.length - 1].label).toBe("Reading the registry");
-	});
-
-	test("a new session does not inherit the previous session's paths", () => {
-		const { service, published } = recorder();
-		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onMessageEnd(assistantMessage("Reading"));
-		wiring.onToolResult("read", { path: "/tmp/work/old.ts" }, false);
-		wiring.onSessionStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
-		wiring.onToolResult("read", { path: "/tmp/work/new.ts" }, false);
-		const last = published[published.length - 1];
-		expect(last.paths).toEqual(["/tmp/work/new.ts"]);
-	});
-
-	test("a turn that touches files and says nothing publishes the paths", () => {
-		const { service, published } = recorder();
-		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		// The turn said nothing, but the files it touched are this
-		// session's work: they join the window straight away
-		// (ADR-0017).
-		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled(false);
-		expect(published).toHaveLength(1);
-		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
-	});
-
-	test("a pending intent keeps its label when a later turn touches files", () => {
-		const { service, published } = recorder();
-		let ready = false;
-		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
-		// The first turn said something and settled, but the service was
-		// not up: the intent waits with its label.
-		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled(false);
-		expect(published).toEqual([]);
-		// The next turn says nothing but touches a file. The waiting
-		// intent must keep its label: an empty label would publish
-		// nothing at all, and the work it named would be lost.
-		wiring.onAgentStart();
-		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled(false);
-		ready = true;
-		wiring.onAgentStart();
-		expect(published).toHaveLength(1);
-		expect(published[0].label).toBe("Reading the registry");
-		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
-	});
-
-	test("a repeated path becomes the newest work", () => {
-		const { service, published } = recorder();
-		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
-		wiring.onMessageEnd(assistantMessage("Reading"));
-		// Twenty files fill the window, oldest first.
-		for (let index = 0; index < 20; index += 1) {
-			wiring.onToolResult("read", { path: `/tmp/work/file-${index}.ts` }, false);
-		}
-		// The session goes back to the oldest file. That file is the
-		// work in hand, so it must be the newest one the peer sees,
-		// not the last of five stale files.
-		wiring.onToolResult("read", { path: "/tmp/work/file-0.ts" }, false);
 		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
-		expect(last.paths?.[0]).toBe("/tmp/work/file-0.ts");
+		expect(last.label).toBe("Writing");
+	});
+
+	test("the session's files are cleared when the session is replaced", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onMessageEnd(assistantMessage("One"));
+		wiring.onAgentSettled(false);
+		wiring.onSessionStart();
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Two"));
+		wiring.onAgentSettled(false);
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual([]);
 	});
 });

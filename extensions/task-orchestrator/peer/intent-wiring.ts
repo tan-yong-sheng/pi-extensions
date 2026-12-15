@@ -43,6 +43,15 @@ export type IntentWiring = {
 	onSessionStart(): void;
 };
 
+/** An intent that is waiting for the peer service to come up. */
+type PendingIntent = {
+	label: string;
+	paths: string[];
+	at: number;
+	/** The turn the intent belongs to. */
+	turn: number;
+};
+
 /**
  * Build the wiring. `getService` returns the peer service, or undefined
  * before it starts: the wiring still tracks the turn, so the intent is
@@ -53,21 +62,52 @@ export function createIntentWiring(options: {
 	cwd: () => string;
 }): IntentWiring {
 	let turnPaths: string[] = [];
+	// The files this turn's own tools touched. The session window above
+	// spans turns; this one does not. The store cannot guess the aborted
+	// turn's files from the published intent, because a turn that said
+	// nothing published no paths (ADR-0017).
+	let turnOwnPaths: string[] = [];
 	let lastMessage: unknown = null;
 	// The label the peer shows while the turn runs. It is kept separately
 	// from the message: a live update must not lose the label the previous
 	// publication carried, or the peer would see the work disappear until
 	// the turn settles.
 	let liveLabel: string | undefined;
-	// The intent of a turn that settled before the peer service was up.
-	// It waits here, and the first publication after the service comes up
-	// carries it, so the work is not lost.
+	// The intents of the turns that settled before the peer service was
+	// up. They wait here, and the first publication after the service
+	// comes up carries them, so the work is not lost.
 	//
-	// The turn it came from is remembered: an aborted turn must not leave
-	// its own intent waiting, while an earlier turn's intent is real work.
-	let pending: { label: string; paths: string[]; at: number; turn: number } | undefined;
+	// There is one entry per turn, not one slot for the session: a live
+	// update in a later turn must not overwrite an earlier turn's work,
+	// and an aborted turn must not take an earlier turn's entry with it.
+	const pending = new Map<number, PendingIntent>();
 	// The turn counter: each turn that starts gets a number.
 	let turn = 0;
+
+	/** Hand one turn's intent to the peer service, older work first.
+	 *
+	 * Without a service the intent waits for its own turn. With one, the
+	 * older turns whose work never reached the peer go first: that work
+	 * came before this turn's, and the peer must not lose it. */
+	const deliver = (entry: PendingIntent): void => {
+		const service = options.getService();
+		if (!service) {
+			pending.set(entry.turn, entry);
+			return;
+		}
+		const older = [...pending.values()]
+			.filter((waiting) => waiting.turn < entry.turn)
+			.sort((a, b) => a.turn - b.turn);
+		pending.delete(entry.turn);
+		for (const waiting of older) {
+			pending.delete(waiting.turn);
+			service.setIntent(
+				{ label: waiting.label, paths: waiting.paths, at: waiting.at },
+				waiting.turn,
+			);
+		}
+		service.setIntent({ label: entry.label, paths: entry.paths, at: entry.at }, entry.turn);
+	};
 
 	const publish = (label: string, paths: readonly string[]): void => {
 		liveLabel = label;
@@ -75,16 +115,7 @@ export function createIntentWiring(options: {
 		// (ADR-0017), and the paths are published oldest-first, so a
 		// long-running session would have the file it is working on now
 		// cut in favour of the ones it touched twenty turns ago.
-		const intent = { label, paths: [...paths].reverse(), at: Date.now() };
-		const service = options.getService();
-		if (!service) {
-			// The service is not up yet: the intent waits, and the first
-			// publication after it comes up carries it.
-			pending = { ...intent, turn };
-			return;
-		}
-		pending = undefined;
-		service.setIntent(intent);
+		deliver({ label, paths: [...paths].reverse(), at: Date.now(), turn });
 	};
 
 	/** Publish the paths a turn touched without a new label. The store
@@ -93,28 +124,18 @@ export function createIntentWiring(options: {
 	 * window moves and the peer still reads the work it already knew
 	 * about. */
 	const publishPaths = (paths: readonly string[]): void => {
-		// The label the intent that waits here already carries is kept: an
-		// empty label would replace it with an intent that publishes
-		// nothing once the service is up, and the work it named would be
-		// lost.
-		const intent = { label: pending?.label ?? "", paths: [...paths].reverse(), at: Date.now() };
-		const service = options.getService();
-		if (!service) {
-			pending = { ...intent, turn };
-			return;
-		}
-		pending = undefined;
-		service.setIntent(intent);
+		// The label the turn already has is kept: an empty label would
+		// replace it with an intent that publishes nothing once the
+		// service is up, and the work it named would be lost.
+		deliver({ label: liveLabel ?? "", paths: [...paths].reverse(), at: Date.now(), turn });
 	};
 
-	/** Publish the intent that waited for the service, if any. */
+	/** Publish the intents that waited for the service, oldest turn
+	 * first. */
 	const flushPending = (): void => {
-		const intent = pending;
-		if (!intent) return;
-		const service = options.getService();
-		if (!service) return;
-		pending = undefined;
-		service.setIntent(intent);
+		if (!options.getService()) return;
+		const waiting = [...pending.values()].sort((a, b) => a.turn - b.turn);
+		for (const entry of waiting) deliver(entry);
 	};
 
 	return {
@@ -165,6 +186,11 @@ export function createIntentWiring(options: {
 				// in hand, not the ones it left behind.
 				turnPaths.splice(repeatIndex, 1);
 				turnPaths.push(path);
+				// The turn's own files move with it, so the aborted
+				// turn's files are the ones it touched, once each.
+				const own = turnOwnPaths.findIndex((known) => pathKey(known) === pathKey(path));
+				if (own !== -1) turnOwnPaths.splice(own, 1);
+				turnOwnPaths.push(path);
 				if (liveLabel) publish(liveLabel, turnPaths);
 				else flushPending();
 				return;
@@ -176,6 +202,11 @@ export function createIntentWiring(options: {
 				turnPaths = turnPaths.slice(turnPaths.length - MAX_SESSION_PATHS + 1);
 			}
 			turnPaths.push(path);
+			// The turn's own files are remembered apart from the session
+			// window: an aborted turn has to hand the store the files its
+			// own tools touched, and the store cannot guess them from the
+			// published intent (ADR-0017).
+			turnOwnPaths.push(path);
 			// Publish now: a peer should see which files this session is
 			// working on while the turn is still running, not only once
 			// it settles.
@@ -210,20 +241,21 @@ export function createIntentWiring(options: {
 			// has not said anything yet, so a live update in it has no
 			// label to publish.
 			liveLabel = undefined;
+			// The turn's own files start empty: the files it touched are
+			// the ones its own tools named.
+			turnOwnPaths = [];
 			flushPending();
-			// The store remembers what the peer sees now, so a turn that
-			// is cut off can put the label back.
-			options.getService()?.beginIntentTurn();
 		},
 		onSessionStart() {
 			// A session replacement starts a new session, and the paths the
 			// previous one touched are not this session's work.
 			turnPaths = [];
+			turnOwnPaths = [];
 			lastMessage = null;
 			liveLabel = undefined;
-			// The pending intent belongs to the session that is over. It
+			// The pending intents belong to the session that is over. They
 			// must not reach the new session's registration.
-			pending = undefined;
+			pending.clear();
 		},
 		onAgentSettled(aborted) {
 			if (aborted) {
@@ -236,14 +268,22 @@ export function createIntentWiring(options: {
 				// the peer must be put right: the store puts the label
 				// back that the peer saw before this turn.
 				//
-				// The files the turn touched stay in the window: those
-				// tools ran, so the work they did is this session's work.
-				options.getService()?.abortIntent();
+				// The files the turn's own tools touched are handed over
+				// explicitly: the store cannot guess them from the
+				// published intent, because a turn that said nothing
+				// published no paths.
+				options.getService()?.abortIntent(turn, turnOwnPaths);
 				// A waiting intent goes only when it is this turn's own:
 				// an earlier turn's intent is real work and stays.
-				if (pending?.turn === turn) {
-					pending = undefined;
-				}
+				pending.delete(turn);
+				// An earlier turn's work that never reached the peer goes
+				// now that the service can carry it.
+				flushPending();
+				// The session's window keeps the files the cut-off turn's
+				// tools touched: those tools ran, so the work they did is
+				// this session's work (ADR-0017). Only the turn's own list
+				// is emptied: it has been handed to the store.
+				turnOwnPaths = [];
 				lastMessage = null;
 				liveLabel = undefined;
 				return;
@@ -264,17 +304,15 @@ export function createIntentWiring(options: {
 				} else {
 					flushPending();
 				}
+				turnOwnPaths = [];
 				return;
 			}
 			// The service is not up yet: the turn's intent is kept, so the
 			// first publication after it comes up still carries the work
 			// this session was doing.
-			if (!options.getService()) {
-				pending = { label: intent.label, paths: [...turnPaths].reverse(), at: intent.at, turn };
-				return;
-			}
 			publish(intent.label, turnPaths);
 			turnPaths = [];
+			turnOwnPaths = [];
 			lastMessage = null;
 			liveLabel = intent.label;
 		},

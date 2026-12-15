@@ -19,17 +19,18 @@ export type Published = { label: string; paths?: string[]; at: number };
 export function recorder(): {
 	service: PeerService;
 	published: Published[];
-	aborts: { count: number };
+	aborts: { count: number; turn: number; paths: string[] };
 } {
 	const published: Published[] = [];
-	const aborts = { count: 0 };
+	const aborts = { count: 0, turn: 0, paths: [] as string[] };
 	const service = {
 		setIntent(intent: Published | undefined) {
 			if (intent) published.push(intent);
 		},
-		beginIntentTurn() {},
-		abortIntent() {
+		abortIntent(turn: number, paths: readonly string[]) {
 			aborts.count += 1;
+			aborts.turn = turn;
+			aborts.paths = [...paths];
 		},
 	} as unknown as PeerService;
 	return { service, published, aborts };
