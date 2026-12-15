@@ -35,6 +35,7 @@ import {
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication, type PeerIntent } from "./publication.ts";
 import { createPublishedReg } from "./published-reg.ts";
+import { intentSuffix } from "./intent-render.ts";
 import {
 	notifyFrame,
 	notifyInboxRow,
@@ -899,8 +900,11 @@ export function createPeerService(opts: {
 		const rows = peers ?? list();
 		if (current) {
 			const selfRef = peerRefFor(selfPeer(), [...rows, selfPeer()]) ?? registry.self.instanceId;
+			// The self row names its own intent too: a listing where every peer
+			// but the reader's own shows what it is working on reads as if the
+			// reader had published nothing.
 			lines.push(
-				`This session: ${cleanName(current.name)} [${selfRef}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}`,
+				`This session: ${cleanName(current.name)} [${selfRef}] ${current.status} inbound=${current.inbound}${stopped ? " stopped" : ""}${shuttingDown ? " shutting-down" : ""} cwd=${cleanLine(current.cwd)}${intentSuffix(current.intent)}`,
 			);
 		}
 		if (rows.length === 0) lines.push("No other live Pi sessions in this namespace.");
@@ -912,7 +916,7 @@ export function createPeerService(opts: {
 			// A directory name may hold a newline or a control character, and
 			// this listing is one row per line, so the path is cleaned before
 			// it is shown.
-			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}`);
+			lines.push(`${peer.name} [${peer.ref}] ${peer.status} inbound=${peer.inbound} pid=${peer.pid} cwd=${cleanLine(peer.cwd)}${git}${notify}${annotation}${intentSuffix(peer.intent)}`);
 		}
 		return lines.join("\n");
 	}

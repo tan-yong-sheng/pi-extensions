@@ -243,6 +243,42 @@ describe("peer intent on the wire", () => {
 		}
 	});
 
+	test("the peer listing carries the intent on its row", async () => {
+		const dir = tempDir("peer-intent-");
+		const alpha = createPeerService({
+			agentDir: dir,
+			session: { id: "session-a", name: "alpha", cwd: "/tmp", nameExplicit: true },
+			host: host("alpha"),
+		});
+		const beta = createPeerService({
+			agentDir: dir,
+			session: { id: "session-b", name: "beta", cwd: "/tmp", nameExplicit: true },
+			host: host("beta"),
+		});
+		try {
+			await alpha.start();
+			await beta.start();
+			beta.setIntent({ label: "rewriting the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+			// The listing is the other place the intent text reaches a human,
+			// so the wiring is asserted here and not only on the helper. A
+			// service lists the *other* peers, so beta's row is what alpha sees.
+			const text = alpha.status();
+			expect(text).toContain("intent=rewriting the registry");
+			// One row, one label: the paths belong to the overlay, not here.
+			expect(text).not.toContain("/tmp/work/a.ts");
+
+			// The self row carries its own intent too, or the reader's row is
+			// the one row that looks like it published nothing.
+			alpha.setIntent({ label: "reading the registry", at: 2 }, 2);
+			expect(alpha.status()).toContain("This session:");
+			expect(alpha.status().split("\n")[0]).toContain("intent=reading the registry");
+		} finally {
+			await alpha.stop();
+			await beta.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("an unchanged intent does not rewrite the registration", async () => {
 		const dir = tempDir("peer-intent-");
 		// The write is counted, not timed: a registration rewritten in the
