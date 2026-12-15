@@ -38,11 +38,18 @@ export type CollisionHook = {
  * Two spellings are accepted, and both are real. The SDK's built-in file
  * tools name their parameter `path`, but the SDK's own renderers and this
  * repository's parsers also accept `file_path` (see
- * `model/tool-call-format.ts` and `protected-paths.ts`). A custom or MCP
- * tool that names its parameter `file_path` would otherwise have its
- * target dropped here - from the collision guard's view of the write, and
- * from the peer's intent (ADR-0017). One place reads the key, so both
- * callers see the same file. */
+ * `model/tool-call-format.ts` and `protected-paths.ts`). A `read`, `write`
+ * or `edit` call that names its parameter `file_path` would otherwise have
+ * its target dropped here - from the collision guard's view of the write,
+ * and from the peer's intent (ADR-0017). One place reads the key, so both
+ * callers see the same file.
+ *
+ * The fallback does not widen the set of tools that are watched: both
+ * callers gate on the tool name first, so a tool with another name is not
+ * watched whatever its parameter is called. The gate is on the name and
+ * not on the tool's origin, so a custom or MCP tool that happens to be
+ * called `read`, `write` or `edit` is watched too - it names a path the
+ * same way, and the peer has to know which file it is working on. */
 export function toolPath(input: unknown): string | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
 	const record = input as Record<string, unknown>;
