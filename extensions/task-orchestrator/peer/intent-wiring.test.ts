@@ -154,10 +154,25 @@ describe("intent wiring", () => {
 		// The service comes up and the turn's work reaches the peer.
 		ready = true;
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		// The cut-off turn really did publish: the peer read this label
+		// and this path. Without the publication there would be nothing
+		// for the retraction to take back, and the test would pass
+		// without ever reaching the lost-retraction case.
 		expect(published.length).toBeGreaterThan(0);
-		// The turn is cut off. The peer must be put right: the abort is
-		// asked for against this turn.
+		expect(published[published.length - 1].label).toBe("Reading the registry");
+		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
+		// The service goes down again before the turn is cut off. The
+		// retraction cannot reach the peer now, so it has to wait: the
+		// cut-off label is already on the peer's registration, and
+		// without the retraction it stays there.
+		ready = false;
 		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(0);
+		// The service comes back. The retraction goes out then, against
+		// the turn that made it.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
 		expect(aborts.count).toBe(1);
 		expect(aborts.turn).toBe(1);
 		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
@@ -233,6 +248,28 @@ describe("intent wiring", () => {
 		// The order is the point: the retraction comes last.
 		expect(calls[calls.length - 1]).toBe("abortIntent");
 		expect(calls.indexOf("setIntent")).toBeLessThan(calls.indexOf("abortIntent"));
+	});
+
+	test("a retraction that waited does not reach the session that replaced it", () => {
+		const { service, aborts } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn is cut off while the peer service is down, so its
+		// retraction waits for the service.
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/old.ts" }, false);
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(0);
+		// The session is replaced. The old session's work is over: the
+		// file it touched is not the new session's work.
+		wiring.onSessionStart();
+		// The service comes up. The retraction must not arrive now: it
+		// belongs to the session that is gone, and it would put the old
+		// session's file into the new session's window.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
+		expect(aborts.count).toBe(0);
 	});
 
 	test("an aborted turn leaves an earlier turn's pending intent alone", () => {

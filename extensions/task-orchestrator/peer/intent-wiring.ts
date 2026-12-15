@@ -293,6 +293,12 @@ export function createIntentWiring(options: {
 			// The pending intents belong to the session that is over. They
 			// must not reach the new session's registration.
 			pending.clear();
+			// The pending retractions belong to the session that is over
+			// too. A retraction that arrives in the new session would put
+			// the old session's files into the new session's window: the
+			// files the previous session touched are not this session's
+			// work.
+			pendingAborts.clear();
 		},
 		onAgentSettled(aborted) {
 			if (aborted) {
