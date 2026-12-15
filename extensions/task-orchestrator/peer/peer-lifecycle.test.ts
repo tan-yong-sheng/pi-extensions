@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { createPeerLifecycleHandlers } from "./peer-lifecycle.ts";
+import { wireRecorder } from "./intent-wiring-helpers.ts";
 import type { PeerService } from "./service.ts";
 
 /** A session context stand-in: the SDK holds the session name here. */
@@ -199,13 +200,22 @@ describe("the peer lifecycle", () => {
 	});
 
 	test("the intent follows the turn", () => {
-		const { service, intents } = serviceStub();
+		// The wire recorder goes through the real store and the real
+		// publication, so this asserts what a peer reads rather than what
+		// the lifecycle handed to the service. The rename and call-shape
+		// tests above keep the plain stub.
+		const { service, published } = wireRecorder();
 		const handlers = handlersStub(service);
 
-		handlers.toolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// A relative path, so the assertion covers the cwd resolution as
+		// well as the forwarding: the lifecycle must publish the path the
+		// tool really touched, not the spelling the call carried.
+		handlers.toolResult("read", { path: "a.ts" }, false);
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
 		handlers.agentSettled(false);
-		expect(intents.map((intent) => intent.label)).toContain("reading it");
+		const intent = published.find((entry) => entry.label === "reading it");
+		expect(intent).toBeDefined();
+		expect(intent?.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 
 	test("every handler the lifecycle needs is there", () => {
