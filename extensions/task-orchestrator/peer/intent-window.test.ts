@@ -268,4 +268,21 @@ describe("the intent's path window", () => {
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 		expect(last.paths ?? []).not.toContain("/tmp/work/b.ts");
 	});
+
+	test("the aborted turn hands over every file it touched, each one named", () => {
+		const { service, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
+		wiring.onAgentSettled(true);
+		// Every abort is recorded, so a test can check each one and that
+		// each names its own turn. The old shape kept only the last
+		// abort's turn and paths, so a second abort silently overwrote
+		// the first and the first went unchecked.
+		expect(aborts.all).toHaveLength(1);
+		expect(aborts.all[0].turn).toBe(1);
+		expect(aborts.all[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+	});
 });

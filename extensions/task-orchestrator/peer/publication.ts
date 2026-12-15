@@ -63,6 +63,15 @@ export function createPublication(options: {
 			}
 			if (outcome.action === "restore") {
 				options.publish({ intent: outcome.intent });
+				return;
+			}
+			if (outcome.action === "move") {
+				// The label stands, but the window moved: the aborted
+				// turn's own files joined it. The peer has to be told
+				// about the move, or it keeps reading the old window
+				// until the next publish.
+				options.publish({ intent: outcome.intent });
+				return;
 			}
 			// "keep": the registration stands. Writing it again would
 			// rewrite the file for nothing.
