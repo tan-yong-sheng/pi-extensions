@@ -259,9 +259,10 @@ addressing and a reply-scoped inbox, so it lands first.
   supplies, to an id the sender mints, and to an id that arrives on the
   wire.
 - The minting rule:
-  - The send action gains two optional parameters. `correlation` carries an
-    id the caller chose; `mintCorrelation` asks the tool to choose one. Both
-    are omitted for an ordinary one-way send.
+  - The send action gains three optional parameters. `correlation` carries an
+    id the caller chose; `mintCorrelation` asks the tool to choose one;
+    `replyTo` names the question the message answers. The first two are
+    omitted for an ordinary one-way send.
   - `correlation` and `mintCorrelation` together are a parameter error: the
     caller asked for two different things at once.
   - A caller-supplied id that is not a valid token is refused. It is not
@@ -299,9 +300,11 @@ addressing and a reply-scoped inbox, so it lands first.
   the dialer and advertises the caller's own support, and the target's
   capabilities only come back in the exchange response, after the message
   was already dispatched.
-- A send whose target is a live peer that does not advertise the support
-  returns a result that says the answer will never arrive. The message is
-  still delivered; the sender is told the truth about the reply.
+- A send carrying a correlation id, or minting one, whose target is a live
+  peer that does not advertise the support returns a result that says the
+  answer will never arrive. The message is still delivered; the sender is
+  told the truth about the reply. A one-way send carries no id and gets no
+  such warning, so its result is unchanged.
 
 ### The outbox row keeps the correlation id
 
@@ -437,7 +440,7 @@ further-reply count counts each reply once.
 
 ### The tool surface
 
-- The peer tool gains one action, `wait`, and the send action gains two
+- The peer tool gains one action, `wait`, and the send action gains three
   optional parameters. The action list becomes
   `send | peers | outbox | inbox | retry | cancel | resume | wait`.
 - `wait` takes:
@@ -455,8 +458,9 @@ further-reply count counts each reply once.
     report it in the result. Defaults to false.
   - `replyTo`: optional. The correlation id this message answers. It sets
     the role to `reply` and is exempt from the uniqueness check.
-- `correlation` and `replyTo` together are a parameter error: a message is a
-  question or an answer, not both.
+- `correlation` and `replyTo` together, or `mintCorrelation: true` and
+  `replyTo`, are parameter errors: a message is a question or an answer, not
+  both. A minted id belongs to a question, so it cannot answer one.
 - The parameter checks live in the existing pure parameter module, so the
   tool body holds no checks of its own.
 
@@ -490,9 +494,10 @@ further-reply count counts each reply once.
   in two sources is counted once; a malformed correlation id is refused by
   the parameter check.
 - **Wire**: the frame encoder and validators accept a message frame that
-  carries a valid correlation id, accept one that does not, and refuse one
+  carries a valid correlation id, accept one that does not, refuse one
   whose correlation id contains a control character, a newline, or is the
-  wrong type or too long.
+  wrong type or too long, and refuse one whose role is neither `question`
+  nor `reply`.
 - **Registration**: a registration that advertises correlation support reads
   as valid, a registration without the field reads as valid and as "no
   support", and a registration with a malformed field is refused.
@@ -507,8 +512,9 @@ further-reply count counts each reply once.
 - **Two real peers in one process**: an end-to-end case in the style of the
   existing native transport test, which runs two real peer services against a
   temp agent dir. Cases: peer A sends a correlated question, peer B receives
-  it with the id visible, peer B answers with the id, peer A's wait returns
-  that answer with the right sender; a message from a third peer carrying
+  it with the id visible, peer B answers with `replyTo` naming that id, peer
+  A's wait returns that answer with the right sender; a message from a third
+  peer carrying
   the same id does not satisfy peer A's wait; a question from peer B
   carrying the same id does not satisfy peer A's wait; a reply visible in
   two sources at once counts once in the further-reply count; a wait that
@@ -525,7 +531,10 @@ further-reply count counts each reply once.
   question row has aged out falls back to the wait start and says so.
 - **Tool surface**: the parameter checks for the new action and its
   parameters are tested in the existing pure parameter module, so the tool
-  body stays free of checks.
+  body stays free of checks. Cases: `correlation` with `replyTo` is refused;
+  `mintCorrelation` with `replyTo` is refused; `correlation` with
+  `mintCorrelation` is refused; a wait with a zero timeout is refused; a
+  wait with a malformed correlation id is refused.
 - **No test relies on wall-clock timing beyond a small, bounded timeout.**
   Timeouts in tests are the smallest value that still exercises the path,
   and the suite must not slow the full peer and subagent run.
