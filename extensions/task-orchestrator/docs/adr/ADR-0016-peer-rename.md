@@ -3,8 +3,8 @@
 Status: accepted (2026-12-01)
 Scope: `task-orchestrator` extension - the peer registration
 (`peer/registry.ts`, `peer/service.ts`), `peer/requested-name.ts`,
-`peer/publication.ts`, `peer/peer-rename.ts`, and the session lifecycle
-wiring in `index.ts`
+`peer/publication.ts`, `peer/peer-rename.ts`, `peer/peer-lifecycle.ts`,
+and the session lifecycle wiring in `index.ts`
 
 ## Context
 
@@ -54,7 +54,7 @@ the cleaning cannot truncate the discriminator away.
 handler reads `ctx.sessionManager.getSessionName()`: the current name, or
 `undefined` when it was cleared. An event with no name is an unrelated
 session-info change, not a clear - trusting the payload would drop the
-name the user chose. A cleared name republishes the session-id prefix and
+name the user chose. A cleared name returns to the fallback base and
 resets the explicit flag, so the removed name never returns.
 
 An absent session manager is not a cleared name: there is no authority

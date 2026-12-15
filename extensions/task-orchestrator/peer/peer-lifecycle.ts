@@ -60,7 +60,7 @@ export function createPeerLifecycleHandlers(options: {
 				publishedName = undefined;
 				cacheService = service;
 			}
-			// Before the service starts there is nothing to republish.
+			// Without a service there is nothing to republish.
 			if (!service) return false;
 			// Without the session manager there is no authority to read,
 			// so there is nothing to republish. An absent manager is not
