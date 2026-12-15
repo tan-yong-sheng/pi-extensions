@@ -1879,7 +1879,15 @@ export default function (pi: ExtensionAPI) {
 									return 0;
 								}
 							},
-							peerRows: () => loadPeerRows(peerService?.list() ?? [], () => allStatusSnapshot()),
+							peerRows: () => {
+								const peers = peerService?.list() ?? [];
+								// This session's own published intent names the files it
+								// is working on, which is what ranks a same-file peer first.
+								// Absent until this session has touched a file, and then
+								// the ordering falls back to the directory comparison.
+								const mine = peers.find((peer) => peer.id === sessionId);
+								return loadPeerRows(peers, () => allStatusSnapshot(), peerSessionCwd ?? process.cwd(), mine?.intent?.paths);
+							},
 						},
 					),
 					{ overlay: true, overlayOptions: { anchor: "center", width: "90%", minWidth: 50, maxHeight: "80%", margin: 1 } },
