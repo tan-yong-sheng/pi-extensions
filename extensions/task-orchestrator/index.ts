@@ -2090,7 +2090,14 @@ export default function (pi: ExtensionAPI) {
 									label: taskMetadata(task).subagentAgent,
 									dir: deliveryHost().blob(task.id)?.controlInbox,
 								}));
-					const answer = unifiedInboxAnswer({ snapshot, filter: transportFilter, inboxes, replayedNote });
+					const answer = unifiedInboxAnswer({
+						snapshot,
+						filter: transportFilter,
+						inboxes,
+						replayedNote,
+						peers: peerServiceFor().list(),
+						cwd: process.cwd(),
+					});
 					return resultText(answer.text, answer.data);
 				}
 				if (action === "peers") {

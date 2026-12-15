@@ -16,10 +16,24 @@
 
 import { listControlInbox } from "../subagents/control-inbox.ts";
 import type { PeerOutboundRow } from "./peer-outbox.ts";
+import type { PublicPeer } from "./protocol.ts";
+import { peerRelevance, Relevance } from "./relevance.ts";
 import type { PeerInbox } from "./service.ts";
 
 export type Transport = "peer" | "subagent";
 export type TransportFilter = Transport | "all";
+
+/** How a sender's work relates to mine: a definite answer either way.
+ *
+ * A row with NO marker has no answer - the sender published no intent,
+ * or an intent with nothing to compare. The marker is therefore only
+ * worth showing when it says something. */
+export type RelevanceMark = "relevant" | "unrelated";
+
+const MARKS: Partial<Record<Relevance, RelevanceMark>> = {
+	[Relevance.Relevant]: "relevant",
+	[Relevance.Unrelated]: "unrelated",
+};
 
 /** One waiting inbound message, tagged with the transport that carried it. */
 export type UnifiedInboxRow = {
@@ -33,6 +47,13 @@ export type UnifiedInboxRow = {
 	label?: string;
 	/** Subagent rows only: steer or follow-up. */
 	kind?: string;
+	/** Peer rows only: how the sender's published work relates to mine.
+	 *
+	 * This is a MARKER, never a sort key. The inbox is a queue: a
+	 * message that arrived first is shown first, whatever the marker
+	 * says. The marker tells the reader where to look, not what to read
+	 * first. */
+	relevance?: RelevanceMark;
 };
 
 /** One outbound row. Peer only today -- see the module note. */
@@ -62,15 +83,31 @@ function stamp(at: number): string {
 
 /** Inbound rows waiting on the receiver: peer pending queue plus the snapshot's
  * admission-recent history is deliberately excluded -- `inbox` answers "what is
- * still waiting", not "what happened". */
-export function peerInboxRows(snapshot: PeerInbox): UnifiedInboxRow[] {
-	return snapshot.pending.rows.map((row) => ({
-		transport: "peer" as const,
-		id: row.messageId,
-		from: row.from.name,
-		text: row.summary,
-		at: row.createdAt,
-	}));
+ * still waiting", not "what happened".
+ *
+ * The relevance marker comes from the SENDER's published intent, looked up
+ * among the live peers. A sender with no live registration, or one that
+ * published no intent, gets no marker: the reader is told nothing it can
+ * act on, and an absent marker is honest where a guess is not. */
+export function peerInboxRows(
+	snapshot: PeerInbox,
+	peers?: readonly PublicPeer[],
+	cwd?: string,
+): UnifiedInboxRow[] {
+	const intents = new Map<string, { paths?: string[] }>();
+	for (const peer of peers ?? []) intents.set(peer.instanceId, peer.intent ?? {});
+	return snapshot.pending.rows.map((row) => {
+		const intent = intents.get(row.from.instanceId);
+		const mark = intent ? MARKS[peerRelevance(intent, cwd)] : undefined;
+		return {
+			transport: "peer" as const,
+			id: row.messageId,
+			from: row.from.name,
+			text: row.summary,
+			at: row.createdAt,
+			...(mark ? { relevance: mark } : {}),
+		};
+	});
 }
 
 /** Inbound rows waiting on subagent runs: the steer/follow-up lanes of every
@@ -120,16 +157,23 @@ export function selectTransport<T extends { transport: Transport }>(
 	return filter === "all" ? [...rows] : rows.filter((row) => row.transport === filter);
 }
 
-/** Newest first, one row per line, transport named on every row. */
+/** Newest first, one row per line, transport named on every row.
+ *
+ * The ORDER is the queue's own: newest first, always. The relevance
+ * marker rides on the row as a tag, so a reader can see which messages
+ * touch their work without the queue reordering itself. A queue that
+ * reordered by relevance would hide an older message behind a newer
+ * one, and "what is waiting for me" is a time question. */
 export function formatInboxRows(rows: readonly UnifiedInboxRow[]): string {
 	if (rows.length === 0) return "Inbox is empty.";
 	return [...rows]
 		.sort((a, b) => b.at - a.at)
-		.map((row) =>
-			row.transport === "peer"
-				? `peer      ${stamp(row.at)}  from ${row.from}  ${oneLine(row.text)}`
-				: `subagent  ${stamp(row.at)}  from ${row.from}  ${row.kind ?? "steer"}  ${oneLine(row.text)}`,
-		)
+		.map((row) => {
+			const mark = row.relevance ? ` [${row.relevance}]` : "";
+			return row.transport === "peer"
+				? `peer      ${stamp(row.at)}  from ${row.from}${mark}  ${oneLine(row.text)}`
+				: `subagent  ${stamp(row.at)}  from ${row.from}  ${row.kind ?? "steer"}  ${oneLine(row.text)}`;
+		})
 		.join("\n");
 }
 
@@ -156,16 +200,25 @@ export function peerRowSummary(row: PeerOutboundRow): string {
 }
 
 /** One readable block for `peer action="inbox"`: who am I, what is waiting,
- * and what arrived recently. */
-export function peerInboxText(inbox: PeerInbox): string {
+ * and what arrived recently.
+ *
+ * The relevance marker rides on each waiting row, when the sender's
+ * published intent answers the question. It never reorders anything:
+ * the rows stay in the queue's own order. */
+export function peerInboxText(inbox: PeerInbox, peers?: readonly PublicPeer[], cwd?: string): string {
 	const { self, pending, admission, recent } = inbox;
+	const intents = new Map<string, { paths?: string[] }>();
+	for (const peer of peers ?? []) intents.set(peer.instanceId, peer.intent ?? {});
 	const lines: string[] = [
 		`This session: ${self.name} [${self.ref}] ${self.phase} inbound=${self.inbound}${self.latched ? " latched" : ""}${self.shuttingDown ? " shutting-down" : ""}`,
 		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
 	];
 	for (const row of pending.rows) {
 		const held = row.held ? " (held: latched, delivers on next turn or peer action=resume)" : "";
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}] ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
+		const intent = intents.get(row.from.instanceId);
+		const mark = intent ? MARKS[peerRelevance(intent, cwd)] : undefined;
+		const tag = mark ? ` [${mark}]` : "";
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
 		if (row.held) lines.push(`    ${row.text}`);
 	}
 	lines.push(
@@ -218,16 +271,29 @@ export function unifiedOutboxAnswer(args: {
 }
 
 /** Answer for `peer action="inbox"`. Peer-only unless the caller supplies the
- * per-run subagent inboxes, which only the session's task list can find. */
+ * per-run subagent inboxes, which only the session's task list can find.
+ *
+ * `peers` and `cwd` are what make the relevance marker possible: the
+ * marker needs each sender's published intent and my own working
+ * directory to compare it against. Both are optional - without them the
+ * inbox reads exactly as it did before. */
 export function unifiedInboxAnswer(args: {
 	snapshot: PeerInbox;
 	filter: TransportFilter;
 	inboxes?: ReadonlyArray<{ taskId: number; label?: string; dir: string | undefined }>;
 	replayedNote: string;
+	peers?: readonly PublicPeer[];
+	cwd?: string;
 }): PeerReadAnswer {
 	if (args.filter === "peer" || !args.inboxes) {
-		return { text: `${args.replayedNote}${peerInboxText(args.snapshot)}`, data: { inbox: args.snapshot } };
+		return {
+			text: `${args.replayedNote}${peerInboxText(args.snapshot, args.peers, args.cwd)}`,
+			data: { inbox: args.snapshot },
+		};
 	}
-	const rows = selectTransport([...peerInboxRows(args.snapshot), ...subagentInboxRows(args.inboxes)], args.filter);
+	const rows = selectTransport(
+		[...peerInboxRows(args.snapshot, args.peers, args.cwd), ...subagentInboxRows(args.inboxes)],
+		args.filter,
+	);
 	return { text: `${args.replayedNote}${formatInboxRows(rows)}`, data: { inbox: args.snapshot, rows } };
 }
