@@ -248,7 +248,7 @@ describe("stripTerminalSequences", () => {
 		expect(stripTerminalSequences("\u001b]a\u001bb\u0007")).toBe("");
 	});
 
-	test("an unterminated OSC is removed to the end of the input", () => {
+	test("an unterminated OSC is removed to the end of its line", () => {
 		expect(stripTerminalSequences("\u001b]payload\u001b[")).toBe("");
 		expect(stripTerminalSequences("before\u001b]mid\u001b[after")).toBe("before");
 		expect(stripTerminalSequences("\u001b]unterminated")).toBe("");
@@ -326,11 +326,60 @@ describe("stripTerminalSequences", () => {
 		);
 	});
 
+	test("a DCS, SOS, PM and APC body is removed whole", () => {
+		// These carry a body like OSC does, so a pass that handled only OSC
+		// left the body on the line as printable text.
+		expect(stripTerminalSequences("a\u001bPpayload\u001b\\b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001bXpayload\u001b\\b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b^payload\u001b\\b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b_payload\u001b\\b")).toBe("ab");
+		// Their C1 forms too.
+		expect(stripTerminalSequences("a\u0090payload\u009cb")).toBe("ab");
+		expect(stripTerminalSequences("a\u009fpayload\u009cb")).toBe("ab");
+	});
+
+	test("a BEL ends an OSC but not a DCS body", () => {
+		// ECMA-48 reserves BEL as an OSC terminator only. Treating it as
+		// one for the other string controls cut the match short and left
+		// the rest of the body, `b\u001b\\`, on the line.
+		expect(stripTerminalSequences("a\u001b]x\u0007b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001bPx\u0007b\u001b\\")).toBe("a");
+		expect(stripTerminalSequences("a\u001b^x\u0007b\u001b\\")).toBe("a");
+	});
+
 	test("an unterminated CSI is removed whole", () => {
 		// A frame truncated mid-sequence leaves the introducer with no final
 		// byte. The parameters would otherwise survive as printable text.
 		expect(stripTerminalSequences("a\u001b[31")).toBe("a");
-		expect(stripTerminalSequences("a\u001b[?25l")).toBe("a");
+		// `l` is a final byte, so this one is terminated, not truncated.
+		expect(stripTerminalSequences("a\u001b[?25lb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b[?25")).toBe("a");
+	});
+
+	test("a CSI cut off by a byte it cannot contain loses its parameters", () => {
+		// A truncated frame can end on any byte, not just the end of the
+		// input. A tab or a BEL is neither a parameter nor a final byte, so
+		// the sequence stops there - otherwise `[31` stayed on the line.
+		expect(stripTerminalSequences("a\u001b[31\u0007b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b[31\tb")).toBe("ab");
+	});
+
+	test("an escape form this pass does not name is still removed whole", () => {
+		// The ESC grammar is an introducer, then intermediates, then one
+		// final byte. Matching it generically means a form nobody listed
+		// here - a keypad mode, a two-byte private command - is still
+		// stripped instead of surviving as printable residue.
+		expect(stripTerminalSequences("a\u001b7b")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b%Gb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b=b")).toBe("ab");
+	});
+
+	test("no escape byte survives, however malformed its sequence was", () => {
+		// The ESC byte is what a terminal obeys, so a caller may not be left
+		// holding one. A stray ESC is dropped on its own.
+		expect(stripTerminalSequences("a\u001bb")).not.toContain("\u001b");
+		expect(stripTerminalSequences("\u001b")).toBe("");
+		expect(stripTerminalSequences("a\u001b\u001b[0mb")).toBe("a");
 	});
 
 	test("an empty string stays empty", () => {

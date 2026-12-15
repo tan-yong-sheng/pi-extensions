@@ -72,6 +72,20 @@ describe("cleanLine", () => {
 		expect(cleanLine("\u{1F469}\u200D\u{1F4BB}")).toBe("\u{1F469} \u{1F4BB}");
 	});
 
+	test("an unterminated sequence ends at its own line, not at the end of the value", () => {
+		// cleanLine runs on whole multi-line values, so an OSC that never
+		// terminates must not swallow what the next line said.
+		expect(cleanLine("one\ntwo\u001b]x\nthree")).toBe("one two three");
+	});
+
+	test("the default limit is the one the call sites get", () => {
+		// Most callers pass no limit and rely on the 200-code-point default,
+		// so a change to it would go unnoticed by the tests above.
+		expect(cleanLine("a".repeat(150))).toBe("a".repeat(150));
+		expect(cleanLine("a".repeat(200))).toBe("a".repeat(200));
+		expect(cleanLine("a".repeat(201))).toBe("a".repeat(200));
+	});
+
 	test("the line is clamped by code points, not UTF-16 units", () => {
 		// An astral character is two UTF-16 units but one code point, so a
 		// unit-based slice would cut it in half and a code-point slice of

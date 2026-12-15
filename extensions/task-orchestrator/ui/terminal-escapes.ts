@@ -16,11 +16,13 @@ import { stripTerminalSequences } from "../../lib/output-limits.ts";
 
 /** Strip terminal control sequences so task-derived text can't drive the
  * user's terminal (M1: OSC-8 link forgery, cursor movement, title/bell/
- * clipboard). Removes C0 controls except \n/\t, DEL, C1 controls, CSI
- * sequences, OSC sequences (terminated by BEL or ESC \), charset selects,
- * and lone ESC. Plain text (no escapes) passes through byte-identical. */
+ * clipboard). The escape grammar itself lives in `stripTerminalSequences` -
+ * read its contract there; this wrapper drops what that one deliberately
+ * leaves, the C0 controls except \n and \t, DEL and the C1 controls.
+ *
+ * Note that the shared helper ends an unterminated string control or CSI at
+ * the end of its own line, so text after it on that line is removed with the
+ * sequence. Plain text (no escapes) passes through byte-identical. */
 export function stripTerminalEscapes(value: string): string {
-	return stripTerminalSequences(value)
-		.replace(/\x1b/g, "")
-		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x80-\x9f]/g, "");
+	return stripTerminalSequences(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x80-\x9f]/g, "");
 }

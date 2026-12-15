@@ -59,15 +59,39 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * The string controls are OSC (`ESC ]`) and its siblings DCS (`ESC P`), SOS
  * (`ESC X`), PM (`ESC ^`) and APC (`ESC _`), each with a single-byte C1 form.
  * They all carry a body up to a terminator, and a body left on the line is the
- * same residue as a leftover CSI. Every body is bounded to one line: the
- * callers include whole multi-line outputs, and an unterminated sequence must
- * not swallow the lines that follow it.
+ * same residue as a leftover CSI. The terminator differs: only OSC ends at a
+ * BEL, while the others end at ST alone (ECMA-48), so a BEL inside a DCS body
+ * must not cut the match short and leave the rest of that body on the line.
+ * Every body is bounded to one line: the callers include whole multi-line
+ * outputs, and an unterminated sequence must not swallow the lines after it.
+ *
+ * Anything still left is matched by the ESC grammar itself - an introducer,
+ * any intermediate bytes, one final byte - so a form this pass does not name
+ * (a charset designation, a keypad mode, a private two-byte command) is still
+ * removed whole rather than left as printable residue. A stray ESC with
+ * nothing after it is dropped too: it cannot be printed, and it is the byte a
+ * caller's control-byte pass would have to leave for the line to be safe.
+ *
+ * What the function does NOT promise is that the text survives: an unterminated
+ * string control or CSI ends at its own end of line, so a line holding one
+ * loses the rest of that line. A peer chooses this text; the alternative is
+ * letting it choose how the caller's terminal renders everything after it.
  */
 export function stripTerminalSequences(value: string): string {
-	return value
-		.replace(/(?:\u001b[\]PX^_]|[\u009d\u0090\u0098\u009e\u009f])[^\u0007\n]*?(?:\u0007|\u001b\\|\u009c|$)/gm, "")
-		.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*(?:[@-~]|$)/gm, "")
-		.replace(/\u001b[\x28-\x2B\x2D-\x2F](?:[0-~]|$)/gm, "");
+	return (
+		value
+			// OSC: BEL or ST ends it.
+			.replace(/(?:\u001b\]|\u009d)[^\u0007\n]*?(?:\u0007|\u001b\\|\u009c|$)/gm, "")
+			// DCS, SOS, PM, APC: only ST ends it.
+			.replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\n]*?(?:\u001b\\|\u009c|$)/gm, "")
+			// CSI: parameters, intermediates, then a final byte. A byte that
+			// cannot appear in the sequence ends it, so a truncated one loses
+			// its parameters instead of leaving them on the line.
+			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*(?:[@-~]|[^\u000a\u0020-\u007e]|$)/gm, "")
+			// Every other escape form, and a stray ESC.
+			.replace(/\u001b[\x20-\x2F]*[\x30-\x7E]/g, "")
+			.replace(/\u001b/g, "")
+	);
 }
 
 /**

@@ -195,8 +195,10 @@ Six changes, all at the boundary, none touching the transport:
     characters, the schema accepts it and the wire carries its normalized
     form: `cleanLine` removes terminal escape sequences whole, replaces
     control and format characters with spaces, collapses and trims
-    whitespace, then clamps by code points. A ZWJ emoji sequence is
-    therefore changed during normalization.
+    whitespace, then clamps by code points. The order is the behaviour: if
+    the control characters were replaced first, `ESC [ 31 m` would degrade
+    to ` [31m` and that residue would survive as text. A ZWJ emoji sequence
+    is therefore changed during normalization.
 30. As an agent writing a 250-code-point summary after this change, the
     refusal is a schema error, not a wire failure or a silent truncation.
 31. As a maintainer, the schema, `messageSummary`, wire validation and the
@@ -326,13 +328,21 @@ wire count Unicode code points, including astral characters: the repo's
 TypeBox `maxLength` guard counts code points (`CodePointCount` in
 `node_modules/typebox/build/guard/unicode/unicode.mjs`), and `isMessage`
 already counts code points, so 200 astral characters pass and 201 code
-points fail. At send time, `messageSummary` calls `cleanLine`, which replaces
-Unicode control and format characters (`Cc` and `Cf`, including ZWJ) with
-spaces, removes terminal escape sequences whole, collapses whitespace, trims
-it, and clamps by code points. Thus the
+points fail. At send time, `messageSummary` calls `cleanLine`, which removes terminal
+escape sequences whole, then replaces Unicode control and format characters
+(`Cc` and `Cf`, including ZWJ) with spaces, collapses whitespace, trims it,
+and clamps by code points. Thus the
 wire summary is normalized, and a ZWJ emoji sequence can change. The schema
 rejects model input over the cap before send, so this normalization does not
-silently truncate an over-cap model summary. `PeerOutbox` normalizes a
+silently truncate an over-cap model summary.
+
+One case does lose text, and it is bounded to a line: an escape sequence that
+never terminates - a truncated `ESC ]` or `ESC [` in a hostile or cut-off
+value - ends at its own end of line, so the rest of that line goes with it.
+The lines after it survive. A peer chooses that text, so the alternative is to
+let it choose how the reader's terminal renders everything after it.
+
+`PeerOutbox` normalizes a
 provided summary with `cleanLine` at submission and persisted-row read,
 using the same 200-code-point cap. If the cleaned value is empty, derive the
 fallback summary from the first message line with `messageSummary`. The

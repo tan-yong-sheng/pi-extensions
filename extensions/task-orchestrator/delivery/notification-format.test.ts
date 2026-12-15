@@ -304,7 +304,10 @@ describe("m1 terminal escapes", () => {
 	test("stripTerminalEscapes removes OSC/CSI/C0 but keeps plain text identical", async () => {
 		const { stripTerminalEscapes } = await import("../ui/terminal-escapes.ts");
 		expect(stripTerminalEscapes("plain text")).toBe("plain text");
-		expect(stripTerminalEscapes("a\x1bb")).toBe("ab");
+		// A bare ESC is dropped. ESC followed by a letter is a two-byte
+		// escape sequence in its own right, so the letter goes with it.
+		expect(stripTerminalEscapes("a\x1b")).toBe("a");
+		expect(stripTerminalEscapes("a\x1bb")).toBe("a");
 		expect(stripTerminalEscapes("\x1b]8;;http://evil\x07click\x1b[31mred\x1b[0m")).toBe("clickred");
 		expect(stripTerminalEscapes("x\x00y\x7fz")).toBe("xyz");
 		expect(stripTerminalEscapes("keep\nnewline\ttab")).toBe("keep\nnewline\ttab");
