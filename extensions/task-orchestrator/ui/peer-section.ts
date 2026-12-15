@@ -5,6 +5,7 @@ import { truncateToWidth } from "@earendil-works/pi-tui";
 import { listRowLine, normalizeTask, type PueueState } from "../model/task-state.ts";
 import { peerTasks, type PeerRow, type PeerState } from "../peer/peer-rows.ts";
 import { messageRows, pendingMessageRows, peerLabel, type PeerMessages } from "./message-section.ts";
+import { intentDetailLines } from "../peer/intent-render.ts";
 
 export type { PeerRow } from "../peer/peer-rows.ts";
 
@@ -155,6 +156,8 @@ export class PeerRows {
 		out.push(` Peer ${peer.name} [${peer.ref}] ${theme.fg(peer.status === "busy" ? "warning" : "muted", peer.status)}`);
 		out.push(` ${theme.fg("dim", `cwd: ${peer.cwd}`)}`);
 		if (peer.activity) out.push(` ${theme.fg("dim", peer.activity)}`);
+		// The overlay's truncator measures columns and never cuts a grapheme.
+		out.push(...intentDetailLines(peer.intent, theme, width, { truncate: truncateToWidth }));
 		out.push("");
 		out.push(` Active tasks (${tasks.length})`);
 		if (tasks.length === 0) out.push("  none");
@@ -281,11 +284,17 @@ function uniqueInstancePrefix(prefix: string, peers: readonly PeerRow[]): boolea
 function peerLine(row: PeerRow, width: number, theme: Theme, focused: boolean): string {
 	const status = theme.fg(row.status === "busy" ? "warning" : "muted", row.status);
 	const activity = row.activity ? theme.fg("dim", ` ${row.activity}`) : "";
+	// The intent is the peer's own one-line description of its work: a
+	// label and nothing else. Paths stay in the detail pane, where there is
+	// room for them. It sits before the cwd because the side-by-side layout
+	// pins this pane at 42 columns and the cwd is the longest, least
+	// informative field: appended last, the label was cut away entirely.
+	const intent = row.intent ? theme.fg("dim", ` · ${row.intent.label}`) : "";
 	// The marker matches the task rows' pointer column, so the cursor is
 	// visible wherever it lands.
 	const marker = focused ? theme.fg("accent", "❯") : " ";
 	return truncateToWidth(
-		` ${marker} ${row.name} [${row.ref}] ${status} ${theme.fg("dim", row.cwd)}${activity}`,
+		` ${marker} ${row.name} [${row.ref}] ${status}${intent} ${theme.fg("dim", row.cwd)}${activity}`,
 		Math.max(0, width),
 	);
 }
