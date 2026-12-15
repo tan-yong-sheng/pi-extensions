@@ -54,18 +54,25 @@ export function recorder(): {
 	service: PeerService;
 	published: Published[];
 	aborts: Aborts;
+	/** The calls in the order they were made, so a test can say which
+	 * came first: a retraction that goes out before the work it is
+	 * meant to follow is a different thing from one that goes after. */
+	calls: string[];
 } {
 	const published: Published[] = [];
 	const aborts = recordAborts();
+	const calls: string[] = [];
 	const service = {
 		setIntent(intent: Published | undefined) {
+			calls.push("setIntent");
 			if (intent) published.push(intent);
 		},
 		abortIntent(turn: number, paths: readonly string[]) {
+			calls.push("abortIntent");
 			aborts.record(turn, paths);
 		},
 	} as unknown as PeerService;
-	return { service, published, aborts };
+	return { service, published, aborts, calls };
 }
 
 /** An assistant message whose first line is the label. */
