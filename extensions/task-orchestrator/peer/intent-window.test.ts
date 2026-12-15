@@ -78,6 +78,9 @@ describe("the intent's path window", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
 		wiring.onToolResult("write", { path: "/tmp/work/a.ts" }, false);
+		// The count is taken before anything the aborted turn does, so a
+		// publication during the turn is caught rather than counted as
+		// part of the baseline.
 		const count = published.length;
 		wiring.onAgentSettled(true);
 		// The turn was cut off: nothing is published for it.
@@ -89,6 +92,21 @@ describe("the intent's path window", () => {
 		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a publication during an aborted turn is caught", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		// The assistant says what the turn is about, so the live
+		// publication really goes out.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// The baseline is taken before the turn is cut off. A publication
+		// during the turn would be caught by this count.
+		const count = published.length;
+		wiring.onAgentSettled(true);
+		expect(published).toHaveLength(count);
 	});
 
 	test("the same file spelled two ways is one file", () => {

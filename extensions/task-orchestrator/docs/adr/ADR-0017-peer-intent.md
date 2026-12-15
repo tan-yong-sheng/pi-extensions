@@ -90,9 +90,31 @@ lives in the store, not in the wiring, because by the time the turn is
 known to have been cut off the wiring's own state no longer says what
 the peer saw.
 
+The snapshot is taken at the turn's *first publication*, not at the
+turn's start. A turn can begin while the peer service is down, and
+there is nothing to snapshot through then. The state to restore is the
+state the peer saw before this turn's work reached it, so the snapshot
+belongs to the turn that published, not to the turn that started.
+
+The aborted turn's own files are handed to the store explicitly. The
+store cannot guess them from the published intent: a turn that said
+nothing published no paths, and its files are still this session's work
+because the tools that touched them really ran.
+
 A turn that was cut off leaves an earlier turn's waiting intent alone.
 Each pending intent remembers the turn it came from, so the abort takes
-only its own.
+only its own. There is one waiting intent per turn, not one slot for
+the session: a live update in a later turn must not overwrite an
+earlier turn's work, and an aborted turn must not take an earlier
+turn's work with it.
+
+The retraction says what the registration must carry now, and the three
+answers are told apart: *clear* (nothing was published before the turn,
+so the peer must not be left with the cut-off label), *restore* (the
+label the peer saw before the turn goes back), and *keep* (the
+registration stands). "Nothing to restore" and "the restored intent is
+already what the peer shows" are different answers, and treating them as
+one erased a peer's intent that was never in question.
 
 ## Consequences
 
