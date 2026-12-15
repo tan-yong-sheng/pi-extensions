@@ -107,6 +107,22 @@ export function publishRunIdentity(inboxDir: string, identity: RunIdentity): { o
 	}
 }
 
+/** Remove a published run identity from its control inbox.
+ *
+ * A parent resolves the address in this file, so an identity that no
+ * longer has a registration behind it must not stay behind: the parent
+ * would keep sending to a peer that is gone. The file is removed only;
+ * the inbox itself is left alone. */
+export function clearRunIdentity(inboxDir: string): { ok: true } | { ok: false; reason: string } {
+	const target = join(inboxDir, RUN_IDENTITY_FILE);
+	try {
+		rmSync(target, { force: true });
+		return { ok: true };
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 /** Read a run's published peer identity (parent side).
  *
  * The three refusals are kept apart because the caller acts on them
