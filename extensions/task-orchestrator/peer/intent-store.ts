@@ -35,8 +35,12 @@ export type AbortOutcome =
 	| { action: "clear" }
 	/** The intent the peer saw before the turn goes back. */
 	| { action: "restore"; intent: PeerIntent }
+	/** The label stands, but the window moved: the aborted turn's own
+	 * files joined it, and the peer has to be told about the move. */
+	| { action: "move"; intent: PeerIntent }
 	/** The registration stands: the turn published nothing the store
-	 * knows of, or the intent the peer shows is already the right one. */
+	 * knows of and nothing moved, or the intent the peer already shows
+	 * is the one the turn would be restored to. */
 	| { action: "keep" };
 
 /** What the store hands back to the peer service. */
@@ -99,6 +103,21 @@ export function createIntentStore(): IntentStore {
 	// before this turn's work reached it.
 	let snapshot: { turn: number; intent: PeerIntent | undefined } | undefined;
 
+	/** The intent that stands now, with the window the store holds.
+	 *
+	 * An aborted turn's own files move the window even when the turn
+	 * published nothing, so the registration has to be told about the
+	 * move: the peer would otherwise keep reading the old window until
+	 * the next publish. */
+	const movedWindow = (): PeerIntent | undefined => {
+		if (!intent) return undefined;
+		if (recentPaths.length === 0) return undefined;
+		const moved: PeerIntent = { ...intent, paths: recentPaths };
+		if (sameIntent(intent, moved)) return undefined;
+		intent = moved;
+		return moved;
+	};
+
 	return {
 		publish(next, cwd, turn) {
 			if (!next) return undefined;
@@ -137,12 +156,20 @@ export function createIntentStore(): IntentStore {
 			// (ADR-0017). They go back on top of the window the turn left.
 			// They go through the same filter a publication does, so a path
 			// that may not leave this machine never reaches the window.
-			recentPaths = mergePaths(intentPaths(paths, cwd), recentPaths);
+			//
+			// The newest files come first, the way a publication orders
+			// them. A turn that touched more files than the window holds
+			// must not drop the files it is working on now in favour of
+			// the ones it touched first.
+			recentPaths = mergePaths(intentPaths([...paths].reverse(), cwd), recentPaths);
 			// The snapshot belongs to the turn that published. A turn that
 			// published nothing the store knows of has nothing to undo: the
 			// registration stands, and an older turn's snapshot is left
 			// alone.
-			if (snapshot?.turn !== turn) return { action: "keep" };
+			if (snapshot?.turn !== turn) {
+				const moved = movedWindow();
+				return moved ? { action: "move", intent: moved } : { action: "keep" };
+			}
 			const before = snapshot;
 			snapshot = undefined;
 			const kept = recentPaths;

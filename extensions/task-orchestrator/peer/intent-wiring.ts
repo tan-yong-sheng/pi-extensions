@@ -52,6 +52,14 @@ type PendingIntent = {
 	turn: number;
 };
 
+/** A retraction that waited for the peer service to come up. */
+type PendingAbort = {
+	/** The turn that was cut off. */
+	turn: number;
+	/** The files the cut-off turn's own tools touched. */
+	paths: string[];
+};
+
 /**
  * Build the wiring. `getService` returns the peer service, or undefined
  * before it starts: the wiring still tracks the turn, so the intent is
@@ -81,8 +89,57 @@ export function createIntentWiring(options: {
 	// update in a later turn must not overwrite an earlier turn's work,
 	// and an aborted turn must not take an earlier turn's entry with it.
 	const pending = new Map<number, PendingIntent>();
+	// The aborts that waited for the service. A turn that was cut off
+	// while the peer service was down still has to be retracted: the
+	// cut-off label reached the peer through the live publication, and
+	// without the retraction it stays there as this session's
+	// description of its work.
+	//
+	// The abort waits for its own turn like an intent does, and it goes
+	// before the intents of the turns around it: a retraction puts the
+	// peer back where it was, and the work that came before it must not
+	// be published on top of the label that is being taken back.
+	const pendingAborts = new Map<number, PendingAbort>();
 	// The turn counter: each turn that starts gets a number.
 	let turn = 0;
+
+	/** Apply the queued work that came before `before`, in turn order.
+	 *
+	 * The queued intents and the queued retractions are one queue: they
+	 * are interleaved by the turn they belong to, so a retraction from
+	 * an earlier turn reaches the peer before the work of a later turn.
+	 * Applying only the intents would leave the retraction behind, and
+	 * the peer would read the later turn's work on top of the state the
+	 * retraction restored.
+	 *
+	 * A turn that both published and was cut off leaves its intent and
+	 * its retraction on the same turn: the intent goes first, because
+	 * the retraction undoes it. The sort is stable and the intents come
+	 * first in the list, so that order holds. */
+	const flushBefore = (before: number): void => {
+		const service = options.getService();
+		if (!service) return;
+		const steps = [
+			...[...pending.values()]
+				.filter((waiting) => waiting.turn < before)
+				.map((entry) => ({ kind: "intent" as const, turn: entry.turn, entry })),
+			...[...pendingAborts.values()]
+				.filter((abort) => abort.turn < before)
+				.map((abort) => ({ kind: "abort" as const, turn: abort.turn, abort })),
+		].sort((a, b) => a.turn - b.turn);
+		for (const step of steps) {
+			if (step.kind === "intent") {
+				pending.delete(step.entry.turn);
+				service.setIntent(
+					{ label: step.entry.label, paths: step.entry.paths, at: step.entry.at },
+					step.entry.turn,
+				);
+				continue;
+			}
+			pendingAborts.delete(step.abort.turn);
+			service.abortIntent(step.abort.turn, step.abort.paths);
+		}
+	};
 
 	/** Hand one turn's intent to the peer service, older work first.
 	 *
@@ -95,17 +152,13 @@ export function createIntentWiring(options: {
 			pending.set(entry.turn, entry);
 			return;
 		}
-		const older = [...pending.values()]
-			.filter((waiting) => waiting.turn < entry.turn)
-			.sort((a, b) => a.turn - b.turn);
+		// Everything queued from an earlier turn goes first, retractions
+		// included. A retraction that waited for the service must not
+		// arrive after this turn's intent: it would move the older
+		// files to the front of the window after the peer already read
+		// this turn's work.
+		flushBefore(entry.turn);
 		pending.delete(entry.turn);
-		for (const waiting of older) {
-			pending.delete(waiting.turn);
-			service.setIntent(
-				{ label: waiting.label, paths: waiting.paths, at: waiting.at },
-				waiting.turn,
-			);
-		}
 		service.setIntent({ label: entry.label, paths: entry.paths, at: entry.at }, entry.turn);
 	};
 
@@ -131,11 +184,20 @@ export function createIntentWiring(options: {
 	};
 
 	/** Publish the intents that waited for the service, oldest turn
-	 * first. */
+	 * first.
+	 *
+	 * The intents and the retractions are interleaved by the turn they
+	 * belong to. A retraction puts the peer back where it was before its
+	 * turn, so the work of the turns before it must reach the peer
+	 * first: an intent published after the retraction would leave the
+	 * peer reading work that came before the turn the retraction undid. */
 	const flushPending = (): void => {
 		if (!options.getService()) return;
-		const waiting = [...pending.values()].sort((a, b) => a.turn - b.turn);
-		for (const entry of waiting) deliver(entry);
+		// Everything that is queued goes, in turn order. The queue holds
+		// the intents and the retractions together, because they are one
+		// history: a retraction from an earlier turn reaches the peer
+		// before the work of a later turn.
+		flushBefore(Number.POSITIVE_INFINITY);
 	};
 
 	return {
@@ -256,6 +318,12 @@ export function createIntentWiring(options: {
 			// The pending intents belong to the session that is over. They
 			// must not reach the new session's registration.
 			pending.clear();
+			// The pending retractions belong to the session that is over
+			// too. A retraction that arrives in the new session would put
+			// the old session's files into the new session's window: the
+			// files the previous session touched are not this session's
+			// work.
+			pendingAborts.clear();
 		},
 		onAgentSettled(aborted) {
 			if (aborted) {
@@ -272,13 +340,27 @@ export function createIntentWiring(options: {
 				// explicitly: the store cannot guess them from the
 				// published intent, because a turn that said nothing
 				// published no paths.
-				options.getService()?.abortIntent(turn, turnOwnPaths);
 				// A waiting intent goes only when it is this turn's own:
 				// an earlier turn's intent is real work and stays.
 				pending.delete(turn);
 				// An earlier turn's work that never reached the peer goes
-				// now that the service can carry it.
+				// first. It came before this turn, so the peer must read
+				// it before the retraction: the retraction puts the peer
+				// back where it was before this turn, and an intent
+				// published on top of that would leave the peer reading
+				// the older work instead of the state the retraction
+				// restored.
 				flushPending();
+				// The retraction itself. The peer is put right: the store
+				// puts back the label it saw before this turn.
+				options.getService()?.abortIntent(turn, turnOwnPaths);
+				// The retraction waits for the service when it is not
+				// up: the cut-off label reached the peer through the
+				// live publication, and without the retraction it stays
+				// there as this session's description of its work.
+				if (!options.getService()) {
+					pendingAborts.set(turn, { turn, paths: [...turnOwnPaths] });
+				}
 				// The session's window keeps the files the cut-off turn's
 				// tools touched: those tools ran, so the work they did is
 				// this session's work (ADR-0017). Only the turn's own list

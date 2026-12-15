@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { createIntentWiring } from "./intent-wiring.ts";
+import { createIntentStore } from "./intent-store.ts";
 import { assistantMessage, recorder } from "./intent-wiring-helpers.ts";
 
 describe("the intent's path window", () => {
@@ -267,5 +268,59 @@ describe("the intent's path window", () => {
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 		expect(last.paths ?? []).not.toContain("/tmp/work/b.ts");
+	});
+
+	test("the aborted turn hands over every file it touched, each one named", () => {
+		const { service, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
+		wiring.onAgentSettled(true);
+		// A second turn is cut off too. The old shape kept only the last
+		// abort's turn and paths, so the second abort silently
+		// overwrote the first and the first went unchecked.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading again"));
+		wiring.onToolResult("read", { path: "/tmp/work/c.ts" }, false);
+		wiring.onAgentSettled(true);
+		// Every abort is recorded, so a test can check each one and that
+		// each names its own turn.
+		expect(aborts.all).toHaveLength(2);
+		expect(aborts.all[0].turn).toBe(1);
+		expect(aborts.all[0].paths).toEqual(["/tmp/work/a.ts", "/tmp/work/b.ts"]);
+		expect(aborts.all[1].turn).toBe(2);
+		expect(aborts.all[1].paths).toEqual(["/tmp/work/c.ts"]);
+	});
+
+	test("an aborted turn's files survive a full window", () => {
+		const { service, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onMessageEnd(assistantMessage("Reading"));
+		// Twenty files, so the window is full.
+		for (let i = 0; i < 20; i++) wiring.onToolResult("read", { path: `/tmp/work/f${i}.ts` }, false);
+		// The turn is cut off. The file it was working on must survive:
+		// the tools ran, so the work they did is this session's work.
+		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
+		wiring.onAgentSettled(true);
+		// The handover is what carries the file: the window the store
+		// keeps is moved by the aborted turn's own files.
+		expect(aborts.count).toBe(1);
+		expect(aborts.paths).toContain("/tmp/work/current.ts");
+		// The store is what holds the window, so the window is asserted
+		// where it lives. A publication sent before the abort would not
+		// say anything about what the abort left behind.
+		const store = createIntentStore();
+		// An earlier turn published, so the turn that is cut off has an
+		// intent to be undone against.
+		store.publish({ label: "Reading", paths: ["/tmp/work/f0.ts"], at: 1 }, "/tmp/work", 1);
+		store.publish({ label: "Reading more", paths: ["/tmp/work/f1.ts"], at: 2 }, "/tmp/work", 2);
+		const outcome = store.abortTurn(2, ["/tmp/work/current.ts"], "/tmp/work");
+		expect(outcome.action).toBe("restore");
+		expect(outcome.action === "restore" ? outcome.intent.paths?.[0] : undefined).toBe(
+			"/tmp/work/current.ts",
+		);
+		expect(store.current()?.paths?.[0]).toBe("/tmp/work/current.ts");
 	});
 });

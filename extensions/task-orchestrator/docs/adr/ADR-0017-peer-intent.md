@@ -84,7 +84,7 @@ The live publication is retracted. The assistant's first line reaches
 the peer *during* the turn, before the turn settles, so a cut-off turn
 has already put its label on the peer's registration. The retraction
 restores what the peer saw before the turn: the store remembers the
-label and the path window at the start of the turn, puts them back, and
+label and the path window at the turn's first publication, puts them back, and
 re-adds the files the aborted turn's tools really touched. The snapshot
 lives in the store, not in the wiring, because by the time the turn is
 known to have been cut off the wiring's own state no longer says what
@@ -108,13 +108,28 @@ the session: a live update in a later turn must not overwrite an
 earlier turn's work, and an aborted turn must not take an earlier
 turn's work with it.
 
-The retraction says what the registration must carry now, and the three
+The retraction says what the registration must carry now, and the four
 answers are told apart: *clear* (nothing was published before the turn,
 so the peer must not be left with the cut-off label), *restore* (the
-label the peer saw before the turn goes back), and *keep* (the
-registration stands). "Nothing to restore" and "the restored intent is
+label the peer saw before the turn goes back), *move* (the label stands,
+but the aborted turn's own files joined the window, so the peer has to
+be told that the window moved), and *keep* (the registration stands
+unchanged). "Nothing to restore" and "the restored intent is
 already what the peer shows" are different answers, and treating them as
 one erased a peer's intent that was never in question.
+
+The *move* outcome carries the intent it moved to. It is published like
+any other intent: the peer reads the same label and the same window,
+now with the aborted turn's files in it. A *move* is a publication, not
+a retraction, so it goes to the peer through the same path an intent
+does and it is ordered with the other work by the turn it belongs to.
+
+A window that moves without a label standing is not a *move*. There is
+no intent to move, so the peer has nothing to read yet, and the files
+stay in the window until a turn publishes a label that carries them.
+A window change is published on its own only when the peer already
+knows the label: the peer is told about the new window because it is
+still reading the same work under that label.
 
 ## Consequences
 
