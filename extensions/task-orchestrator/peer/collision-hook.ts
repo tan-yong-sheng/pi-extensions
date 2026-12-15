@@ -21,6 +21,15 @@ export type CollisionHookOptions = {
 	deliver: (message: string) => void;
 	/** False disables the guard entirely: no log, no warning. */
 	enabled?: boolean;
+	/** The directory the session's tools resolve their relative paths
+	 * against.
+	 *
+	 * The guard names a write the way the peer intent names it, and the
+	 * two must agree: a write that the intent calls `src/app.ts` and the
+	 * collision log calls `/other/src/app.ts` is two files, so a real
+	 * collision would not be seen. The registration's own `cwd` is the
+	 * process directory, which is not necessarily the session's. */
+	sessionCwd?: () => string | undefined;
 };
 
 /** The callbacks `index.ts` wires to the Pi SDK's tool events. */
@@ -111,7 +120,16 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		if (guard && guardService === service) {
-			if (refreshName && guardSession) guardSession.name = publishedName(service);
+			if (refreshName && guardSession) {
+				guardSession.name = publishedName(service);
+				// The session's directory can arrive after the guard was
+				// built: the guard is created on the first write, and a
+				// session that starts in another directory reports it at
+				// session_start. Keeping the two in step means the write
+				// is named the way the intent names it.
+				const cwd = options.sessionCwd?.();
+				if (cwd) guardSession.cwd = cwd;
+			}
 			return guard;
 		}
 		if (options.enabled === false) {
@@ -121,7 +139,16 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		const self = service.registry.self;
-		guardSession = { instanceId: self.instanceId, name: initialName(service), cwd: self.cwd };
+		// The session's own directory wins over the registration's: it is
+		// the directory the session's tools resolve against, so it is the
+		// directory a write really lands in. The registration's `cwd` is
+		// the process directory, which is the same thing in the ordinary
+		// case and the wrong thing when the session runs elsewhere.
+		guardSession = {
+			instanceId: self.instanceId,
+			name: initialName(service),
+			cwd: options.sessionCwd?.() ?? self.cwd,
+		};
 		guard = createCollisionGuard({
 			registry: service.registry,
 			session: guardSession,

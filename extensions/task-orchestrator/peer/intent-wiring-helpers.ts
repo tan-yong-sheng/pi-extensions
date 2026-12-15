@@ -114,9 +114,10 @@ export const assistantMessage = (text: string): unknown => ({
  *
  * The store does not refuse an empty label outright: when a label is
  * already standing, an empty-label turn republishes that label with the
- * new paths. Only a turn with no standing label publishes nothing. So
- * the store's own rules, not the shape of the call, decide what the
- * peer reads, and this harness records what the store decided.
+ * new paths. A turn publishes nothing when there is no standing label to
+ * republish, when its intent is unchanged, or when it carries nothing at
+ * all. So the store's own rules, not the shape of the call, decide what
+ * the peer reads, and this harness records what the store decided.
  *
  * The registry is a stub: the publication only needs its rename and
  * clear, which this harness never exercises. */

@@ -132,7 +132,11 @@ describe("intent abort", () => {
 		// and this path. Without the publication there would be nothing
 		// for the retraction to take back, and the test would pass
 		// without ever reaching the lost-retraction case.
-		expect(published.length).toBeGreaterThan(0);
+		//
+		// The exact label sequence is asserted, not just a count: a count
+		// passes as soon as anything was published, which would not prove
+		// THIS turn's label went out.
+		expect(published.map((entry) => entry.label)).toEqual(["Reading the registry"]);
 		expect(published[published.length - 1].label).toBe("Reading the registry");
 		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The service goes down again before the turn is cut off. The

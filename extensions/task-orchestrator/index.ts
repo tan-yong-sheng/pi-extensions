@@ -1487,9 +1487,18 @@ export default function (pi: ExtensionAPI) {
 	if (peerCollisionRaw !== undefined && peerCollisionRaw !== "" && peerCollisionRaw !== "0" && peerCollisionRaw !== "1") {
 		footerDebug(`BG_TASKS_PEER_COLLISION="${peerCollisionRaw}" is not 0 or 1; treating it as enabled`);
 	}
+	// The directory the session's tools resolve their relative paths
+	// against. The SDK reports it at session_start; until then the
+	// process directory is the best guess.
+	//
+	// The peer intent and the collision guard both name a write against
+	// it, so they must read the same value: one directory, one answer.
+	let peerSessionCwd: string | undefined;
+
 	const collisionGuard = createCollisionHook({
 		getPeerService: () => peerService,
 		enabled: peerCollisionRaw !== "0",
+		sessionCwd: () => peerSessionCwd,
 		deliver: (message) => {
 			try {
 				pi.sendMessage({ customType: "peer-collision", content: message, display: true }, { deliverAs: "steer", triggerTurn: false });
@@ -1519,7 +1528,10 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", (event) => {
 		peerLifecycle.agentSettled(event.aborted === true);
 	});
-	pi.on("session_start", (_event, ctx) => peerLifecycle.sessionStart(ctx));
+	pi.on("session_start", (_event, ctx) => {
+		peerSessionCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : undefined;
+		peerLifecycle.sessionStart(ctx);
+	});
 
 	// The user renamed this session with /name. Republish under the new
 	// name now; the handler is SDK-free, this subscription is the seam.

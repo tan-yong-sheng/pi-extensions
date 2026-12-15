@@ -101,7 +101,7 @@ describe("intent wiring", () => {
 		expect(published).toHaveLength(count);
 	});
 
-	test("a new turn clears the previous message", () => {
+	test("a turn that said nothing keeps the previous label", () => {
 		const { service, published } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Old work"));
