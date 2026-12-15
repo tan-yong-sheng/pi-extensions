@@ -241,7 +241,10 @@ describe("intent wiring", () => {
 		// The older work reached the peer before the retraction, so the
 		// retraction puts the peer back where it was before the cut-off
 		// turn instead of on top of the older work.
-		expect(published.length).toBeGreaterThan(0);
+		// Exactly one intent is expected here: the older work. A count of
+		// "more than zero" would pass on a duplicate or an extra
+		// publication, which is the failure this test is about.
+		expect(published).toHaveLength(1);
 		expect(published[0].label).toBe("Reading the registry");
 		expect(aborts.count).toBe(1);
 		expect(aborts.turn).toBe(2);
