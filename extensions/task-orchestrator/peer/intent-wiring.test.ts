@@ -9,11 +9,14 @@
 
 import { describe, expect, test } from "bun:test";
 import { createIntentWiring } from "./intent-wiring.ts";
-import { assistantMessage, recorder } from "./intent-wiring-helpers.ts";
+import { assistantMessage, recorder, wireRecorder } from "./intent-wiring-helpers.ts";
 
 describe("intent wiring", () => {
 	test("publishes the touched path while the turn runs", () => {
-		const { service, published } = recorder();
+		// The store-aware recorder: what it records is what a peer would
+		// read, so the assertion covers the store's rules and not just
+		// the call the wiring made.
+		const { service, published } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		// The assistant has said what the turn is about, so the live
 		// publication has a label to carry.
@@ -39,13 +42,32 @@ describe("intent wiring", () => {
 	});
 
 	test("a turn with no label yet publishes nothing while it runs", () => {
-		const { service, published } = recorder();
+		const { service, published } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		// Without a label there is nothing to publish: a placeholder would
 		// overwrite the peer's durable intent with a word that says
 		// nothing.
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		expect(published).toEqual([]);
+	});
+
+	test("a path-only turn publishes nothing, and the path waits for a turn that says something", () => {
+		const { service, published } = wireRecorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// The turn touched a file but said nothing. The store rejects an
+		// empty label, so nothing goes to the wire: a peer must not read
+		// an intent with no label.
+		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
+		wiring.onAgentSettled(false);
+		expect(published).toEqual([]);
+		// The file is still this session's work, so the next turn that
+		// says something names it.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Later work"));
+		wiring.onAgentSettled(false);
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Later work");
+		expect(published[0].paths).toEqual(["/tmp/work/b.ts"]);
 	});
 
 	test("ignores a tool whose target is not a path", () => {
@@ -57,7 +79,7 @@ describe("intent wiring", () => {
 	});
 
 	test("publishes the assistant's first line as the label", () => {
-		const { service, published } = recorder();
+		const { service, published } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading the registry\nand more"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
@@ -93,7 +115,7 @@ describe("intent wiring", () => {
 	});
 
 	test("an aborted turn publishes no intent", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, patches, current, aborts } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
@@ -107,12 +129,40 @@ describe("intent wiring", () => {
 		// The live publication already sent the cut-off label, so the
 		// peer must be put right: the store puts the label back.
 		expect(aborts.count).toBe(1);
+		// What the peer reads now is what the retraction left behind.
+		// The cut-off turn named nothing, so there is no label before it
+		// to put back and the peer is left with no intent at all.
+		expect(current()).toBeUndefined();
+		// The retraction is a patch on the registration, not a missing
+		// write: the peer has to be told.
+		const last = patches[patches.length - 1];
+		expect(last).toBeDefined();
+		expect(last.intent).toBeUndefined();
 		// The next turn says something, and it names its own work.
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing the fix"));
 		wiring.onAgentSettled(false);
-		const last = published[published.length - 1];
-		expect(last.label).toBe("Writing the fix");
+		const last2 = published[published.length - 1];
+		expect(last2.label).toBe("Writing the fix");
+	});
+
+	test("an aborted turn puts back the intent the peer saw before", () => {
+		const { service, current } = wireRecorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// An earlier turn said what the session was about.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled(false);
+		expect(current()?.label).toBe("Reading the registry");
+		// The turn that is cut off said something else and read a file.
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onMessageEnd(assistantMessage("Rewriting the peer wire"));
+		wiring.onAgentSettled(true);
+		// The peer is put right: the label it saw before the turn is
+		// back, and the file the turn really touched stays.
+		expect(current()?.label).toBe("Reading the registry");
+		expect(current()?.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 
 	test("an aborted turn hands the store the files its own tools touched", () => {
@@ -142,7 +192,7 @@ describe("intent wiring", () => {
 	});
 
 	test("an aborted turn retracts the live publication it made", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, aborts } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
 		// The assistant says what the turn is about first, so the live
@@ -169,7 +219,7 @@ describe("intent wiring", () => {
 	});
 
 	test("a turn that begins while the service is down is still undone correctly", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, aborts } = wireRecorder();
 		let ready = false;
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		// The turn begins while the peer service is down: there is no
