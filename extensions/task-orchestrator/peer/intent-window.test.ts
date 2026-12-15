@@ -21,7 +21,7 @@ describe("the intent's path window", () => {
 		// accept `file_path`. A custom or MCP tool that uses it must not
 		// have its target dropped: the file is this session's work.
 		wiring.onToolResult("read", { file_path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -35,7 +35,7 @@ describe("the intent's path window", () => {
 		// wrote, so the intent has to resolve it the way the tool does -
 		// otherwise the peer is told about a file that was never touched.
 		wiring.onToolResult("read", { path: "@a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -48,7 +48,7 @@ describe("the intent's path window", () => {
 		// must not crowd out the file the session moves to afterwards.
 		for (let i = 0; i < 25; i++) wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toContain("/tmp/work/a.ts");
 		expect(last.paths).toContain("/tmp/work/b.ts");
@@ -60,17 +60,71 @@ describe("the intent's path window", () => {
 		// The turn touched a file and said nothing: the file is still this
 		// session's work.
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		// The next turn says something, and the file it touched earlier is
 		// still there.
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing"));
 		wiring.onToolResult("write", { path: "/tmp/work/b.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		// The newest path comes first: the file in hand leads, and the
 		// one from before is still listed.
 		expect(last.paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
+	});
+
+	test("an aborted turn keeps the files it touched", () => {
+		const { service, published } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		wiring.onToolResult("write", { path: "/tmp/work/a.ts" }, false);
+		// The count is taken before anything the aborted turn does, so a
+		// publication during the turn is caught rather than counted as
+		// part of the baseline.
+		const count = published.length;
+		wiring.onAgentSettled(true);
+		// The turn was cut off: nothing is published for it.
+		expect(published).toHaveLength(count);
+		// The tool ran, so the file is this session's work. The next turn
+		// names it too.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		wiring.onAgentSettled(false);
+		const last = published[published.length - 1];
+		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("a publication during an aborted turn is caught", () => {
+		const { service, published, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		// The baseline is taken right after the turn starts, before the
+		// turn does anything. A baseline taken later would already count
+		// the live publication, and the assertion below would hold even
+		// if the publication never happened.
+		const baseline = published.length;
+		// The assistant says what the turn is about, so the live
+		// publication really goes out.
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// The turn published while it was still running: the peer saw
+		// the work before the turn was cut off.
+		expect(published).toHaveLength(baseline + 1);
+		expect(published[published.length - 1].label).toBe("Reading the registry");
+		// The turn is cut off. The retraction is the store's business:
+		// the store puts back the label the peer saw before this turn.
+		// What this test owns is that the wiring asked for the
+		// retraction, and named the turn it belongs to.
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(1);
+		// The cut-off turn published no intent of its own: the count
+		// stands where the live publication left it.
+		expect(published).toHaveLength(baseline + 1);
+		// The file the cut-off turn's own tool touched is handed over
+		// explicitly: the store cannot guess it from the published
+		// intent.
+		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 
 	test("the same file spelled two ways is one file", () => {
@@ -81,7 +135,7 @@ describe("the intent's path window", () => {
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onToolResult("read", { path: "a.ts" }, false);
 		wiring.onToolResult("read", { path: "/tmp/work/./a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -92,7 +146,7 @@ describe("the intent's path window", () => {
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		// More files than the window holds.
 		for (let i = 0; i < 25; i++) wiring.onToolResult("read", { path: `/tmp/work/f${i}.ts` }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		// The window holds the twenty newest files, newest first: f24 is
 		// the newest one still in it, and f4 was pushed out.
@@ -129,7 +183,7 @@ describe("the intent's path window", () => {
 		// The file being worked on now is the newest, so it must be among
 		// the five the intent carries.
 		wiring.onToolResult("read", { path: "/tmp/work/current.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toContain("/tmp/work/current.ts");
 		// The newest paths come first: the file in hand leads.
@@ -156,7 +210,7 @@ describe("the intent's path window", () => {
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		wiring.onToolResult("read", { path: "/tmp/work/.ssh/id_rsa" }, false);
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -172,7 +226,7 @@ describe("the intent's path window", () => {
 		// A denied path must not take a slot and push the oldest real
 		// file out.
 		wiring.onToolResult("read", { path: "/tmp/work/.ssh/id_rsa" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toContain("/tmp/work/file-0.ts");
 		expect(last.paths).not.toContain("/tmp/work/.ssh/id_rsa");
@@ -184,7 +238,7 @@ describe("the intent's path window", () => {
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onToolResult("read", { path: "/tmp/work/./a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -196,7 +250,7 @@ describe("the intent's path window", () => {
 		// The write was refused: the file was never changed, so the
 		// session is not working on it and the peer must not be told it is.
 		wiring.onToolResult("write", { path: "/tmp/work/a.ts" }, true);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths ?? []).not.toContain("/tmp/work/a.ts");
 	});
@@ -209,7 +263,7 @@ describe("the intent's path window", () => {
 		// The second write failed on a different file. It names no work,
 		// so it must not take a slot in the window.
 		wiring.onToolResult("write", { path: "/tmp/work/b.ts" }, true);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
 		expect(last.paths ?? []).not.toContain("/tmp/work/b.ts");

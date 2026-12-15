@@ -73,6 +73,49 @@ writing side. The field is optional, so a registration written by a
 build without it still reads as valid — the wire version, the
 registration protocol and the capability string are unchanged.
 
+**An aborted turn publishes no intent.** A turn that was cut off — the
+model stopped mid-sentence — did not finish its work, and its message
+was cut off with it. The label it would have published describes work
+that never completed, so it is not published. The files stay: a tool
+that ran really did touch its file, so that work is this session's work
+and the file remains in the window.
+
+The live publication is retracted. The assistant's first line reaches
+the peer *during* the turn, before the turn settles, so a cut-off turn
+has already put its label on the peer's registration. The retraction
+restores what the peer saw before the turn: the store remembers the
+label and the path window at the start of the turn, puts them back, and
+re-adds the files the aborted turn's tools really touched. The snapshot
+lives in the store, not in the wiring, because by the time the turn is
+known to have been cut off the wiring's own state no longer says what
+the peer saw.
+
+The snapshot is taken at the turn's *first publication*, not at the
+turn's start. A turn can begin while the peer service is down, and
+there is nothing to snapshot through then. The state to restore is the
+state the peer saw before this turn's work reached it, so the snapshot
+belongs to the turn that published, not to the turn that started.
+
+The aborted turn's own files are handed to the store explicitly. The
+store cannot guess them from the published intent: a turn that said
+nothing published no paths, and its files are still this session's work
+because the tools that touched them really ran.
+
+A turn that was cut off leaves an earlier turn's waiting intent alone.
+Each pending intent remembers the turn it came from, so the abort takes
+only its own. There is one waiting intent per turn, not one slot for
+the session: a live update in a later turn must not overwrite an
+earlier turn's work, and an aborted turn must not take an earlier
+turn's work with it.
+
+The retraction says what the registration must carry now, and the three
+answers are told apart: *clear* (nothing was published before the turn,
+so the peer must not be left with the cut-off label), *restore* (the
+label the peer saw before the turn goes back), and *keep* (the
+registration stands). "Nothing to restore" and "the restored intent is
+already what the peer shows" are different answers, and treating them as
+one erased a peer's intent that was never in question.
+
 ## Consequences
 
 - A peer sees what the other sessions are working on without asking.
@@ -84,3 +127,6 @@ registration protocol and the capability string are unchanged.
   registration written by a build with it, and vice versa. The wire
   version, the registration protocol and the capability string are
   unchanged.
+- A peer never reads a cut-off turn's label as this session's
+  description of its work: the aborted turn publishes none, and the
+  live one is retracted.

@@ -204,7 +204,7 @@ describe("the peer lifecycle", () => {
 
 		handlers.toolResult("read", { path: "/tmp/work/a.ts" }, false);
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
-		handlers.agentSettled();
+		handlers.agentSettled(false);
 		expect(intents.map((intent) => intent.label)).toContain("reading it");
 	});
 
@@ -233,14 +233,14 @@ describe("the peer lifecycle", () => {
 		// replaced. That is the point: the reset has to drop it, or the
 		// new session would publish the old session's file.
 		handlers.toolResult("read", { path: "/tmp/work/a.ts" }, false);
-		handlers.agentSettled();
+		handlers.agentSettled(false);
 
 		// The session is replaced: the paths the old session touched are
 		// not the new session's work.
 		handlers.sessionStart();
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
 		handlers.toolResult("read", { path: "/tmp/work/b.ts" }, false);
-		handlers.agentSettled();
+		handlers.agentSettled(false);
 		const last = intents[intents.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
 	});

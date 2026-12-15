@@ -223,11 +223,14 @@ describe("peer intent on the wire", () => {
 		});
 		try {
 			await service.start();
-			service.setIntent({
-				label: "rewriting the registry",
-				paths: ["/tmp/work/a.ts", "/home/u/.ssh/id_rsa"],
-				at: Date.now(),
-			});
+			service.setIntent(
+				{
+					label: "rewriting the registry",
+					paths: ["/tmp/work/a.ts", "/home/u/.ssh/id_rsa"],
+					at: Date.now(),
+				},
+				1,
+			);
 			const registration = service.registration as Peer;
 			expect(registration.intent?.label).toBe("rewriting the registry");
 			expect(registration.intent?.paths).toEqual(["/tmp/work/a.ts"]);
@@ -253,10 +256,10 @@ describe("peer intent on the wire", () => {
 		});
 		try {
 			await service.start();
-			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 1 });
+			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 1 }, 1);
 			const first = service.registration?.updatedAt;
 			const before = writes;
-			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 2 });
+			service.setIntent({ label: "work", paths: ["/tmp/a.ts"], at: 2 }, 2);
 			expect(writes).toBe(before);
 			expect(service.registration?.updatedAt).toBe(first);
 		} finally {
