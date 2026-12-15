@@ -8,7 +8,11 @@
 // module so notification-format.ts, subagent-output.ts, chain-graph.ts,
 // and background-task-inspector.ts share one implementation with no
 // import cycle (notification-format ↔ subagent-output already import
-// each other).
+// each other). The escape-sequence patterns themselves live in
+// lib/output-limits.ts, because the peer layer needs the same ones and must
+// not import from ui/.
+
+import { stripTerminalSequences } from "../../lib/output-limits.ts";
 
 /** Strip terminal control sequences so task-derived text can't drive the
  * user's terminal (M1: OSC-8 link forgery, cursor movement, title/bell/
@@ -16,10 +20,7 @@
  * sequences, OSC sequences (terminated by BEL or ESC \), charset selects,
  * and lone ESC. Plain text (no escapes) passes through byte-identical. */
 export function stripTerminalEscapes(value: string): string {
-	return value
-		.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-		.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
-		.replace(/\x1b[()][0-9A-B]/g, "")
+	return stripTerminalSequences(value)
 		.replace(/\x1b/g, "")
 		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x80-\x9f]/g, "");
 }

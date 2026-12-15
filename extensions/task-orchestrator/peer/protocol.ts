@@ -15,6 +15,7 @@
 // other during a rolling upgrade. Do not rename a code or a capability.
 
 import { createHash, timingSafeEqual } from "node:crypto";
+import { stripTerminalSequences } from "../../lib/output-limits.ts";
 
 export const WIRE_VERSION = 2;
 /** Versions this build accepts on hello/message/response. v1 stays
@@ -238,9 +239,15 @@ export function codePointLength(value: string) {
 }
 
 /** Strip control and format characters from text that lands in a UI or a
- * log line, collapse whitespace, and clamp by code points (not UTF-16). */
+ * log line, collapse whitespace, and clamp by code points (not UTF-16).
+ *
+ * Escape sequences are removed whole, not just their ESC byte: stripping
+ * the byte alone leaves the parameters behind, so `\u001b[31mred\u001b[0m`
+ * would read as `[31mred [0m` in the line the human is looking at. */
 export function cleanLine(value: string, max = 200) {
-	return Array.from(value.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim())
+	return Array.from(
+		stripTerminalSequences(value).replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim(),
+	)
 		.slice(0, max)
 		.join("");
 }

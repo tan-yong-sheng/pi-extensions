@@ -18,6 +18,45 @@
 const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
 
 /**
+ * Terminal escape sequences: CSI (colours, cursor movement), OSC (titles,
+ * hyperlinks) and charset selects.
+ *
+ * A caller that strips only control bytes removes each sequence's ESC byte and
+ * leaves its parameters behind, so `\u001b[31mred\u001b[0m` reads as
+ * `[31mred [0m` in the line a human is looking at. Removing the whole sequence
+ * is the difference between text a terminal shows and text it obeys.
+ *
+ * The trailing OSC pattern catches one whose terminator never arrived: a
+ * hostile or truncated input would otherwise leave `]8;;http://...` on the
+ * line. It runs last, because the passes above can expose an introducer that
+ * was not unterminated when first seen.
+ *
+ * The CSI pattern follows the real grammar - parameter bytes, then
+ * intermediate bytes, then a final byte - so a colon-separated colour
+ * (`ESC [ 38:5:196 m`) is removed whole. A pattern that stopped at the
+ * first letter would leave `[38:5:196m` on the line, and that residue is
+ * printable: a caller that strips only control bytes keeps it.
+ *
+ * It matches up to the end of the input, excluding only BEL, and stops at
+ * nothing else. A malformed OSC such as `ESC ] payload ESC [` carries an ESC
+ * that is not a terminator, and a pattern that stopped at that ESC would
+ * remove the introducer alone and leave `]payload` on the line - the residue
+ * the whole pass exists to prevent.
+ *
+ * Two forms are left for the tail to catch, because the clean pass above
+ * needs an ESC-free body: one terminated by BEL whose body carries an ESC,
+ * and one that never terminates at all.
+ */
+export function stripTerminalSequences(value: string): string {
+	return value
+		.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+		.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
+		.replace(/\u001b[()][0-9A-B]/g, "")
+		.replace(/\u001b\][^\u0007]*\u0007/g, "")
+		.replace(/\u001b\][^\u0007]*$/g, "");
+}
+
+/**
  * Strip control bytes, leaving printable text and UTF-8 glyphs alone.
  *
  * A branch name, a base ref, or a remote name can come from a cloned

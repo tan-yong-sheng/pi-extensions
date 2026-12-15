@@ -5,6 +5,7 @@ import {
 	cutByGrapheme,
 	plainTextMultiline,
 	positiveLimit,
+	stripTerminalSequences,
 } from "./output-limits.ts";
 
 describe("plainTextMultiline", () => {
@@ -227,5 +228,46 @@ describe("cutByGrapheme", () => {
 				expect(prefixes(source)).toContain(out);
 			}
 		}
+	});
+});
+
+describe("stripTerminalSequences", () => {
+	test("removes a whole CSI, OSC and charset sequence, not just the ESC byte", () => {
+		expect(stripTerminalSequences("\u001b[31mred\u001b[0m")).toBe("red");
+		expect(stripTerminalSequences("\u001b]8;;http://evil\u0007click")).toBe("click");
+		expect(stripTerminalSequences("\u001b(Bplain")).toBe("plain");
+	});
+
+	test("plain text passes through byte-identical", () => {
+		expect(stripTerminalSequences("plain text")).toBe("plain text");
+	});
+
+	test("an OSC whose body carries an ESC is removed whole", () => {
+		// The ESC is not a terminator here. A pattern that stopped at it
+		// would remove the introducer alone and leave "]a b" on the line.
+		expect(stripTerminalSequences("\u001b]a\u001bb\u0007")).toBe("");
+	});
+
+	test("an unterminated OSC is removed to the end of the input", () => {
+		expect(stripTerminalSequences("\u001b]payload\u001b[")).toBe("");
+		expect(stripTerminalSequences("before\u001b]mid\u001b[after")).toBe("before");
+		expect(stripTerminalSequences("\u001b]unterminated")).toBe("");
+	});
+
+	test("a colon-separated CSI colour is removed whole", () => {
+		// The SGR indexed-colour form uses colons, and a pattern that
+		// stopped at the first letter left "[38:5:196m" on the line.
+		expect(stripTerminalSequences("\u001b[38:5:196mred\u001b[0m")).toBe("red");
+		expect(stripTerminalSequences("\u001b[1;38:2::255:0:128mred\u001b[0m")).toBe("red");
+	});
+
+	test("text that only looks like a sequence is left alone", () => {
+		expect(stripTerminalSequences("a[31mred")).toBe("a[31mred");
+		expect(stripTerminalSequences("100% sure")).toBe("100% sure");
+	});
+
+	test("text after a terminated OSC is kept", () => {
+		expect(stripTerminalSequences("\u001b]x\u001b\\y")).toBe("y");
+		expect(stripTerminalSequences("\u001b]plain\u0007tail")).toBe("tail");
 	});
 });
