@@ -21,6 +21,15 @@ export type CollisionHookOptions = {
 	deliver: (message: string) => void;
 	/** False disables the guard entirely: no log, no warning. */
 	enabled?: boolean;
+	/** The directory the session's tools resolve their relative paths
+	 * against.
+	 *
+	 * The guard names a write the way the peer intent names it, and the
+	 * two must agree: a write that the intent calls `src/app.ts` and the
+	 * collision log calls `/other/src/app.ts` is two files, so a real
+	 * collision would not be seen. The registration's own `cwd` is the
+	 * process directory, which is not necessarily the session's. */
+	sessionCwd?: () => string | undefined;
 };
 
 /** The callbacks `index.ts` wires to the Pi SDK's tool events. */
@@ -38,11 +47,18 @@ export type CollisionHook = {
  * Two spellings are accepted, and both are real. The SDK's built-in file
  * tools name their parameter `path`, but the SDK's own renderers and this
  * repository's parsers also accept `file_path` (see
- * `model/tool-call-format.ts` and `protected-paths.ts`). A custom or MCP
- * tool that names its parameter `file_path` would otherwise have its
- * target dropped here - from the collision guard's view of the write, and
- * from the peer's intent (ADR-0017). One place reads the key, so both
- * callers see the same file. */
+ * `model/tool-call-format.ts` and `protected-paths.ts`). A `read`, `write`
+ * or `edit` call that names its parameter `file_path` would otherwise have
+ * its target dropped here - from the collision guard's view of the write,
+ * and from the peer's intent (ADR-0017). One place reads the key, so both
+ * callers see the same file.
+ *
+ * The fallback does not widen the set of tools that are watched: both
+ * callers gate on the tool name first, so a tool with another name is not
+ * watched whatever its parameter is called. The gate is on the name and
+ * not on the tool's origin, so a custom or MCP tool that happens to be
+ * called `read`, `write` or `edit` is watched too - it names a path the
+ * same way, and the peer has to know which file it is working on. */
 export function toolPath(input: unknown): string | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
 	const record = input as Record<string, unknown>;
@@ -104,7 +120,16 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		if (guard && guardService === service) {
-			if (refreshName && guardSession) guardSession.name = publishedName(service);
+			if (refreshName && guardSession) {
+				guardSession.name = publishedName(service);
+				// The session's directory can arrive after the guard was
+				// built: the guard is created on the first write, and a
+				// session that starts in another directory reports it at
+				// session_start. Keeping the two in step means the write
+				// is named the way the intent names it.
+				const cwd = options.sessionCwd?.();
+				if (cwd) guardSession.cwd = cwd;
+			}
 			return guard;
 		}
 		if (options.enabled === false) {
@@ -114,7 +139,16 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		const self = service.registry.self;
-		guardSession = { instanceId: self.instanceId, name: initialName(service), cwd: self.cwd };
+		// The session's own directory wins over the registration's: it is
+		// the directory the session's tools resolve against, so it is the
+		// directory a write really lands in. The registration's `cwd` is
+		// the process directory, which is the same thing in the ordinary
+		// case and the wrong thing when the session runs elsewhere.
+		guardSession = {
+			instanceId: self.instanceId,
+			name: initialName(service),
+			cwd: options.sessionCwd?.() ?? self.cwd,
+		};
 		guard = createCollisionGuard({
 			registry: service.registry,
 			session: guardSession,

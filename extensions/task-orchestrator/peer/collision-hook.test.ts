@@ -395,4 +395,54 @@ describe("collision hook", () => {
 		hook.onToolExecutionEnd("write", "c3", false);
 		expect(reads).toBe(afterWrite);
 	});
+
+	test("names a write against the session's directory, not the registration's", async () => {
+		// The peer intent and the collision guard both name the files a
+		// session touches. If they resolve against different directories,
+		// the same write has two names, and a real collision is not seen.
+		const { service } = await oneSession("collision-hook-session-cwd-", "/tmp");
+		const warnings: string[] = [];
+		const hook = createCollisionHook({
+			getPeerService: () => service,
+			deliver: (message) => warnings.push(message),
+			// The session runs somewhere else than the process.
+			sessionCwd: () => "/tmp/session-dir",
+		});
+
+		hook.onToolCall("write", "c1", { path: "app.ts" });
+		hook.onToolExecutionEnd("write", "c1", false);
+
+		const logPath = service.registry.paths.writeLogPathFor(service.registry.self.instanceId);
+		const log = JSON.parse(readFileSync(logPath, "utf8")) as { writes: { path: string }[] };
+		// The write is named against the session's directory, so it is the
+		// same name the intent gives it.
+		expect(log.writes[0]?.path).toBe("/tmp/session-dir/app.ts");
+	});
+
+	test("a session directory that arrives later still wins", async () => {
+		// The guard is built on the first write, which can be before the
+		// session reports its directory. The two must not drift apart.
+		const { service } = await oneSession("collision-hook-late-cwd-", "/tmp");
+		let sessionCwd: string | undefined;
+		const hook = createCollisionHook({
+			getPeerService: () => service,
+			deliver: () => {},
+			sessionCwd: () => sessionCwd,
+		});
+
+		// The first write happens before the session reports its directory.
+		hook.onToolCall("write", "c1", { path: "first.ts" });
+		hook.onToolExecutionEnd("write", "c1", false);
+
+		// The session reports its directory.
+		sessionCwd = "/tmp/session-dir";
+		hook.onToolCall("write", "c2", { path: "second.ts" });
+		hook.onToolExecutionEnd("write", "c2", false);
+
+		const logPath = service.registry.paths.writeLogPathFor(service.registry.self.instanceId);
+		const log = JSON.parse(readFileSync(logPath, "utf8")) as { writes: { path: string }[] };
+		const paths = log.writes.map((entry) => entry.path);
+		// The later write is named against the session's directory.
+		expect(paths).toContain("/tmp/session-dir/second.ts");
+	});
 });

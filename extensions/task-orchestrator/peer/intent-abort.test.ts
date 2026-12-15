@@ -9,11 +9,11 @@
 
 import { describe, expect, test } from "bun:test";
 import { createIntentWiring } from "./intent-wiring.ts";
-import { assistantMessage, recorder } from "./intent-wiring-helpers.ts";
+import { assistantMessage, recorder, wireRecorder } from "./intent-wiring-helpers.ts";
 
 describe("intent abort", () => {
 	test("an aborted turn publishes no intent", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, patches, current, aborts } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
@@ -27,12 +27,40 @@ describe("intent abort", () => {
 		// The live publication already sent the cut-off label, so the
 		// peer must be put right: the store puts the label back.
 		expect(aborts.count).toBe(1);
+		// What the peer reads now is what the retraction left behind.
+		// The cut-off turn named nothing, so there is no label before it
+		// to put back and the peer is left with no intent at all.
+		expect(current()).toBeUndefined();
+		// The retraction is a patch on the registration, not a missing
+		// write: the peer has to be told.
+		const last = patches[patches.length - 1];
+		expect(last).toBeDefined();
+		expect(last.intent).toBeUndefined();
 		// The next turn says something, and it names its own work.
 		wiring.onAgentStart();
 		wiring.onMessageEnd(assistantMessage("Writing the fix"));
 		wiring.onAgentSettled(false);
-		const last = published[published.length - 1];
-		expect(last.label).toBe("Writing the fix");
+		const last2 = published[published.length - 1];
+		expect(last2.label).toBe("Writing the fix");
+	});
+
+	test("an aborted turn puts back the intent the peer saw before", () => {
+		const { service, current } = wireRecorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		// An earlier turn said what the session was about.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled(false);
+		expect(current()?.label).toBe("Reading the registry");
+		// The turn that is cut off said something else and read a file.
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onMessageEnd(assistantMessage("Rewriting the peer wire"));
+		wiring.onAgentSettled(true);
+		// The peer is put right: the label it saw before the turn is
+		// back, and the file the turn really touched stays.
+		expect(current()?.label).toBe("Reading the registry");
+		expect(current()?.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 
 	test("an aborted turn hands the store the files its own tools touched", () => {
@@ -62,17 +90,25 @@ describe("intent abort", () => {
 	});
 
 	test("an aborted turn retracts the live publication it made", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, aborts } = wireRecorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
 		// The assistant says what the turn is about first, so the live
 		// publication has a label to carry and really goes out.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		// The live publication is on the wire. Without it there is nothing
-		// to retract, and this test would pass whatever the code did.
-		expect(published).toHaveLength(1);
+		// The live publications are on the wire: the label when the
+		// message ended, the path when the tool touched the file.
+		// Without them there is nothing to retract, and this test would
+		// pass whatever the code did.
+		//
+		// The count is exact: a regression that drops the message-end
+		// update while keeping the tool update would publish once, and
+		// one that drops the tool update would publish once. Only two
+		// says both went out.
+		expect(published.length).toBe(2);
 		expect(published[0].label).toBe("Reading the registry");
+		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The turn is cut off. The peer must be put right.
 		wiring.onAgentSettled(true);
 		expect(aborts.count).toBe(1);
@@ -81,7 +117,7 @@ describe("intent abort", () => {
 	});
 
 	test("a turn that begins while the service is down is still undone correctly", () => {
-		const { service, published, aborts } = recorder();
+		const { service, published, aborts } = wireRecorder();
 		let ready = false;
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		// The turn begins while the peer service is down: there is no
@@ -96,7 +132,11 @@ describe("intent abort", () => {
 		// and this path. Without the publication there would be nothing
 		// for the retraction to take back, and the test would pass
 		// without ever reaching the lost-retraction case.
-		expect(published.length).toBeGreaterThan(0);
+		//
+		// The exact label sequence is asserted, not just a count: a count
+		// passes as soon as anything was published, which would not prove
+		// THIS turn's label went out.
+		expect(published.map((entry) => entry.label)).toEqual(["Reading the registry"]);
 		expect(published[published.length - 1].label).toBe("Reading the registry");
 		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The service goes down again before the turn is cut off. The
@@ -314,7 +354,10 @@ describe("intent abort", () => {
 		// The service comes up. Both turns' work is published.
 		ready = true;
 		wiring.onAgentStart();
-		wiring.onMessageEnd(assistantMessage("Writing"));
+		wiring.onMessageEnd(assistantMessage("Reading the registry again"));
+		// The work that waited for the service is published when the
+		// service comes up, and then this turn's label goes out.
+		expect(published.length).toBeGreaterThan(0);
 		const labels = published.map((entry) => entry.label);
 		expect(labels).toContain("Reading the registry");
 		expect(labels).toContain("Reading it again");
