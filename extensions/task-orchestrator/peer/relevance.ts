@@ -11,7 +11,8 @@
 // What counts as relevant:
 //
 //   RELEVANT   - the peer's intent names a path that resolves inside my
-//                working directory. We are working on the same file.
+//                working directory. We are working in the same tree, so
+//                its edits can collide with mine.
 //   UNKNOWN    - the peer published no intent, or an intent with no
 //                paths, or there is no working directory to compare
 //                against. Unknown is NOT unrelated: a peer that named
@@ -44,12 +45,16 @@ export enum Relevance {
 	Unrelated = 2,
 }
 
-/** Split a path into its segments, ignoring the separator's flavour.
+/** Split a path into its segments.
  *
- * A path is compared by segment, not by prefix, so the separator does
- * not matter: a Windows path and a POSIX path split the same way. */
-function segmentsOf(path: string): string[] {
-	return path.split(/[\\/]+/).filter((segment) => segment.length > 0);
+ * Windows accepts both separators, and a path published from there may
+ * carry either, so both split there. POSIX names one separator only: a
+ * backslash is an ordinary character in a file name, and splitting on
+ * it would cut `my\\file.ts` into two segments that name nothing, so
+ * the peer touching it would read as unrelated. */
+function segmentsOf(path: string, platform: NodeJS.Platform): string[] {
+	const separator = platform === "win32" ? /[\\/]+/ : /\/+/;
+	return path.split(separator).filter((segment) => segment.length > 0);
 }
 
 /** True when `child` is `parent` or lives inside it.
@@ -63,8 +68,8 @@ export function pathWithin(
 	child: string,
 	platform: NodeJS.Platform = process.platform,
 ): boolean {
-	const parentSegments = segmentsOf(pathKey(parent, platform));
-	const childSegments = segmentsOf(pathKey(child, platform));
+	const parentSegments = segmentsOf(pathKey(parent, platform), platform);
+	const childSegments = segmentsOf(pathKey(child, platform), platform);
 	if (childSegments.length < parentSegments.length) return false;
 	for (let i = 0; i < parentSegments.length; i++) {
 		if (parentSegments[i] !== childSegments[i]) return false;

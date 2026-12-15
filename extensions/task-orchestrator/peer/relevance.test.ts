@@ -108,6 +108,16 @@ describe("relevance", () => {
 		expect(pathWithin("/work/app", "/WORK/APP/a.ts", "darwin")).toBe(true);
 		expect(pathWithin("/work/app", "/WORK/APP/a.ts", "linux")).toBe(false);
 	});
+
+	test("a backslash is a separator on Windows and a file-name character on POSIX", () => {
+		// On POSIX a backslash is an ordinary character, so this path names
+		// one file directly inside /work. Splitting on it would cut that
+		// name in two and read the peer as unrelated.
+		expect(pathWithin("/work", "/work/my\\file.ts", "linux")).toBe(true);
+		// On Windows the same string is a directory and a file inside it.
+		expect(pathWithin("C:\\work", "C:\\work\\dir\\a.ts", "win32")).toBe(true);
+		expect(pathWithin("C:\\work", "C:\\other\\a.ts", "win32")).toBe(false);
+	});
 });
 
 describe("the peer rows in relevance order", () => {
@@ -187,7 +197,7 @@ describe("the peer rows in relevance order", () => {
 	});
 
 	test("without a cwd the order is the startedAt order", () => {
-		// The peer whose intent IS mine has the EARLIER ref and the LATER
+		// The peer whose intent IS mine has the EARLIER ref and the EARLIER
 		// session, so a sort that ran without a cwd - and so reordered by
 		// relevance - would put it first. Without a cwd there is nothing
 		// to compare, so the order is the `startedAt` order.
