@@ -119,43 +119,13 @@ function normalize(
 		// path, and turning it into one would publish a file that was
 		// never written. The caller decides what to do with the failure.
 		//
-		// `fileURLToPath` applies the HOST platform's rules, so it is only
-		// the SDK's rule when the platform asked for is the platform this
-		// runs on. For the other platform the URL is converted by hand, so
-		// the `platform` option means what it says instead of being
-		// silently ignored for `file://` spellings.
-		if (options.platform === process.platform) return fileURLToPath(normalized);
-		return fileUrlToPathFor(normalized, options.platform);
+		// `fileURLToPath` takes the platform's rules as an option, so the
+		// `platform` option means what it says even for a URL: without it
+		// the conversion would follow the HOST platform, and the Windows
+		// half of the mirror would never be exercised for a URL.
+		return fileURLToPath(normalized, { windows: options.platform === "win32" });
 	}
 	return normalized;
-}
-
-/** Convert a `file://` URL to a path for a platform other than this one.
- *
- * `fileURLToPath` cannot be asked for another platform's rules, so the
- * URL is read by hand: the host becomes a UNC prefix on Windows, a drive
- * letter comes from the path's first segment, and the rest is decoded
- * and joined with that platform's separator. */
-function fileUrlToPathFor(value: string, platform: NodeJS.Platform): string {
-	const paths = platform === "win32" ? win32 : posix;
-	const url = new URL(value);
-	// A `file://` URL always carries a path, but `file://host` with no
-	// path is not one. The SDK throws on it, so this does too.
-	if (!url.pathname) throw new TypeError(`Invalid file URL: ${value}`);
-	const decoded = decodeURIComponent(url.pathname);
-	if (platform === "win32") {
-		// `/C:/dir/f.ts` is a drive path; `/dir/f.ts` is a rooted path.
-		const drive = decoded.match(/^\/([a-z]):(.*)$/i);
-		if (drive) return `${drive[1].toUpperCase()}:${drive[2].replaceAll("/", "\\")}`;
-		if (url.hostname) {
-			return `\\\\${url.hostname}${decoded.replaceAll("/", "\\")}`;
-		}
-		return decoded.replaceAll("/", "\\");
-	}
-	// A POSIX host cannot address another machine's file, so the SDK
-	// rejects a URL with a host. The same rule applies here.
-	if (url.hostname) throw new TypeError(`File URL host must be "localhost" or empty on linux`);
-	return decoded;
 }
 
 /** A POSIX path that names a Windows drive, as the SDK rewrites it. */

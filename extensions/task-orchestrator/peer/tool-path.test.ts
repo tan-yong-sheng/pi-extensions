@@ -112,9 +112,10 @@ describe("the tool path mirror", () => {
 	});
 
 	test("a file URL converts with the rules of the platform asked for", () => {
-		// `fileURLToPath` applies the host platform's rules, so on a POSIX
-		// host it cannot produce the Windows path. The `platform` option
-		// must still mean what it says for a `file://` spelling.
+		// `fileURLToPath` applies the host platform's rules unless it is
+		// told otherwise, so the `platform` option must be passed through
+		// to it. Without that, the Windows half of the mirror would never
+		// be exercised for a URL.
 		expect(resolveToolPath("file:///C:/dir/f.ts", "/work", { platform: "win32" })).toBe(
 			"C:\\dir\\f.ts",
 		);
@@ -122,13 +123,16 @@ describe("the tool path mirror", () => {
 			"/tmp/f.ts",
 		);
 		// A host is a UNC share on Windows, and is not addressable at all
-		// on POSIX - where the SDK's own converter refuses it. The
-		// mirror names no path either way, because a path the tool
-		// cannot write names no work.
+		// on POSIX - where the SDK's own converter refuses it. The mirror
+		// names no path on POSIX and the UNC path on Windows.
 		expect(resolveToolPath("file://server/share/f.ts", "/work", { platform: "win32" })).toBe(
 			"\\\\server\\share\\f.ts",
 		);
 		expect(resolveToolPath("file://server/share/f.ts", "/work", { platform: "linux" })).toBeUndefined();
+		// A URL with an encoded separator is refused by Node's own
+		// converter, on both platforms. The mirror refuses it too.
+		expect(resolveToolPath("file:///C:/dir%2Fsub/f.ts", "/work", { platform: "win32" })).toBeUndefined();
+		expect(resolveToolPath("file:///dir%2Fsub/f.ts", "/work", { platform: "linux" })).toBeUndefined();
 	});
 
 	test("a malformed file URL names no path", async () => {
