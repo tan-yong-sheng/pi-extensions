@@ -51,8 +51,11 @@ export type PeerLifecycleHandlers = {
 	 * they did is this session's work, and the window moves to them. */
 	agentSettled: (aborted: boolean) => void;
 	/** The session was replaced. The old session's work is over: the
-	 * paths the previous session touched are not this session's work. */
-	sessionStart: () => void;
+	 * paths the previous session touched are not this session's work.
+	 *
+	 * `ctx` carries the directory the SDK runs the session in, which is
+	 * not necessarily the process's directory. */
+	sessionStart: (ctx?: { cwd?: string }) => void;
 };
 
 /**
@@ -62,6 +65,12 @@ export type PeerLifecycleHandlers = {
  * there is nothing to republish yet. The intent still tracks the turn, so
  * it is ready when the service comes up. `cwd` is the session's working
  * directory, the base every relative path is resolved against.
+ *
+ * The session's working directory is not necessarily the process's: the
+ * SDK can run a session against a directory other than the one the
+ * extension was loaded in. `sessionStart` takes the directory the SDK
+ * reports and resolves paths against that, so the path the intent names
+ * is the path the tool wrote.
  */
 export function createPeerLifecycleHandlers(options: {
 	getService: () => PeerService | null | undefined;
@@ -73,10 +82,13 @@ export function createPeerLifecycleHandlers(options: {
 	let publishedName: string | undefined;
 	let published = false;
 	let cacheService: PeerService | null | undefined;
+	// The directory the session runs in, as the SDK reports it. Until the
+	// SDK says otherwise, the process's directory is the best guess.
+	let sessionCwd: string | undefined;
 
 	const intent = createIntentWiring({
 		getService: () => options.getService() ?? undefined,
-		cwd: options.cwd,
+		cwd: () => sessionCwd ?? options.cwd(),
 	});
 	return {
 		seed(name: string | undefined) {
@@ -126,6 +138,18 @@ export function createPeerLifecycleHandlers(options: {
 		messageEnd: (message) => intent.onMessageEnd(message),
 		agentStart: () => intent.onAgentStart(),
 		agentSettled: (aborted) => intent.onAgentSettled(aborted),
-		sessionStart: () => intent.onSessionStart(),
+		sessionStart: (ctx) => {
+			// The SDK's directory is the one the session's tools resolve
+			// their relative paths against, so it is the one the intent's
+			// paths must be resolved against too.
+			//
+			// A session that reports no directory gets the process
+			// directory, not the previous session's directory: a
+			// replacement is a new session, and resolving its relative
+			// paths against the old session's directory would name files
+			// the new session never touched.
+			sessionCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : undefined;
+			intent.onSessionStart();
+		},
 	};
 }
