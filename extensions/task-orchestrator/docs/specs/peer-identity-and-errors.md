@@ -336,12 +336,13 @@ normalized, and a ZWJ emoji sequence can change. The schema rejects model
 input over the cap before send, so this normalization does not silently
 truncate an over-cap model summary.
 
-One case does lose text, and it is bounded to a line: an escape sequence
-that never terminates - a truncated `ESC ]` or `ESC [` in a hostile or
-cut-off value - ends at its own end of line, so the rest of that line goes
-with it. The lines after it survive. A peer chooses that text, so the
-alternative is to let it choose how the reader's terminal renders
-everything after it.
+One case does lose text, and it is bounded to a line: a string control - a
+truncated `ESC ]` in a hostile or cut-off value - ends at its own end of
+line, so the rest of that line goes with it. The lines after it survive. A
+peer chooses that text, so the alternative is to let it choose how the
+reader's terminal renders everything after it. A truncated CSI is tighter:
+it ends at its first final byte, so only its own introducer and parameters
+are lost, never the text that stopped it.
 
 `PeerOutbox` normalizes a provided summary with `cleanLine` at submission
 and persisted-row read, using the same 200-code-point cap. If the cleaned

@@ -316,6 +316,20 @@ describe("stripTerminalSequences", () => {
 		// trips the test timeout instead.
 		const hostile = "\u001b]".repeat(500_000);
 		expect(stripTerminalSequences(hostile)).toBe("");
+		// The other two introducers, and a DCS holding the introducer the
+		// OSC pass used to delete, so the DCS then ran to the end of the line.
+		expect(stripTerminalSequences("\u001bP".repeat(500_000))).toBe("");
+		expect(stripTerminalSequences("\u001b[".repeat(500_000))).toBe("");
+		expect(stripTerminalSequences("\u001bP\u001b]".repeat(250_000))).toBe("");
+	});
+
+	test("a string control swallows an introducer inside its own body", () => {
+		// Two passes let the OSC one delete the ST that the DCS one needed,
+		// and the DCS then ran to the end of the line - deleting the visible
+		// text after it. One pass over both forms in introducer order keeps
+		// the body opaque.
+		expect(stripTerminalSequences("\u001bP\u001b]8;;u\u001b\\text")).toBe("text");
+		expect(stripTerminalSequences("a\u001b]x\u001bPbody\u001b\\y")).toBe("ay");
 	});
 
 	test("a sequence that never ends is bounded to its own line", () => {
@@ -390,7 +404,7 @@ describe("stripTerminalSequences", () => {
 		// holding one. A stray ESC is dropped on its own.
 		expect(stripTerminalSequences("a\u001bb")).not.toContain("\u001b");
 		expect(stripTerminalSequences("\u001b")).toBe("");
-		expect(stripTerminalSequences("a\u001b\u001b[0mb")).toBe("a");
+		expect(stripTerminalSequences("a\u001b\u001b[0mb")).toBe("ab");
 	});
 
 	test("an empty string stays empty", () => {

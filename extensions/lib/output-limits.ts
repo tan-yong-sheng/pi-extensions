@@ -73,28 +73,43 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * caller's control-byte pass would have to leave for the line to be safe.
  *
  * What the function does NOT promise is that the text survives: an unterminated
- * string control or CSI ends at its own end of line, so a line holding one
- * loses the rest of that line. A peer chooses this text; the alternative is
- * letting it choose how the caller's terminal renders everything after it.
- */
+ * string control ends at its own end of line, so a line holding one loses the
+ * rest of that line. A peer chooses this text; the alternative is letting it
+ * choose how the caller's terminal renders everything after it. A truncated
+ * CSI is tighter - it loses only its own introducer and parameters, and the
+ * byte that stopped it is kept. */
 export function stripTerminalSequences(value: string): string {
 	return (
 		value
-			// OSC: BEL or ST ends it.
-			.replace(/(?:\u001b\]|\u009d)[^\u0007\n]*?(?:\u0007|\u001b\\|\u009c|$)/gm, "")
-			// DCS, SOS, PM, APC: only ST ends it.
-			.replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\n]*?(?:\u001b\\|\u009c|$)/gm, "")
+			// A doubled introducer: the first ESC is stray, because a final byte is
+			// never ESC. This runs first, before any pass can delete the sequence
+			// the second ESC starts and leave the first one adjacent to printable
+			// text, where the ESC grammar would then eat that text.
+			.replace(/\u001b+(?=\u001b|\u009b)/g, "")
+			// String controls, in one pass and in introducer order. Separate passes
+			// let the first delete the terminator the second needs, and the second
+			// then run to the end of the line: a DCS whose body holds an OSC used
+			// to take the text after it. OSC ends at BEL, ST or end of line; the
+			// others end at ST alone.
+			.replace(
+				/(?:(?:\u001b\]|\u009d)(?:[^\n\u0007]*?(?:\u0007|\u001b\\|\u009c|$))|(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\n]*?(?:\u001b\\|\u009c|$))/gm,
+				"",
+			)
 			// CSI: parameters, intermediates, then a final byte. Two passes, so a
 			// truncated sequence cannot eat the next one: the first removes only
 			// complete sequences, and the second removes what is left of a
-			// truncated one - its introducer and the bytes it claimed - stopping
-			// at the first byte that belongs to something else. A single pass
-			// that consumed a terminator would swallow the following ESC and turn
-			// that real sequence into printable residue.
+			// truncated one - its introducer and every byte that could belong to
+			// its parameter or intermediate phase - stopping at the first byte
+			// that belongs to something else. A single pass that consumed a
+			// terminator would swallow the following ESC and turn that real
+			// sequence into printable residue.
 			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*[@-~]/g, "")
-			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*/g, "")
-			// Every other escape form, and a stray ESC.
-			.replace(/\u001b[\x20-\x2F]*[\x30-\x7E]/g, "")
+			.replace(/(?:\u001b\[|\u009b)[\x20-\x3f]*/g, "")
+			// The ESC grammar itself: introducer, intermediates, one final byte. A
+			// sequence that ends before its final byte still loses its
+			// intermediates, so `ESC (` leaves nothing rather than `(`.
+			.replace(/\u001b[\x20-\x2f]*(?:[\x30-\x7e]|$)/gm, "")
+			// Anything left is a stray ESC, which cannot be printed.
 			.replace(/\u001b/g, "")
 	);
 }

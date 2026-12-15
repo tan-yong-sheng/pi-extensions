@@ -20,9 +20,11 @@ import { stripTerminalSequences } from "../../lib/output-limits.ts";
  * read its contract there; this wrapper drops what that one deliberately
  * leaves, the C0 controls except \n and \t, DEL and the C1 controls.
  *
- * Note that the shared helper ends an unterminated string control or CSI at
- * the end of its own line, so text after it on that line is removed with the
- * sequence. Plain text (no escapes) passes through byte-identical. */
+ * Note that the shared helper ends an unterminated string control at the end
+ * of its own line, so text after it on that line is removed with the
+ * sequence. A truncated CSI is tighter: it loses only its own introducer and
+ * parameters, and the byte that stopped it stays. Plain text (no escapes)
+ * passes through byte-identical. */
 export function stripTerminalEscapes(value: string): string {
 	return stripTerminalSequences(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x80-\x9f]/g, "");
 }
