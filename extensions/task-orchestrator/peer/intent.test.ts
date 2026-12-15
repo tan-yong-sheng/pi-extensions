@@ -124,6 +124,16 @@ describe("intentPaths", () => {
 		expect(intentPaths(["@.config/gh/hosts.yml"], "/tmp/work")).toEqual([]);
 	});
 
+	test("drops a spelling that names no path", () => {
+		// The SDK's own file tool throws on a malformed `file://` URL, so
+		// no file is written and the path names no work. Without the
+		// drop, the path would reach the denylist as `undefined`.
+		expect(intentPaths(["file://not a url/"], "/tmp/work")).toEqual([]);
+		expect(intentPaths(["file://not a url/", "ok.ts"], "/tmp/work")).toEqual([
+			"/tmp/work/ok.ts",
+		]);
+	});
+
 	test("keeps at most five paths and drops duplicates", () => {
 		const many = Array.from({ length: 8 }, (_, index) => `/tmp/f${index}.ts`);
 		const paths = intentPaths([...many, "/tmp/f0.ts"], "/tmp/work");
