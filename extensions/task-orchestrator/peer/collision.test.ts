@@ -227,6 +227,25 @@ describe("collision guard", () => {
 		expect(warnings[0]).toContain("app.ts");
 	});
 
+	test("a spelling that names no path is ignored", async () => {
+		// The SDK's own file tool throws on a malformed `file://` URL, so
+		// the call never runs. The guard resolves the path at tool-call
+		// time, before the tool has run, so it must not throw either: that
+		// would take the extension down on a spelling the tool would have
+		// rejected anyway.
+		const { a, b } = await twoSessions("collision-badurl-", "/tmp");
+		const at = Date.now();
+		const warnings: string[] = [];
+		const guardA = guardFor(a, [], () => at);
+		const guardB = guardFor(b, warnings, () => at);
+
+		expect(() => {
+			guardA.onToolCall("write", "c1", "file://not a url/");
+			guardB.onToolCall("write", "c2", "file://not a url/");
+		}).not.toThrow();
+		expect(warnings).toEqual([]);
+	});
+
 	test("a disabled guard writes no log and warns nobody", async () => {
 		const { a, b } = await twoSessions("collision-off-", "/tmp");
 		const at = Date.now();

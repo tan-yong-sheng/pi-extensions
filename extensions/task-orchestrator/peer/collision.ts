@@ -90,8 +90,11 @@ export const COLLISION_REREAD_WINDOW_MS = 60 * 1000;
  * rewrites - `@a.ts`, `~/a.ts`, a `file://` URL - names the same file
  * here as it does on disk. Resolving the raw spelling instead would
  * watch a file that was never touched, and would let a denied path
- * through the denylist (see `tool-path.ts`). */
-export function normalizeWritePath(path: string, cwd: string): string {
+ * through the denylist (see `tool-path.ts`).
+ *
+ * Undefined when the spelling names no path at all: the SDK's own tools
+ * throw on it, so the tool never ran and there is nothing to watch. */
+export function normalizeWritePath(path: string, cwd: string): string | undefined {
 	return resolveToolPath(path, cwd);
 }
 
@@ -260,6 +263,10 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			if (toolName !== "write" && toolName !== "edit" && toolName !== "read") return;
 			if (!path) return;
 			const absolute = normalizeWritePath(path, self.cwd);
+			// A spelling that names no path at all: the SDK's own tool
+			// would throw on it, so the call never ran and there is
+			// nothing to watch.
+			if (!absolute) return;
 			calls.set(toolCallId, { path: absolute });
 			if (toolName === "read") return;
 			if (isDeniedPath(absolute)) return;

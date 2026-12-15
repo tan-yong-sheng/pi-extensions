@@ -11,18 +11,32 @@
 
 import { describe, expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { normalizeToolPath, resolveToolPath } from "./tool-path.ts";
 
 /** The SDK's own resolver, loaded from the installed package. */
 async function sdkResolver(): Promise<(path: string, cwd: string) => string> {
 	const pkg = Bun.resolveSync("@earendil-works/pi-coding-agent/package.json", process.cwd());
-	const dir = pkg.slice(0, pkg.lastIndexOf("/"));
-	const mod = (await import(`file://${dir}/dist/core/tools/path-utils.js`)) as {
+	const mod = (await import(pathToFileURL(join(dirname(pkg), "dist/core/tools/path-utils.js")).href)) as {
 		resolveToCwd: (path: string, cwd: string) => string;
 	};
 	return mod.resolveToCwd;
+}
+
+/** The SDK's own Windows helper, loaded from the installed package.
+ *
+ * The SDK applies the Windows rules by the platform it runs on, so the
+ * whole resolver cannot be asked for them on another platform. This one
+ * helper is platform-independent, so the drive rewrite can be pinned
+ * against the SDK here. */
+async function sdkWindowsHelper(): Promise<(value: string) => string> {
+	const pkg = Bun.resolveSync("@earendil-works/pi-coding-agent/package.json", process.cwd());
+	const mod = (await import(pathToFileURL(join(dirname(pkg), "dist/utils/paths.js")).href)) as {
+		normalizeWindowsShellPath: (value: string) => string;
+	};
+	return mod.normalizeWindowsShellPath;
 }
 
 describe("the tool path mirror", () => {
@@ -57,6 +71,19 @@ describe("the tool path mirror", () => {
 		}
 	});
 
+	test("it matches the SDK's own Windows helper for the drive rewrite", async () => {
+		// The SDK applies the Windows rules by the platform it runs on, so
+		// the whole resolver cannot be asked for them on another platform.
+		// This one helper is platform-independent, so the drive rewrite can
+		// be pinned against the SDK here.
+		const normalizeWindowsShellPath = await sdkWindowsHelper();
+		for (const spelling of ["/c/work/a.ts", "/mnt/c/work/a.ts", "/cygdrive/c/a.ts", "a.ts"]) {
+			expect(normalizeToolPath(spelling, "C:\\Users\\u", "win32")).toBe(
+				normalizeWindowsShellPath(spelling),
+			);
+		}
+	});
+
 	test("a leading at-prefix names the file the tool writes", () => {
 		expect(resolveToolPath("@a.ts", "/work")).toBe("/work/a.ts");
 		expect(resolveToolPath("a.ts", "/work")).toBe("/work/a.ts");
@@ -69,6 +96,22 @@ describe("the tool path mirror", () => {
 
 	test("a unicode space folds to a plain space", () => {
 		expect(resolveToolPath("a\u00A0b.ts", "/work")).toBe("/work/a b.ts");
+	});
+
+	test("a malformed file URL names no path", async () => {
+		// The SDK throws on it. The mirror must not turn it into a path,
+		// because a guard would then publish or compare a file that was
+		// never written - but it must not throw either, because the guards
+		// call it on whatever the model wrote, before the tool has run.
+		const resolveToCwd = await sdkResolver();
+		let sdkError: unknown;
+		try {
+			resolveToCwd("file://not a url/", "/work");
+		} catch (error) {
+			sdkError = error;
+		}
+		expect(sdkError).toBeInstanceOf(TypeError);
+		expect(resolveToolPath("file://not a url/", "/work")).toBeUndefined();
 	});
 
 	test("a file URL names the path it points at", () => {

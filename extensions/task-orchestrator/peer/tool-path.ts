@@ -47,21 +47,32 @@ const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
  * The `home` and `platform` options exist so the rules can be exercised
  * for a platform other than the one running the test. The SDK's own rules
  * are platform-dependent - it uses the platform's `join` and `resolve` -
- * so the mirror does the same. */
+ * so the mirror does the same.
+ *
+ * The SDK throws on a malformed `file://` URL. This does not, because
+ * the guards call it on whatever the model wrote, before the tool has
+ * run: throwing there would take the extension down on a spelling the
+ * tool itself would have rejected. A path the tool cannot write is a
+ * path no session is working on, so it resolves to nothing here. */
 export function resolveToolPath(
 	value: string,
 	cwd: string,
 	options: { home?: string; platform?: NodeJS.Platform } = {},
-): string {
+): string | undefined {
 	const home = options.home ?? homedir();
 	const platform = options.platform ?? process.platform;
 	const paths = platform === "win32" ? win32 : posix;
-	const normalized = normalize(value, {
-		normalizeUnicodeSpaces: true,
-		stripAtPrefix: true,
-		home,
-		platform,
-	});
+	let normalized: string;
+	try {
+		normalized = normalize(value, {
+			normalizeUnicodeSpaces: true,
+			stripAtPrefix: true,
+			home,
+			platform,
+		});
+	} catch {
+		return undefined;
+	}
 	const base = normalize(cwd, { home, platform });
 	return paths.isAbsolute(normalized)
 		? paths.resolve(normalized)
@@ -104,12 +115,10 @@ function normalize(
 		}
 	}
 	if (/^file:\/\//.test(normalized)) {
-		try {
-			return fileURLToPath(normalized);
-		} catch {
-			// A malformed URL names no file the tool could have written,
-			// so it is left as it is.
-		}
+		// The SDK lets the error out: a malformed `file://` URL is not a
+		// path, and turning it into one would publish a file that was
+		// never written. The caller decides what to do with the failure.
+		return fileURLToPath(normalized);
 	}
 	return normalized;
 }

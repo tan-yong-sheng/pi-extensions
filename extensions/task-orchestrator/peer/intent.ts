@@ -109,6 +109,9 @@ export function intentPaths(paths: readonly string[], cwd: string): string[] {
 		const named = cleanPath(path);
 		if (!named) continue;
 		const absolute = resolveToolPath(named, cwd);
+		// A spelling that names no path at all: the SDK's own tool would
+		// throw on it, so it names no work.
+		if (!absolute) continue;
 		// The denylist sees the resolved path, and the published path has
 		// to fit the same bound the reader applies: a path that only fits
 		// before resolution would make the registration invalid on the
