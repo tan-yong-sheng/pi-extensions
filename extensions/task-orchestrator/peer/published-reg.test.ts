@@ -43,10 +43,21 @@ describe("the published registration", () => {
 	});
 
 	test("reports a change when the registration stops reading back", () => {
-		const published = createPublishedReg(() => peer("alpha"));
+		// The reader flips from a registration to nothing: that
+		// transition is the one that has to be reported, because the
+		// published identity must stop naming a peer that is gone.
+		let current: Peer | null = peer("alpha");
+		const published = createPublishedReg(() => current);
 		published.record("instance-1");
-		const gone = createPublishedReg(() => null);
-		expect(gone.record("instance-1")).toBe(false);
+		current = null;
+		expect(published.record("instance-1")).toBe(true);
+		expect(published.current).toBeNull();
+	});
+
+	test("a reader that never saw a registration reports no change", () => {
+		const published = createPublishedReg(() => null);
+		expect(published.record("instance-1")).toBe(false);
+		expect(published.current).toBeNull();
 	});
 
 	test("a cleared registration is remembered as nothing", () => {

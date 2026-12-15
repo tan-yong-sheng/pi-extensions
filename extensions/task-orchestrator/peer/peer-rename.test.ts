@@ -4,7 +4,7 @@
 // waiting for a restart (ADR-0016).
 
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
@@ -186,21 +186,28 @@ describe("peer rename", () => {
 		try {
 			await service.start();
 			expect(service.published?.name).toBe("0192abcd");
-			// Only the legacy copy keeps the old name, and the primary
-			// copy is gone: the peers fall back to the legacy registration
-			// and resolve THAT name. The published copy must follow them,
-			// not the name this session intends.
+			// Only the legacy copy keeps a registration, and it carries a
+			// name of its own: the primary copy cannot be written, so the
+			// peers fall back to the legacy registration and resolve THAT
+			// name. The published copy must follow them, not the name this
+			// session intends.
 			const primary = service.registry.paths.registrationPathFor(service.instanceId);
 			const legacy = service.registry.paths.legacyRegistrationPathFor(service.instanceId);
-			rmSync(primary, { force: true });
+			// The primary path refuses the write, so it holds no
+			// registration at all.
+			blockPrimaryWrite(service);
 			writeFileSync(
 				legacy,
-				JSON.stringify({ ...service.registration, name: "0192abcd" }),
+				JSON.stringify({ ...service.registration, name: "legacy-name" }),
 				{ mode: 0o600 },
 			);
+			// The legacy directory refuses writes too, so the copy just
+			// written stays the one the peers read.
+			chmodSync(service.registry.paths.legacyBaseDir, 0o500);
 			service.setInbound("refuse");
-			expect(service.published?.name).toBe("0192abcd");
+			expect(service.published?.name).toBe("legacy-name");
 		} finally {
+			chmodSync(service.registry.paths.legacyBaseDir, 0o700);
 			await service.stop();
 			rmSync(dir, { recursive: true, force: true });
 		}
