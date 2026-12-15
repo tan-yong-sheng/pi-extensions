@@ -74,11 +74,15 @@ export function pathWithin(
 
 /** How relevant a peer's intent is to `cwd`.
  *
- * `cwd` is my working directory, already resolved by the caller through
- * `resolveToolPath`. The peer's paths are absolute and resolved already
- * (the publisher resolved them against its own cwd, and the wire
- * contract rejects a path that is not absolute), so only my side needs
- * resolving.
+ * `cwd` is MY working directory. It is resolved here rather than
+ * trusted, so the comparison is against a normalized path whatever the
+ * caller passed: `resolveToolPath` resolves, collapses and normalizes
+ * it, and is idempotent on an already-absolute path.
+ *
+ * The peer's paths are absolute already - the publisher resolved them
+ * against its own cwd, and the wire contract rejects a path that is not
+ * absolute - so re-resolving them here is harmless and keeps the two
+ * sides under the same rules.
  *
  * An absent `cwd` means there is nothing to compare against, so every
  * peer is UNKNOWN and the order stays as it was. */
@@ -91,6 +95,10 @@ export function peerRelevance(
 	const paths = intent?.paths ?? [];
 	if (paths.length === 0) return Relevance.Unknown;
 	const pathsApi = platform === "win32" ? win32 : posix;
+	// My working directory, normalized the same way as a tool's path, so
+	// the two sides are compared under one set of rules.
+	const myCwd = resolveToolPath(cwd, cwd, { platform });
+	if (!myCwd) return Relevance.Unknown;
 	// A published path is absolute and already resolved by the publisher,
 	// so it names one file. A path that is not absolute names no file I
 	// could compare against - and resolving it against MY cwd would
@@ -100,8 +108,8 @@ export function peerRelevance(
 	for (const path of paths) {
 		if (!pathsApi.isAbsolute(path)) continue;
 		comparable++;
-		const resolved = resolveToolPath(path, cwd, { platform });
-		if (resolved && pathWithin(cwd, resolved, platform)) return Relevance.Relevant;
+		const resolved = resolveToolPath(path, myCwd, { platform });
+		if (resolved && pathWithin(myCwd, resolved, platform)) return Relevance.Relevant;
 	}
 	// No comparable path means I cannot say the peer is elsewhere either.
 	if (comparable === 0) return Relevance.Unknown;

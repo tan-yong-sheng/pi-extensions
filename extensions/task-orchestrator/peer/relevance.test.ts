@@ -70,6 +70,16 @@ describe("relevance", () => {
 		expect(peerRelevance({ paths: ["/work/app-2/a.ts"] }, "/work/app")).toBe(Relevance.Unrelated);
 	});
 
+	test("a cwd that is not normalized is normalized before the comparison", () => {
+		// The caller passes `process.cwd()`, which is absolute, but the
+		// comparator does not trust that: a trailing slash, a "." segment
+		// and a doubled separator all name the same directory, and a
+		// peer working inside it is relevant either way.
+		expect(peerRelevance({ paths: ["/work/app.ts"] }, "/work/")).toBe(Relevance.Relevant);
+		expect(peerRelevance({ paths: ["/work/app.ts"] }, "/work/./")).toBe(Relevance.Relevant);
+		expect(peerRelevance({ paths: ["/work/app.ts"] }, "//work")).toBe(Relevance.Relevant);
+	});
+
 	test("a relative path names no file, so it is unknown rather than relevant", () => {
 		// A published path is always absolute, so this state cannot reach
 		// the comparator in production. But if it ever did, resolving it

@@ -26,9 +26,10 @@ export interface PeerRow {
 	ref: string;
 	/** Last phase the peer reported: idle or busy. */
 	status: "idle" | "busy";
-	/** When the peer's session started (ms). Rows sort by this, newest first,
-	 * so an existing peer never moves when another peer sends a message — only
-	 * a new peer changes the order, and it lands at the top. */
+	/** When the peer's session started (ms). Rows sort by relevance first
+	 * and by this second, so an existing peer does not move when another
+	 * peer sends a message - only a new peer, or a peer whose intent
+	 * changed, changes the order. */
 	startedAt: number;
 	/** Working directory, cleaned for single-line display. */
 	cwd: string;
