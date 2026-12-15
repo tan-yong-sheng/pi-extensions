@@ -115,6 +115,20 @@ describe("the peer publication", () => {
 		expect(patches[2].intent?.paths).toEqual(["/tmp/work/b.ts", "/tmp/work/a.ts"]);
 	});
 
+	test("an aborted turn that published nothing still tells the peer about the move", () => {
+		const { registry } = registryStub();
+		const patches: Partial<Peer>[] = [];
+		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });
+
+		publication.setIntent({ label: "reading the registry", paths: ["/tmp/work/a.ts"], at: 1 }, 1);
+		// The cut-off turn published nothing of its own, so no label goes
+		// back. But its tools touched a file, and the peer has to be told
+		// about the window move, or it keeps reading the old window.
+		publication.abortIntent(2, ["/tmp/work/new.ts"]);
+		expect(patches[1].intent?.label).toBe("reading the registry");
+		expect(patches[1].intent?.paths).toEqual(["/tmp/work/new.ts", "/tmp/work/a.ts"]);
+	});
+
 	test("a rename publishes the explicit name the registry kept", () => {
 		const { registry, renames, patches } = registryStub("worker");
 		const publication = createPublication({ registry, cwd: "/tmp/work", publish: (p) => patches.push(p) });

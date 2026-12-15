@@ -200,4 +200,44 @@ describe("the intent store and a turn that was cut off", () => {
 		store.abortTurn(2, ["/home/u/.ssh/id_rsa"], "/tmp/work");
 		expect(store.current()?.paths).toEqual(["/tmp/a.ts"]);
 	});
+
+	test("an aborted turn keeps its newest files, not its oldest", () => {
+		const store = createIntentStore();
+		store.publish({ label: "one", paths: ["/tmp/old.ts"], at: 1 }, "/tmp/work", 1);
+		store.publish({ label: "two", paths: ["/tmp/old.ts"], at: 2 }, "/tmp/work", 2);
+		// The turn touched six files: more than the window holds. The
+		// files it is working on now must survive, not the ones it
+		// touched first.
+		const outcome = store.abortTurn(
+			2,
+			["/tmp/n0.ts", "/tmp/n1.ts", "/tmp/n2.ts", "/tmp/n3.ts", "/tmp/n4.ts", "/tmp/n5.ts"],
+			"/tmp/work",
+		);
+		expect(outcome.action).toBe("restore");
+		const paths = outcome.action === "restore" ? outcome.intent.paths : undefined;
+		// The exact window, in order: the newest file first, and only as
+		// many as the window holds. A set-membership assertion would pass
+		// on a window in the wrong order, or on one that kept a file the
+		// window had no room for.
+		expect(paths).toEqual([
+			"/tmp/n5.ts",
+			"/tmp/n4.ts",
+			"/tmp/n3.ts",
+			"/tmp/n2.ts",
+			"/tmp/n1.ts",
+		]);
+	});
+
+	test("an aborted turn that published nothing still moves the window", () => {
+		const store = createIntentStore();
+		store.publish({ label: "work", paths: ["/tmp/old.ts"], at: 1 }, "/tmp/work", 1);
+		// The turn published nothing, so there is nothing to undo, but
+		// its own files joined the window and the peer has to be told.
+		const outcome = store.abortTurn(2, ["/tmp/new.ts"], "/tmp/work");
+		expect(outcome.action).toBe("move");
+		expect(outcome.action === "move" ? outcome.intent.paths : undefined).toEqual([
+			"/tmp/new.ts",
+			"/tmp/old.ts",
+		]);
+	});
 });
