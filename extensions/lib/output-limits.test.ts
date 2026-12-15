@@ -261,6 +261,26 @@ describe("stripTerminalSequences", () => {
 		expect(stripTerminalSequences("\u001b[1;38:2::255:0:128mred\u001b[0m")).toBe("red");
 	});
 
+	test("a private-mode and an intermediate-byte CSI are removed whole", () => {
+		// Both use parameter or intermediate bytes the plain colour form does
+		// not, so a pattern written for `[31m` alone leaves residue.
+		expect(stripTerminalSequences("a\u001b[?25lb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b[1 qb")).toBe("ab");
+		expect(stripTerminalSequences("a\u001b[>0;276;0cb")).toBe("ab");
+	});
+
+	test("an OSC carrying a lone ESC ends at its real terminator", () => {
+		// The lone ESC is body, not a terminator: running to the end of the
+		// input on the first ESC ate the text that came after the sequence.
+		expect(stripTerminalSequences("a\u001b]8;;url\u001bX\u001b\\b")).toBe("ab");
+	});
+
+	test("two adjacent OSCs are removed separately, not as one span", () => {
+		// A greedy body would let the first introducer swallow everything up
+		// to the second sequence's terminator, taking the text between them.
+		expect(stripTerminalSequences("\u001b]8;;a\u001b\\b\u001b]9;;c\u0007d")).toBe("bd");
+	});
+
 	test("text that only looks like a sequence is left alone", () => {
 		expect(stripTerminalSequences("a[31mred")).toBe("a[31mred");
 		expect(stripTerminalSequences("100% sure")).toBe("100% sure");

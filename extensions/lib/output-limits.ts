@@ -43,16 +43,19 @@ const CONTROL_BYTES = /[\x00-\x1F\x7F-\x9F]/g;
  * remove the introducer alone and leave `]payload` on the line - the residue
  * the whole pass exists to prevent.
  *
- * Two forms are left for the tail to catch, because the clean pass above
- * needs an ESC-free body: one terminated by BEL whose body carries an ESC,
- * and one that never terminates at all.
+ * An OSC ends where a real terminal ends it: at a BEL, at the string
+ * terminator `ESC \`, or at an ESC that begins some other sequence. The body
+ * is matched lazily and may carry an ESC, so the pass stops at the first real
+ * terminator instead of running to the end of the input and taking good text
+ * with it. A lazy body also keeps two adjacent OSCs from merging into one
+ * match. What is left over - an OSC with no terminator at all - falls to the
+ * tail.
  */
 export function stripTerminalSequences(value: string): string {
 	return value
-		.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+		.replace(/\u001b\][^\u0007]*?(?:\u0007|\u001b\\)/g, "")
 		.replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
 		.replace(/\u001b[()][0-9A-B]/g, "")
-		.replace(/\u001b\][^\u0007]*\u0007/g, "")
 		.replace(/\u001b\][^\u0007]*$/g, "");
 }
 
