@@ -153,7 +153,12 @@ describe("intent wiring", () => {
 		// message ended, the path when the tool touched the file.
 		// Without them there is nothing to retract, and this test would
 		// pass whatever the code did.
-		expect(published.length).toBeGreaterThan(0);
+		//
+		// The count is exact: a regression that drops the message-end
+		// update while keeping the tool update would publish once, and
+		// one that drops the tool update would publish once. Only two
+		// says both went out.
+		expect(published.length).toBe(2);
 		expect(published[0].label).toBe("Reading the registry");
 		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The turn is cut off. The peer must be put right.

@@ -142,7 +142,13 @@ export function createPeerLifecycleHandlers(options: {
 			// The SDK's directory is the one the session's tools resolve
 			// their relative paths against, so it is the one the intent's
 			// paths must be resolved against too.
-			if (typeof ctx?.cwd === "string" && ctx.cwd) sessionCwd = ctx.cwd;
+			//
+			// A session that reports no directory gets the process
+			// directory, not the previous session's directory: a
+			// replacement is a new session, and resolving its relative
+			// paths against the old session's directory would name files
+			// the new session never touched.
+			sessionCwd = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : undefined;
 			intent.onSessionStart();
 		},
 	};

@@ -111,7 +111,12 @@ describe("the intent's path window", () => {
 		// the work before the turn was cut off. The label goes out when
 		// the message ends, and the path with the tool that touched the
 		// file, so the turn published twice.
-		expect(published.length).toBeGreaterThan(baseline);
+		//
+		// The count is exact: a regression that drops the message-end
+		// update while keeping the tool update would publish once, and
+		// one that drops the tool update would publish once. Only two
+		// says both went out.
+		expect(published.length).toBe(baseline + 2);
 		expect(published[published.length - 1].label).toBe("Reading the registry");
 		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
 		// The count where the live publications left it.

@@ -260,6 +260,27 @@ describe("the peer lifecycle", () => {
 		expect(last.paths).toEqual(["/project/B/src/a.ts"]);
 	});
 
+	test("a session that reports no directory does not keep the previous one's", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// The first session runs against its own directory.
+		handlers.sessionStart({ cwd: "/project/B" });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		expect(intents[intents.length - 1].paths).toEqual(["/project/B/src/a.ts"]);
+
+		// The session is replaced and the new one reports no directory.
+		// The new session's relative paths resolve against the process's
+		// directory, not against the old session's.
+		handlers.sessionStart();
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.agentSettled(false);
+		expect(intents[intents.length - 1].paths).toEqual(["/tmp/work/src/a.ts"]);
+	});
+
 	test("the process's directory is the base until the SDK says otherwise", () => {
 		const { service, intents } = serviceStub();
 		const handlers = handlersStub(service);
