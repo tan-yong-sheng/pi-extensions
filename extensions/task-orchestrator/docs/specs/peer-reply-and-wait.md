@@ -73,10 +73,15 @@ that fact a supported operation.
   arrival. A reply that was already delivered before the wait started is
   matched from the session transcript, which is durable and survives delivery
   confirmation.
-- The target grammar is the existing one. `wait` resolves its target through
-  the same resolver the send path uses, so a form that works for `send` works
-  for `wait`, and an ambiguous target refuses the same way, naming the branch
-  and the working directory.
+- The target grammar is the existing one, for the peer path. `wait` resolves
+  its target through the same resolver the send path uses, so a form that
+  works for `send` works for `wait`, and an ambiguous target refuses the same
+  way, naming the branch and the working directory.
+- The wait covers the peer path only. A subagent target (`pueue:N`) does not
+  travel the peer path: `send` routes it to a subagent steer and returns
+  before any outbox row, wire frame, or transcript entry exists, so there is
+  no reply for a wait to match. `wait` refuses a subagent target by name and
+  says so.
 
 Group addressing, cross-machine delivery, and automatic answering are not
 part of this. The correlation id is the prerequisite for both group
@@ -110,106 +115,115 @@ addressing and a reply-scoped inbox, so it lands first.
 8. As a sender, I want a correlation id already in use by one of my live
    questions to be refused, so that two questions cannot share an id and one
    answer cannot satisfy the wrong wait.
+9. As a sender, I want to ask the tool to mint a correlation id for my
+   question, so that I do not have to invent one and risk colliding with a
+   question I already asked.
+10. As a sender, I want a correlation id I already used to be refused, so
+    that a later question cannot reuse an id whose answer has already been
+    read or delivered.
 
 ### Receiving a question and answering it
 
-9. As a session that receives a peer message carrying a correlation id, I
+11. As a session that receives a peer message carrying a correlation id, I
    want the delivered message to show that id, so that I know which message I
    am looking at.
-10. As a session that answers a question, I want to send my answer naming the
+12. As a session that answers a question, I want to send my answer naming the
     correlation id I was given, so that the sender can match it without
     guessing.
-11. As a session that receives several peer messages in one batched delivery,
+13. As a session that receives several peer messages in one batched delivery,
     I want each message's correlation id kept with that message, so that a
     batched delivery does not merge two questions into one unanswerable blob.
-12. As a session that receives a peer message with no correlation id, I want
+14. As a session that receives a peer message with no correlation id, I want
     it delivered exactly as it is today, so that one-way messages are
     unchanged.
-13. As a session that receives a reply, I want the reply's correlation id
+15. As a session that receives a reply, I want the reply's correlation id
     visible to me as well, so that a thread of question and answer reads in
     order.
-14. As a session that receives a peer message whose correlation id contains
+16. As a session that receives a peer message whose correlation id contains
     control characters, I want the message refused rather than rendered, so
     that a remote peer cannot forge lines in my transcript.
 
 ### Waiting for an answer
 
-15. As a session waiting for an answer, I want to block until the matching
+17. As a session waiting for an answer, I want to block until the matching
     reply arrives, so that I do not have to poll on a schedule.
-16. As a session waiting for an answer, I want to be told the body of the
+18. As a session waiting for an answer, I want to be told the body of the
     reply that matched, so that I can act on it without opening the peer
     inbox.
-17. As a session waiting for an answer, I want the wait to name the sender
+19. As a session waiting for an answer, I want the wait to name the sender
     that actually replied, so that a message from another peer cannot be
     mistaken for my answer.
-18. As a session waiting for an answer, I want the wait to reject a reply
+20. As a session waiting for an answer, I want the wait to reject a reply
     that quotes my question but came from a different peer, so that another
     session's message cannot satisfy my wait.
-19. As a session waiting for an answer, I want to give the wait a timeout,
+21. As a session waiting for an answer, I want to give the wait a timeout,
     so that a peer that never answers does not block me forever.
-20. As a session whose wait timed out, I want to be told the target peer's
+22. As a session whose wait timed out, I want to be told the target peer's
     last observed state and what it was working on, so that I can tell
     "finished without answering" from "still working".
-21. As a session whose wait timed out, I want the matching messages that were
+23. As a session whose wait timed out, I want the matching messages that were
     never delivered to be listed as still in flight, so that a lost message
     is visible as lost rather than as silence.
-22. As a session whose wait timed out, I want a matching message that had
+24. As a session whose wait timed out, I want a matching message that had
     arrived but was still queued for delivery to be reported as arrived rather
     than as lost, so that a timeout does not hide an answer that was already
     there.
-23. As a session that is interrupted while waiting, I want the wait to end
+25. As a session that is interrupted while waiting, I want the wait to end
     and report that it was interrupted, so that an aborted turn does not leave
     me blocked.
-24. As a session waiting for an answer, I want the wait to find a reply that
+26. As a session waiting for an answer, I want the wait to find a reply that
     was delivered before the wait started, so that a race between the reply
     and the wait does not lose the answer.
-25. As a session waiting for an answer, I want the wait to leave the reply in
+27. As a session waiting for an answer, I want the wait to leave the reply in
     place, so that waiting does not consume the message I still want to read
-    in the inbox.
-26. As a session waiting for an answer, I want the wait to report how many
+    in the transcript.
+28. As a session waiting for an answer, I want the wait to report how many
     further matching replies arrived, so that a peer that answered twice does
     not hide the second answer.
-27. As a session waiting for an answer from a peer that is not live, I want
+29. As a session waiting for an answer from a peer that is not live, I want
     an immediate refusal naming the accepted target forms, so that I learn
     the grammar instead of waiting for a peer that will never answer.
-28. As a session waiting for an answer from an ambiguous target, I want the
+30. As a session waiting for an answer from a subagent run, I want the wait
+    refused by name, so that I learn the wait covers peer sessions only
+    rather than blocking on a reply that can never arrive.
+31. As a session waiting for an answer from an ambiguous target, I want the
     refusal to name each candidate's branch and working directory, so that I
     can pick the right peer and wait again.
-29. As a session waiting for an answer, I want the same target forms to work
-    as in `send`, so that one grammar serves both actions.
-30. As a session waiting for an answer from myself, I want an immediate
+32. As a session waiting for an answer, I want the same peer target forms to
+    work as in `send`, so that one grammar serves both actions.
+33. As a session waiting for an answer from myself, I want an immediate
     refusal, so that the wait cannot resolve to this session's own messages.
-31. As a session waiting for an answer that has no correlation id, I want the
+34. As a session waiting for an answer that has no correlation id, I want the
     wait to accept a message from that peer that arrived after the wait
     started, so that a one-way conversation can still be waited on.
-32. As a session waiting for an answer that has no correlation id, I want
+35. As a session waiting for an answer that has no correlation id, I want
     messages the peer sent before the wait started to be excluded, so that an
     old message cannot be reported as the answer.
-33. As a session that wants to wait for a reply but is not prepared to block,
+36. As a session that wants to wait for a reply but is not prepared to block,
     I want a short timeout to be honored exactly, so that the wait returns
     on my schedule and not later.
 
 ### Ownership, safety, and operation
 
-34. As a session that receives a reply, I want the reply delivered with the
+37. As a session that receives a reply, I want the reply delivered with the
     same authority text as every other peer message, so that a reply cannot
     grant permissions or launder an approval.
-35. As an operator, I want the correlation id to have one owner in the
+38. As an operator, I want the correlation id to have one owner in the
     codebase, so that the wire field, the outbox row, and the matcher cannot
     drift apart.
-36. As an operator, I want the wait to cost one wait, not a poll loop, so
+39. As an operator, I want the wait to cost one wait, not a poll loop, so
     that waiting on a peer does not hammer the filesystem.
-37. As an operator, I want a wait to be observable, so that a stuck wait
+40. As an operator, I want a wait to be observable, so that a stuck wait
     does not look like an idle session.
-38. As an operator, I want a peer that does not understand correlation ids to
+41. As an operator, I want a peer that does not understand correlation ids to
     still receive and accept a plain peer message, so that adding
     correlation ids does not break a mixed-version peer mesh.
-39. As an operator, I want the wire to stay compatible with a peer that does
+42. As an operator, I want the wire to stay compatible with a peer that does
     not know about correlation ids, so that a mixed mesh keeps working during
     a rolling upgrade.
-40. As an operator, I want the wait's own state to live with the session that
+43. As an operator, I want the wait's own state to live with the session that
     started it, so that a second session cannot observe or cancel it.
-41. As a session that sent a question, I want the correlation id to be
+44. As a session that sent a question, I want the correlation id to be
     recoverable from my own outbox for as long as the outbox keeps the row,
     so that I can wait for it later.
 
@@ -241,17 +255,31 @@ addressing and a reply-scoped inbox, so it lands first.
   supplies, to an id the sender mints, and to an id that arrives on the
   wire.
 - The minting rule:
+  - The send action gains two optional parameters. `correlation` carries an
+    id the caller chose; `mintCorrelation` asks the tool to choose one. Both
+    are omitted for an ordinary one-way send.
+  - `correlation` and `mintCorrelation` together are a parameter error: the
+    caller asked for two different things at once.
   - A caller-supplied id that is not a valid token is refused. It is not
     silently reminted: a typo must not become an id the caller cannot wait
     on.
-  - A caller-supplied id that is already used by one of this session's live
-    outbox rows is refused, so two live questions cannot share an id.
+  - A caller-supplied id that is already in use by one of this session's
+    questions is refused. The id must be unique across the session's live
+    outbox rows and across the ids this session has already used, which the
+    durable transcript records, so that a match identifies exactly one
+    question and an answer to one question cannot satisfy the wait for
+    another.
   - A caller who supplies no id gets none. The one-way send contract is
-    unchanged and no id is minted on its behalf; minting happens only when
-    the caller asks to wait, or when the caller supplies an id explicitly.
+    unchanged and no id is minted on its behalf: a send carries a correlation
+    id only when the caller supplies one, or asks the tool to mint one.
+    Minting happens only when the caller asks for it, so no id appears on a
+    message that did not ask to be waited on.
   - When the caller asks the tool to mint one, the minted id is reported in
     the send result, so a waiting session never has to read a file to learn
-    it.
+    it. The minted id is unique in the same way a supplied id must be.
+  - A send with neither parameter sends exactly the message it sends today,
+    with no id anywhere in the frame, the outbox row, or the delivered
+    message. A one-way send is not silently turned into a question.
 
 ### The peer publishes whether it understands correlation ids
 
@@ -361,7 +389,12 @@ its correlation id equals that id.
 - On an abort, the wait returns that it was interrupted and the same
   in-flight hint. It does not cancel the peer's message.
 - The wait does not consume the reply. The reply stays in the session
-  transcript and in the unified inbox view.
+  transcript, which is where a delivered message stays readable after the
+  wait. The unified inbox is not that place: it lists pending inbound rows
+  and drops a row once the message is accepted, so it cannot be promised as
+  a place to re-read a delivered reply. The wait therefore reports the
+  matching reply's body in its own result rather than pointing at an inbox
+  that no longer holds it.
 - The waiting state lives with the session that started it and is not
   published to peers. A wait is not a shared coordination object.
 
@@ -376,6 +409,27 @@ its correlation id equals that id.
   existing authority text. A reply can never grant permissions, approve an
   action, or ask the receiver to change configuration, and the authority
   text says so.
+
+### The tool surface
+
+- The peer tool gains one action, `wait`, and the send action gains two
+  optional parameters. The action list becomes
+  `send | peers | outbox | inbox | retry | cancel | resume | wait`.
+- `wait` takes:
+  - `target`: the same peer target forms `send` takes. A subagent target is
+    refused by name.
+  - `correlation`: optional. The id to wait for. When it is present the
+    match is that id. When it is absent the match is any message from the
+    target peer that arrived at or after the wait started.
+  - `timeoutMs`: optional. How long the wait blocks. When it is absent the
+    wait uses the tool's default timeout, and a timeout of zero is a
+    parameter error rather than an immediate return.
+- `send` gains:
+  - `correlation`: optional. An id the caller chose.
+  - `mintCorrelation`: optional boolean. Ask the tool to choose an id and
+    report it in the result. Defaults to false.
+- The parameter checks live in the existing pure parameter module, so the
+  tool body holds no checks of its own.
 
 ### Not in this spec
 
@@ -428,7 +482,8 @@ its correlation id equals that id.
   target's last observed state, reports an arrived-but-queued match as
   arrived, and lists a never-delivered match as in flight; a wait for a
   target that is not live refuses immediately; a wait on an ambiguous target
-  refuses and names each candidate's branch and working directory.
+  refuses and names each candidate's branch and working directory; a wait
+  on a subagent target refuses by name rather than blocking.
 - **Tool surface**: the parameter checks for the new action and its
   parameters are tested in the existing pure parameter module, so the tool
   body stays free of checks.
@@ -445,14 +500,16 @@ its correlation id equals that id.
 - Automatic answering, or any model-driven reply on the receiver's behalf.
 - Changing the inbound batching rules, the authority text, the target
   grammar, or the peer error surface.
+- A delivered-message view in the unified inbox, or any change to the
+  existing pending-row removal behavior.
 - Any change to how a peer message is delivered, other than carrying the
   correlation id.
 - Durable, shared wait state, or a wait another session can observe or
   cancel.
 - Recovering a correlation id from the outbox after the outbox's seven-day
   retention window.
-- Subagent-to-subagent answering, which the peer/subagent target grammar
-  already routes but which this spec does not exercise.
+- Subagent-to-subagent answering, and waiting on a subagent target at all:
+  the peer path is the only path a correlation id travels today.
 
 ## Further Notes
 
