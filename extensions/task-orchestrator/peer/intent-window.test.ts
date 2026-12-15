@@ -95,18 +95,36 @@ describe("the intent's path window", () => {
 	});
 
 	test("a publication during an aborted turn is caught", () => {
-		const { service, published } = recorder();
+		const { service, published, aborts } = recorder();
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onAgentStart();
+		// The baseline is taken right after the turn starts, before the
+		// turn does anything. A baseline taken later would already count
+		// the live publication, and the assertion below would hold even
+		// if the publication never happened.
+		const baseline = published.length;
 		// The assistant says what the turn is about, so the live
 		// publication really goes out.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		// The baseline is taken before the turn is cut off. A publication
-		// during the turn would be caught by this count.
-		const count = published.length;
+		// The turn published while it was still running: the peer saw
+		// the work before the turn was cut off.
+		expect(published).toHaveLength(baseline + 1);
+		expect(published[published.length - 1].label).toBe("Reading the registry");
+		// The turn is cut off. The retraction is the store's business:
+		// the store puts back the label the peer saw before this turn.
+		// What this test owns is that the wiring asked for the
+		// retraction, and named the turn it belongs to.
 		wiring.onAgentSettled(true);
-		expect(published).toHaveLength(count);
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(1);
+		// The cut-off turn published no intent of its own: the count
+		// stands where the live publication left it.
+		expect(published).toHaveLength(baseline + 1);
+		// The file the cut-off turn's own tool touched is handed over
+		// explicitly: the store cannot guess it from the published
+		// intent.
+		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
 	});
 
 	test("the same file spelled two ways is one file", () => {
