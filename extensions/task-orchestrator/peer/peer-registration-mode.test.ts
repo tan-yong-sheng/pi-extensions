@@ -7,7 +7,7 @@
 // down belong with the guard, not with the transport.
 
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Peer } from "./protocol.ts";
@@ -24,15 +24,15 @@ describe("the registration mode guard", () => {
 		// Windows has no POSIX mode bits: Node synthesizes 0o666 for a
 		// regular file there, so a world-readable check would reject every
 		// registration on that platform. Isolation on Windows comes from
-		// the private directory and the bearer token instead.
+		// the ACL of the registration directory instead.
 		const dir = tempDir("peer-registry-win32-");
 		try {
 			const windows = createPeerRegistry({
 				agentDir: dir,
 				tmpRoot: dir,
 				platform: "win32",
-				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },
-			});
+				acl: { isPrivate: () => true, makePrivate: () => true },
+				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },			});
 			const peer: Peer = {
 				version: 2,
 				protocol: 1,
@@ -70,6 +70,78 @@ describe("the registration mode guard", () => {
 				session: { id: "s1", name: "alpha", cwd: "/tmp", pid: process.pid },
 			});
 			expect(posix.readPeer(peer.instanceId)).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a Windows registration in a shared directory is refused", () => {
+		// Windows has no mode bits, so the ACL of the directory is what
+		// keeps a registration private. A directory that grants access to
+		// anybody else is not read.
+		const dir = tempDir("peer-registry-win32-shared-");
+		try {
+			const windows = createPeerRegistry({
+				agentDir: dir,
+				tmpRoot: dir,
+				platform: "win32",
+				acl: { isPrivate: () => false, makePrivate: () => true },
+				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },
+			});
+			const peer: Peer = {
+				version: 2,
+				protocol: 1,
+				id: "s1",
+				instanceId: windows.self.instanceId,
+				name: "alpha",
+				cwd: "C:\\tmp",
+				pid: process.pid,
+				startedAt: 1,
+				updatedAt: 2,
+				status: "idle",
+				inbound: "accept",
+				socketPath: windows.paths.socketPathFor(windows.self.instanceId),
+				token: windows.newToken(),
+			};
+			windows.writeRegistration(peer);
+			expect(windows.readPeer(peer.instanceId)).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a Windows registration in a directory that cannot be made private is refused", () => {
+		// When the ACL cannot be set, the registration is not written at
+		// all: a registration in a directory that grants access to
+		// anybody else would be readable by them.
+		const dir = tempDir("peer-registry-win32-refused-");
+		try {
+			const windows = createPeerRegistry({
+				agentDir: dir,
+				tmpRoot: dir,
+				platform: "win32",
+				acl: { isPrivate: () => true, makePrivate: () => false },
+				session: { id: "s1", name: "alpha", cwd: "C:\\tmp", pid: process.pid },
+			});
+			const peer: Peer = {
+				version: 2,
+				protocol: 1,
+				id: "s1",
+				instanceId: windows.self.instanceId,
+				name: "alpha",
+				cwd: "C:\\tmp",
+				pid: process.pid,
+				startedAt: 1,
+				updatedAt: 2,
+				status: "idle",
+				inbound: "accept",
+				socketPath: windows.paths.socketPathFor(windows.self.instanceId),
+				token: windows.newToken(),
+			};
+			expect(() => windows.writeRegistration(peer)).toThrow(/refused|private/);
+			// Nothing was published.
+			expect(windows.readPeer(peer.instanceId)).toBeNull();
+			expect(existsSync(windows.paths.registrationPathFor(peer.instanceId))).toBe(false);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

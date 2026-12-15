@@ -103,6 +103,27 @@ session. The failure is reported once per reason: a permanent fault
 would otherwise put the same warning in front of the user on every
 heartbeat.
 
+**The registration is private to the user who wrote it.** A
+registration names a live session and carries the token that session
+accepts, so a directory that others can read is a directory that others
+can forge. On POSIX the mode bits say so: the directory is 0700 and the
+registration is 0600, and a registration that any group or other
+permission bit makes readable is not read. Windows has no mode bits -
+Node reports 0o666 for every regular file there - so the ACL does the
+work: the registration directory is granted to the running user and the
+accounts Windows needs (SYSTEM, Administrators), and a registration in a
+directory that grants access to anybody else is not read. The accounts
+are compared by SID, because `icacls` prints account names in the
+display language of the machine, and a name in another language would
+not be recognized as the same account. An account that cannot be
+resolved is not the user, so the rule fails closed. The owner is checked
+against the same allowlist: Windows gives the owner implicit WRITE_DAC,
+so an owner that is not this user, SYSTEM or Administrators can rewrite
+the DACL and read or forge registrations whatever the ACEs grant. An
+unknown owner fails closed. The directory's owner is set to the running
+user, because CREATOR OWNER is not an account: it stands for the owner,
+so the grant is this user's only when the owner is.
+
 **The published identity comes from the registration on disk.** A
 registration write can fail - the directory is gone, the disk is full -
 and the peers then keep the old registration while the session intends
