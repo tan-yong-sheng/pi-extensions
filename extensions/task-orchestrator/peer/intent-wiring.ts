@@ -30,7 +30,7 @@ export type IntentWiring = {
 	 * that never ran - blocked by a guard, refused by validation, cut
 	 * short by the output-token limit - names no file the session
 	 * worked on, so it names no file here either. */
-	onToolResult(toolName: string, input: unknown): void;
+	onToolResult(toolName: string, input: unknown, isError: boolean): void;
 	/** `message_end`: remember the assistant's message for the label. */
 	onMessageEnd(message: unknown): void;
 	/** `agent_start`: a new turn starts; the last one is over. */
@@ -87,7 +87,11 @@ export function createIntentWiring(options: {
 	 * window moves and the peer still reads the work it already knew
 	 * about. */
 	const publishPaths = (paths: readonly string[]): void => {
-		const intent = { label: "", paths: [...paths].reverse(), at: Date.now() };
+		// The label the intent that waits here already carries is kept: an
+		// empty label would replace it with an intent that publishes
+		// nothing once the service is up, and the work it named would be
+		// lost.
+		const intent = { label: pending?.label ?? "", paths: [...paths].reverse(), at: Date.now() };
 		const service = options.getService();
 		if (!service) {
 			pending = intent;
@@ -108,8 +112,12 @@ export function createIntentWiring(options: {
 	};
 
 	return {
-		onToolResult(toolName, input) {
+		onToolResult(toolName, input, isError) {
 			if (!PATH_TOOLS.has(toolName)) return;
+			// A call that failed did not do the work: a refused write
+			// never changed the file, so the session is not working on
+			// it. The path of a failed call names no work.
+			if (isError) return;
 			const raw = toolPath(input);
 			if (!raw) return;
 			// The path is canonical before the budget is applied: the same
@@ -134,9 +142,15 @@ export function createIntentWiring(options: {
 			// The check comes before the eviction: a repeat of a file the
 			// session already knows must not make room by dropping
 			// another one.
-			if (turnPaths.some((known) => pathKey(known) === pathKey(path))) {
+			const repeatIndex = turnPaths.findIndex((known) => pathKey(known) === pathKey(path));
+			if (repeatIndex !== -1) {
 				// The file is already known, but the turn may have a
-				// label now, and the peer should see it.
+				// label now, and the peer should see it. It is also the
+				// newest work: a repeat moves to the end of the window, so
+				// the files the peer sees are the ones the session has
+				// in hand, not the ones it left behind.
+				turnPaths.splice(repeatIndex, 1);
+				turnPaths.push(path);
 				if (liveLabel) publish(liveLabel, turnPaths);
 				else flushPending();
 				return;

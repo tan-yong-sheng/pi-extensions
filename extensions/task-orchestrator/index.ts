@@ -1546,9 +1546,10 @@ export default function (pi: ExtensionAPI) {
 	// path is taken from `tool_result`: a call that never ran - blocked
 	// by a guard, refused by validation - names no file the session
 	// touched, and naming it would tell a peer the session was working
-	// on a file it never opened.
+	// on a file it never opened. A call that failed did no work either:
+	// a refused write left the file alone, so it names no work.
 	pi.on("tool_result", (event) => {
-		peerLifecycle.toolResult(event.toolName, event.input);
+		peerLifecycle.toolResult(event.toolName, event.input, event.isError === true);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
