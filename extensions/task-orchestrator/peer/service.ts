@@ -12,8 +12,6 @@ import {
 	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
 	MAX_SUMMARY_CODE_POINTS,
-	LATCH_HOLD_TTL_MS,
-	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
 	cleanLine,
@@ -45,6 +43,7 @@ import {
 	type NotifyNote,
 } from "./notify-status.ts";
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
+import { holdField, holdFlags, holdKind, holdTtl, type PendingHold } from "./pending-hold.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
 import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
@@ -73,6 +72,8 @@ export type PeerInbox = {
 			/** True while the row waits on the latch rather than on a busy
 			 * agent. A held row survives far longer than a queued one. */
 			held: boolean;
+			/** True while the row waits for the receiver's turn to end. */
+			busy: boolean;
 		}>;
 	};
 	admission: { senders: number; seen: number; outboundBudget: number };
@@ -203,11 +204,10 @@ type PendingRow = {
 	details: IncomingDetails;
 	createdAt: number;
 	attempts: number;
-	/** Held because the receiver was latched when the message arrived.
-	 * A held row survives far longer than a normal queued row: the
-	 * receiver may come back hours later, and the sender already got a
-	 * "queued" receipt for it. */
-	held?: boolean;
+	/** Why the row waits: "held" for a latched receiver, "busy" for a
+	 * mid-turn one. A row with a hold survives far longer than a plain
+	 * queued row: the receiver may come back hours later. */
+	hold?: PendingHold;
 };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
@@ -452,8 +452,9 @@ export function createPeerService(opts: {
 			for (const row of raw.rows) {
 				if (!validQueuedRow(row)) continue;
 				const r = row;
-				// A held row waited on the latch, so it keeps the long TTL.
-				const ttl = r.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+				// A held row waited on the latch and a busy row waited on a
+				// turn, so both keep the long TTL.
+				const ttl = holdTtl(holdKind(r));
 				if (now - r.createdAt > ttl) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				pending.push({
@@ -463,7 +464,7 @@ export function createPeerService(opts: {
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
-					...(r.held === true ? { held: true } : {}),
+					...holdField(holdKind(r)),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -630,8 +631,9 @@ export function createPeerService(opts: {
 	}
 
 	// Holding, not dropping, keeps the sender's "queued" receipt true: the
-	// message lands once the latch clears.
-	function holdForLatch(
+	// message lands once the latch clears, or once the busy turn ends.
+	function holdRow(
+		kind: PendingHold,
 		sender: PublicPeer,
 		frame: MessageFrame,
 		key: string,
@@ -643,7 +645,7 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, held: true });
+		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, hold: kind });
 		persistPending();
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
@@ -653,7 +655,7 @@ export function createPeerService(opts: {
 	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
 		const now = Date.now();
 		const details = detailsFor(sender, frame);
-		if (stopped) return holdForLatch(sender, frame, key, details, now);
+		if (stopped) return holdRow("held", sender, frame, key, details, now);
 		if (shuttingDown) {
 			ledger.set(key, "dropped", now);
 			recordInbound(sender, frame, details, "dropped", now);
@@ -664,6 +666,9 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "refused", now);
 			return "refused";
 		}
+		// Mid-turn: a steer would interrupt the turn, so the message waits
+		// for the turn to end.
+		if (phase === "busy") return holdRow("busy", sender, frame, key, details, now);
 		if (host.canSubmit()) {
 			// Record before the await: a submission still in flight must be
 			// visible, and arrival order must not depend on which submit
@@ -703,6 +708,9 @@ export function createPeerService(opts: {
 
 	async function flushPendingOnce() {
 		if (stopped || shuttingDown || !host.canSubmit()) return;
+		// A busy receiver is never handed a steer: the rows wait for the
+		// turn to end, and agent_settled flushes them.
+		if (phase === "busy") return;
 		const now = Date.now();
 		// Submit every row before awaiting any of them: the delivery layer
 		// holds each frame for its batch window, so serial awaits would pay
@@ -715,9 +723,9 @@ export function createPeerService(opts: {
 		for (const row of pending.slice()) {
 			// Expiry is measured from receipt, matching upstream's
 			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
-			// A held row gets the long TTL: it was waiting on the latch,
-			// not on a busy agent.
-			const ttl = row.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
+			// A held row waited on the latch, a busy row on the turn: both
+			// keep the long TTL.
+			const ttl = holdTtl(holdKind(row));
 			if (now - row.createdAt > ttl) {
 				const at = pending.indexOf(row);
 				if (at >= 0) pending.splice(at, 1);
@@ -954,7 +962,7 @@ export function createPeerService(opts: {
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,
-					held: row.held === true,
+					...holdFlags(row),
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },

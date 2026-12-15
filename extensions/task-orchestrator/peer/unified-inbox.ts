@@ -221,12 +221,16 @@ export function peerInboxText(
 		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
 	];
 	for (const row of pending.rows) {
-		const held = row.held ? " (held: latched, delivers on next turn or peer action=resume)" : "";
+		const held = row.held
+			? " (held: latched, delivers on next turn or peer action=resume)"
+			: row.busy
+				? " (queued: receiver busy, delivers when its turn ends)"
+				: "";
 		const intent = intents.get(row.from.instanceId);
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
 		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
-		if (row.held) lines.push(`    ${row.text}`);
+		if (row.held || row.busy) lines.push(`    ${row.text}`);
 	}
 	lines.push(
 		`Admission: ${admission.senders} tracked senders, ${admission.seen} seen messages, outbound budget ${admission.outboundBudget}`,

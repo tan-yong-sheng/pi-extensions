@@ -88,7 +88,7 @@ const queued = (count: number, rows = 2): PeerMessages => ({
 			summary: `queued ${index}`,
 			text: `queued ${index}`,
 			createdAt: 1_700_000_000_000 + index,
-			held: false,
+			held: false, busy: false,
 		})),
 	}),
 	outbox: [],

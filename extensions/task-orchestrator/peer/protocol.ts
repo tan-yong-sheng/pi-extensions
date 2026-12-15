@@ -47,6 +47,12 @@ export const QUEUE_TTL_MS = 30_000;
  * steering queue may be gone); that mail must not die with the 30s queue
  * TTL, because the receiver may come back minutes or hours later. */
 export const LATCH_HOLD_TTL_MS = 24 * 60 * 60_000;
+
+/** How long a row queued behind a busy receiver survives. The receiver is
+ * mid-turn: the turn may run for a long time, and the sender already got a
+ * "queued" receipt for the row, so it must not die with the 30s queue TTL. */
+export const BUSY_HOLD_TTL_MS = 60 * 60_000;
+
 export const MAX_TRACKED_SENDERS = 256;
 export const MAX_SEEN_MESSAGES = 512;
 /** Rows the inbox read returns at most, whatever the caller asks for. */

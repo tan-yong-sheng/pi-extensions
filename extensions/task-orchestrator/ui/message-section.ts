@@ -140,7 +140,7 @@ function buildMessageRows(messages: PeerMessages): MessageRow[] {
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
-			state: row.held ? "held" : "queued",
+			state: row.held ? "held" : row.busy ? "busy" : "queued",
 			senderInstanceId: row.from.instanceId,
 		});
 	}
@@ -233,7 +233,7 @@ export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
-			state: row.held ? "held" : "queued",
+			state: row.held ? "held" : row.busy ? "busy" : "queued",
 			senderInstanceId: row.from.instanceId,
 		});
 	}
