@@ -3,12 +3,14 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PeerOutboundRow } from "./peer-outbox.ts";
+import type { PublicPeer } from "./protocol.ts";
 import type { PeerInbox } from "./service.ts";
 import {
 	formatInboxRows,
 	formatOutboxRows,
 	outboxRows,
 	peerInboxRows,
+	peerInboxText,
 	selectTransport,
 	subagentInboxRows,
 	type UnifiedInboxRow,
@@ -59,6 +61,25 @@ function inboxDir(requests: Array<{ kind: "steer" | "follow-up"; id: string; mes
 		);
 	}
 	return dir;
+}
+
+function peer(overrides: Partial<PublicPeer> = {}): PublicPeer {
+	return {
+		version: 2,
+		protocol: 2,
+		id: "peer-1",
+		instanceId: "inst-beta",
+		name: "beta",
+		cwd: "/work",
+		pid: 4242,
+		startedAt: 1,
+		updatedAt: 2,
+		status: "idle",
+		inbound: "accept",
+		socketPath: "/tmp/peer.sock",
+		ref: "def456",
+		...overrides,
+	};
 }
 
 describe("unified inbox facade", () => {
@@ -130,6 +151,103 @@ describe("unified inbox facade", () => {
 	test("an empty inbox says so instead of rendering nothing", () => {
 		expect(formatInboxRows([])).toBe("Inbox is empty.");
 		expect(formatOutboxRows([])).toBe("Outbox is empty.");
+	});
+
+	test("a peer working inside my directory is marked relevant", () => {
+		const rows = peerInboxRows(
+			snapshot(),
+			[peer({ intent: { label: "editing", paths: ["/work/app.ts"], at: 1 } })],
+			"/work",
+		);
+		expect(rows[0].relevance).toBe("relevant");
+	});
+
+	test("a peer working elsewhere is marked unrelated", () => {
+		const rows = peerInboxRows(
+			snapshot(),
+			[peer({ intent: { label: "editing", paths: ["/other/app.ts"], at: 1 } })],
+			"/work",
+		);
+		expect(rows[0].relevance).toBe("unrelated");
+	});
+
+	test("a peer on one of my files is marked direct, ahead of relevant", () => {
+		// Both senders are inside /work, so the directory comparison alone
+		// could not tell them apart. My own paths can.
+		const sender = (paths: string[]) => [peer({ intent: { label: "editing", paths, at: 1 } })];
+		expect(peerInboxRows(snapshot(), sender(["/work/app.ts"]), "/work", ["/work/app.ts"])[0].relevance).toBe(
+			"direct",
+		);
+		expect(peerInboxRows(snapshot(), sender(["/work/other.ts"]), "/work", ["/work/app.ts"])[0].relevance).toBe(
+			"relevant",
+		);
+	});
+
+	test("without my own paths the mark falls back to the directory comparison", () => {
+		expect(peerInboxRows(snapshot(), [peer({ intent: { label: "editing", paths: ["/work/app.ts"], at: 1 } })], "/work", [])[0].relevance).toBe(
+			"relevant",
+		);
+	});
+
+	test("a peer that published nothing gets no marker, because nothing is known", () => {
+		const rows = peerInboxRows(snapshot(), [peer()], "/work");
+		expect(rows[0].relevance).toBeUndefined();
+	});
+
+	test("a peer that published only a label gets no marker", () => {
+		// A label says what the peer is doing, not where. Without a path
+		// there is nothing to compare, and "unrelated" would be a guess.
+		const rows = peerInboxRows(
+			snapshot(),
+			[peer({ intent: { label: "thinking about it", at: 1 } })],
+			"/work",
+		);
+		expect(rows[0].relevance).toBeUndefined();
+	});
+
+	test("a sender that is not a live peer gets no marker", () => {
+		const rows = peerInboxRows(snapshot(), [peer({ instanceId: "someone-else" })], "/work");
+		expect(rows[0].relevance).toBeUndefined();
+	});
+
+	test("the marker never reorders the inbox: the queue is still newest first", () => {
+		const older: UnifiedInboxRow = {
+			transport: "peer",
+			id: "p-old",
+			from: "beta",
+			text: "older but relevant",
+			at: Date.UTC(2024, 0, 1, 10, 0, 0),
+			relevance: "relevant",
+		};
+		const newer: UnifiedInboxRow = {
+			transport: "peer",
+			id: "p-new",
+			from: "gamma",
+			text: "newer but unrelated",
+			at: Date.UTC(2024, 0, 1, 11, 0, 0),
+			relevance: "unrelated",
+		};
+		const lines = formatInboxRows([older, newer]).split("\n");
+		expect(lines[0]).toContain("newer but unrelated");
+		expect(lines[1]).toContain("older but relevant");
+	});
+
+	test("the marker rides on the row as a tag, and an unmarked row has none", () => {
+		const lines = formatInboxRows([
+			{ transport: "peer", id: "p", from: "beta", text: "hi", at: 1, relevance: "relevant" },
+			{ transport: "peer", id: "q", from: "gamma", text: "ho", at: 2 },
+		]).split("\n");
+		expect(lines[0]).toBe("peer      00:00:00  from gamma  ho");
+		expect(lines[1]).toBe("peer      00:00:00  from beta [relevant]  hi");
+	});
+
+	test("the peer-only inbox text carries the marker too", () => {
+		const text = peerInboxText(
+			snapshot(),
+			[peer({ intent: { label: "editing", paths: ["/work/app.ts"], at: 1 } })],
+			"/work",
+		);
+		expect(text).toContain("[relevant]");
 	});
 
 	test("formatOutboxRows carries target, status, attempts and last error", () => {
