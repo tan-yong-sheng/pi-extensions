@@ -89,4 +89,41 @@ describe("intent store", () => {
 		const published = store.publish({ label: "work", paths: [], at: 2 }, "/tmp/work");
 		expect(published?.paths).toEqual(["/tmp/a.ts"]);
 	});
+
+	test("an aborted turn puts the label the peer saw before back", () => {
+		const store = createIntentStore();
+		// The turn begins with the peer's current intent in view.
+		store.beginTurn();
+		store.publish({ label: "Reading the registry", paths: ["/tmp/a.ts"], at: 1 }, "/tmp/work");
+		// The next turn begins, and is cut off after it said something
+		// else. Its label went out with the live publication, so the peer
+		// must be put right.
+		store.beginTurn();
+		store.publish({ label: "Rewriting the registr", paths: ["/tmp/a.ts"], at: 2 }, "/tmp/work");
+		const restored = store.abortTurn();
+		expect(restored?.label).toBe("Reading the registry");
+		expect(store.current()?.label).toBe("Reading the registry");
+	});
+
+	test("an aborted turn keeps the files its tools really touched", () => {
+		const store = createIntentStore();
+		store.beginTurn();
+		store.publish({ label: "Reading the registry", paths: ["/tmp/a.ts"], at: 1 }, "/tmp/work");
+		store.beginTurn();
+		store.publish({ label: "Rewriting the registr", paths: ["/tmp/b.ts"], at: 2 }, "/tmp/work");
+		const restored = store.abortTurn();
+		// The tool ran, so the file it touched is this session's work and
+		// stays in the window.
+		expect(restored?.paths).toEqual(["/tmp/b.ts", "/tmp/a.ts"]);
+	});
+
+	test("an aborted turn before any label leaves the peer with nothing", () => {
+		const store = createIntentStore();
+		store.beginTurn();
+		store.publish({ label: "Rewriting the registr", paths: ["/tmp/b.ts"], at: 1 }, "/tmp/work");
+		// Nothing was published before the turn, so there is nothing to
+		// put back: the peer must not be left with the cut-off label.
+		expect(store.abortTurn()).toBeUndefined();
+		expect(store.current()).toBeUndefined();
+	});
 });

@@ -47,7 +47,7 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onMessageEnd(assistantMessage("Reading the registry\nmore detail"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.label).toBe("Reading the registry");
 		expect(last.paths).toEqual(["/tmp/work/a.ts"]);
@@ -58,10 +58,10 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onMessageEnd(assistantMessage("Working"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const count = published.length;
 		// A turn with no assistant text publishes nothing.
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toHaveLength(count);
 	});
 
@@ -70,8 +70,53 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Old work"));
 		wiring.onAgentStart();
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
+	});
+
+	test("an aborted turn publishes no intent", () => {
+		const { service, published, aborts } = recorder();
+		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onMessageEnd(assistantMessage("Reading the reg"));
+		const count = published.length;
+		// The turn was cut off. The message was cut off with it, so it
+		// names no intent: the peer must not read it as this session's
+		// description of its work.
+		wiring.onAgentSettled(true);
+		expect(published).toHaveLength(count);
+		// The live publication already sent the cut-off label, so the
+		// peer must be put right: the store puts the label back.
+		expect(aborts.count).toBe(1);
+		// The next turn says something, and it names its own work.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing the fix"));
+		wiring.onAgentSettled(false);
+		const last = published[published.length - 1];
+		expect(last.label).toBe("Writing the fix");
+	});
+
+	test("an aborted turn leaves an earlier turn's pending intent alone", () => {
+		const { service, published } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The first turn settled before the service was up, so its intent
+		// waits. That work happened, and it stays.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled(false);
+		// The second turn is aborted. Its own intent must not wait, and
+		// the first turn's intent must not be lost with it.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading it again"));
+		wiring.onAgentSettled(true);
+		// The service comes up. The intent that publishes is the first
+		// turn's, not the aborted turn's.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Writing"));
+		expect(published[0].label).toBe("Reading the registry");
 	});
 
 	test("a new session does not publish the previous session's pending intent", () => {
@@ -80,7 +125,7 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		// The turn settled before the service was up, so the intent waits.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
 		// The session is replaced. The waiting intent belongs to the
 		// session that is over, and must not reach the new one.
@@ -95,11 +140,11 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => service, cwd: () => "/tmp/work" });
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		wiring.onMessageEnd(assistantMessage("One"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		wiring.onAgentStart();
 		wiring.onToolResult("read", { path: "/tmp/work/b.ts" }, false);
 		wiring.onMessageEnd(assistantMessage("Two"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
 	});
@@ -110,7 +155,7 @@ describe("intent wiring", () => {
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
 		// The service comes up late: the turn's paths were kept, so the
 		// first path is still there next to the new one.
@@ -127,7 +172,7 @@ describe("intent wiring", () => {
 		// The turn said something and settled, but the service was not up
 		// yet: the work waits instead of disappearing.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
 		ready = true;
 		wiring.onAgentStart();
@@ -140,7 +185,7 @@ describe("intent wiring", () => {
 		let ready = false;
 		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
 		ready = true;
 		wiring.onMessageEnd(assistantMessage("Reading the registry again"));
@@ -155,7 +200,7 @@ describe("intent wiring", () => {
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		// A tool result arrives on the same event and carries no text.
 		wiring.onMessageEnd({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.label).toBe("Reading the registry");
 	});
@@ -189,7 +234,7 @@ describe("intent wiring", () => {
 		// session's work: they join the window straight away
 		// (ADR-0017).
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toHaveLength(1);
 		expect(published[0].paths).toEqual(["/tmp/work/a.ts"]);
 	});
@@ -201,14 +246,14 @@ describe("intent wiring", () => {
 		// The first turn said something and settled, but the service was
 		// not up: the intent waits with its label.
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		expect(published).toEqual([]);
 		// The next turn says nothing but touches a file. The waiting
 		// intent must keep its label: an empty label would publish
 		// nothing at all, and the work it named would be lost.
 		wiring.onAgentStart();
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		ready = true;
 		wiring.onAgentStart();
 		expect(published).toHaveLength(1);
@@ -228,7 +273,7 @@ describe("intent wiring", () => {
 		// work in hand, so it must be the newest one the peer sees,
 		// not the last of five stale files.
 		wiring.onToolResult("read", { path: "/tmp/work/file-0.ts" }, false);
-		wiring.onAgentSettled();
+		wiring.onAgentSettled(false);
 		const last = published[published.length - 1];
 		expect(last.paths?.[0]).toBe("/tmp/work/file-0.ts");
 	});

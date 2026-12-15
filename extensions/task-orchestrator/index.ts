@@ -1512,7 +1512,14 @@ export default function (pi: ExtensionAPI) {
 		peerLifecycle.messageEnd(e.message);
 	});
 	pi.on("agent_start", () => peerLifecycle.agentStart());
-	pi.on("agent_settled", () => peerLifecycle.agentSettled());
+
+	// An aborted turn is not a turn that settled: the assistant's last
+	// message was cut off mid-work. The intent for that turn is not
+	// published, and the sibling handler below treats the abort as a
+	// distinct outcome too.
+	pi.on("agent_settled", (e) => {
+		peerLifecycle.agentSettled(e.aborted === true);
+	});
 	pi.on("session_start", () => peerLifecycle.sessionStart());
 
 	// The user renamed this session with /name. Republish under the new

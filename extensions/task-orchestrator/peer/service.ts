@@ -160,6 +160,10 @@ export type PeerService = {
 	setPhase(phase: "idle" | "busy", status?: string): void;
 	/** Publish the intent (ADR-0017). */
 	setIntent(intent: PeerIntent | undefined): void;
+	/** Remember the intent as it stands before a turn begins (ADR-0017). */
+	beginIntentTurn(): void;
+	/** Undo the intent of a turn that was cut off (ADR-0017). */
+	abortIntent(): void;
 	/** Publish the name the user chose (ADR-0016). */
 	rename(name: string, explicit: boolean): void;
 	/** Publish the fallback name after the user cleared the name (ADR-0016). */
@@ -992,6 +996,8 @@ export function createPeerService(opts: {
 		rename: publication.rename,
 		clearName: publication.clear,
 		setIntent: publication.setIntent,
+		beginIntentTurn: publication.beginIntentTurn,
+		abortIntent: publication.abortIntent,
 		resume() {
 			stopped = false;
 			host.notify("Peer inbound resumed; latched refusals cleared.");

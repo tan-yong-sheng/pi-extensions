@@ -22,6 +22,13 @@ export type Publication = {
 	/** Publish the intent. Nothing to say, or nothing new: no write, so
 	 * the registration stands and a poll does not churn the file. */
 	setIntent(next: PeerIntent | undefined): void;
+	/** Remember the intent as it stands before a turn begins, so a turn
+	 * that is cut off can put the peer's label back. */
+	beginIntentTurn(): void;
+	/** Undo the intent of a turn that was cut off. The label the peer
+	 * saw before the turn goes back; the files the turn's tools really
+	 * touched stay (ADR-0017). */
+	abortIntent(): void;
 	/** Adopt a name the user chose after the session started. */
 	rename(name: string, explicit: boolean): void;
 	/** Drop the name back to the fallback base, after the user cleared it. */
@@ -43,6 +50,19 @@ export function createPublication(options: {
 			const published = intentStore.publish(next, options.cwd);
 			if (!published) return;
 			options.publish({ intent: published });
+		},
+		beginIntentTurn() {
+			intentStore.beginTurn();
+		},
+		abortIntent() {
+			const restored = intentStore.abortTurn();
+			if (!restored) {
+				// Nothing was published before the turn, so the peer must
+				// not be left with the cut-off turn's label.
+				options.publish({ intent: undefined });
+				return;
+			}
+			options.publish({ intent: restored });
 		},
 		rename(name, explicit) {
 			options.publish({ name: cleanName(options.registry.rename(name, explicit)) });

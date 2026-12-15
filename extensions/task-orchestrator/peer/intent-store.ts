@@ -24,6 +24,22 @@ export type IntentStore = {
 	publish(next: PeerIntent | undefined, cwd: string): PeerIntent | undefined;
 	/** The intent currently published. */
 	current(): PeerIntent | undefined;
+	/** Remember the intent as it stands before a turn begins.
+	 *
+	 * A turn that is cut off must not leave its own label on the peer's
+	 * registration, and the label the peer saw before the turn is the one
+	 * that describes the session's real work. The snapshot is taken
+	 * here, at the start of the turn, because by the time the turn is
+	 * known to have been cut off its label has already replaced the
+	 * label before it. */
+	beginTurn(): void;
+	/** Undo the turn that was cut off.
+	 *
+	 * The label the peer saw before the turn goes back, and the files the
+	 * turn's tools really touched stay: those tools ran, so the work they
+	 * did is this session's work (ADR-0017). Returns the intent to
+	 * publish, or undefined when there is nothing to publish. */
+	abortTurn(): PeerIntent | undefined;
 };
 
 /** Merge the paths just touched in front of the ones already kept, by
@@ -48,8 +64,45 @@ export function createIntentStore(): IntentStore {
 	// carries a rolling window of them, so a turn that touches no file
 	// does not erase the session's work.
 	let recentPaths: string[] = [];
+	// The intent as it stood before the current turn began, and the paths
+	// the window held then. A turn that is cut off is undone against
+	// this snapshot: the peer keeps the label it saw before the turn, and
+	// keeps the files the turn's tools really touched.
+	let beforeTurn: { intent: PeerIntent | undefined; paths: string[] } | undefined;
 
 	return {
+		beginTurn() {
+			beforeTurn = { intent, paths: recentPaths };
+		},
+		abortTurn() {
+			const snapshot = beforeTurn;
+			beforeTurn = undefined;
+			if (!snapshot) return undefined;
+			// The label the peer saw before the turn goes back. The cut-off
+			// message described work that was never finished, so it must
+			// not stand as this session's description of its work.
+			//
+			// The files the turn's tools really touched stay: those tools
+			// ran, so the work they did is this session's work. They go
+			// back on top of the window the turn started from.
+			const aborted = intent?.paths ?? [];
+			const kept = mergePaths(aborted, snapshot.paths);
+			recentPaths = kept;
+			if (!snapshot.intent) {
+				// Nothing was published before this turn: the peer must
+				// not be left with the cut-off turn's label.
+				intent = undefined;
+				return undefined;
+			}
+			const restored: PeerIntent = {
+				label: snapshot.intent.label,
+				...(kept.length > 0 ? { paths: kept } : {}),
+				at: snapshot.intent.at,
+			};
+			if (sameIntent(intent, restored)) return undefined;
+			intent = restored;
+			return restored;
+		},
 		publish(next, cwd) {
 			if (!next) return undefined;
 			// The paths are a rolling window over the last turns: a turn

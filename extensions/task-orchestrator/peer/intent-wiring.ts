@@ -35,8 +35,9 @@ export type IntentWiring = {
 	onMessageEnd(message: unknown): void;
 	/** `agent_start`: a new turn starts; the last one is over. */
 	onAgentStart(): void;
-	/** `agent_settled`: publish the intent for the turn that just ended. */
-	onAgentSettled(): void;
+	/** `agent_settled`: publish the intent for the turn that just ended.
+	 * An aborted turn published none: its message was cut off mid-work. */
+	onAgentSettled(aborted: boolean): void;
 	/** `session_start`: a new session replaces the old one; nothing the
 	 * previous session touched carries over. */
 	onSessionStart(): void;
@@ -61,7 +62,12 @@ export function createIntentWiring(options: {
 	// The intent of a turn that settled before the peer service was up.
 	// It waits here, and the first publication after the service comes up
 	// carries it, so the work is not lost.
-	let pending: { label: string; paths: string[]; at: number } | undefined;
+	//
+	// The turn it came from is remembered: an aborted turn must not leave
+	// its own intent waiting, while an earlier turn's intent is real work.
+	let pending: { label: string; paths: string[]; at: number; turn: number } | undefined;
+	// The turn counter: each turn that starts gets a number.
+	let turn = 0;
 
 	const publish = (label: string, paths: readonly string[]): void => {
 		liveLabel = label;
@@ -74,7 +80,7 @@ export function createIntentWiring(options: {
 		if (!service) {
 			// The service is not up yet: the intent waits, and the first
 			// publication after it comes up carries it.
-			pending = intent;
+			pending = { ...intent, turn };
 			return;
 		}
 		pending = undefined;
@@ -94,7 +100,7 @@ export function createIntentWiring(options: {
 		const intent = { label: pending?.label ?? "", paths: [...paths].reverse(), at: Date.now() };
 		const service = options.getService();
 		if (!service) {
-			pending = intent;
+			pending = { ...intent, turn };
 			return;
 		}
 		pending = undefined;
@@ -198,12 +204,16 @@ export function createIntentWiring(options: {
 			flushPending();
 		},
 		onAgentStart() {
+			turn += 1;
 			lastMessage = null;
 			// The label belongs to the turn that is over: the next turn
 			// has not said anything yet, so a live update in it has no
 			// label to publish.
 			liveLabel = undefined;
 			flushPending();
+			// The store remembers what the peer sees now, so a turn that
+			// is cut off can put the label back.
+			options.getService()?.beginIntentTurn();
 		},
 		onSessionStart() {
 			// A session replacement starts a new session, and the paths the
@@ -215,7 +225,29 @@ export function createIntentWiring(options: {
 			// must not reach the new session's registration.
 			pending = undefined;
 		},
-		onAgentSettled() {
+		onAgentSettled(aborted) {
+			if (aborted) {
+				// An aborted turn is not a turn that settled. Its message
+				// was cut off mid-work, so it names no intent: the peer
+				// must not read it as this session's description of its
+				// work (ADR-0017).
+				//
+				// The live publication already sent the cut-off label, so
+				// the peer must be put right: the store puts the label
+				// back that the peer saw before this turn.
+				//
+				// The files the turn touched stay in the window: those
+				// tools ran, so the work they did is this session's work.
+				options.getService()?.abortIntent();
+				// A waiting intent goes only when it is this turn's own:
+				// an earlier turn's intent is real work and stays.
+				if (pending?.turn === turn) {
+					pending = undefined;
+				}
+				lastMessage = null;
+				liveLabel = undefined;
+				return;
+			}
 			const intent = turnIntent(lastMessage, turnPaths, Date.now(), options.cwd());
 			// A turn that said nothing leaves the last intent standing: the
 			// session is still doing that work. Its files are still this
@@ -238,7 +270,7 @@ export function createIntentWiring(options: {
 			// first publication after it comes up still carries the work
 			// this session was doing.
 			if (!options.getService()) {
-				pending = { label: intent.label, paths: [...turnPaths].reverse(), at: intent.at };
+				pending = { label: intent.label, paths: [...turnPaths].reverse(), at: intent.at, turn };
 				return;
 			}
 			publish(intent.label, turnPaths);
