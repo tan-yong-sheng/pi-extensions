@@ -9,10 +9,14 @@
 // - the rolling window, and the retraction of a turn that was cut off -
 // are the store's, and they are tested in intent-store.test.ts.
 
+import { createPublication } from "./publication.ts";
+import type { PeerIntent, Peer } from "./protocol.ts";
+import type { PeerRegistry } from "./registry.ts";
 import type { PeerService } from "./service.ts";
 
-/** What the wiring published. */
-export type Published = { label: string; paths?: string[]; at: number };
+/** What the wiring published. The intent the peer wire carries, so the
+ * harness and the wire cannot drift apart. */
+export type Published = PeerIntent;
 
 /** The aborts the wiring asked for.
  *
@@ -50,6 +54,11 @@ function recordAborts(): Aborts {
 
 /** A peer service that records every intent it was given, and every
  * retraction it was asked for.
+ *
+ * This recorder stands in for the service, so it records the call and
+ * not the result: an intent it is handed is recorded even when the
+ * store would have refused it. A test that wants to know what a peer
+ * reads uses `wireRecorder` instead.
  *
  * The turn each call belonged to is recorded too: the order the calls
  * went out in is not enough to tell a retraction of turn 3 from one of
@@ -93,3 +102,61 @@ export const assistantMessage = (text: string): unknown => ({
 	role: "assistant",
 	content: [{ type: "text", text }],
 });
+
+/** A peer service that goes through the real store and the real
+ * publication, so a recorded patch is what a peer would actually read.
+ *
+ * The plain recorder above stands in for the service and records the
+ * call. This one records the result: the intent that survived the
+ * store's rules and was written to the registration. A test that wants
+ * to know what a peer sees uses this one, because a recorded call is not
+ * a published intent.
+ *
+ * The store does not refuse an empty label outright: when a label is
+ * already standing, an empty-label turn republishes that label with the
+ * new paths. Only a turn with no standing label publishes nothing. So
+ * the store's own rules, not the shape of the call, decide what the
+ * peer reads, and this harness records what the store decided.
+ *
+ * The registry is a stub: the publication only needs its rename and
+ * clear, which this harness never exercises. */
+export function wireRecorder(cwd = "/tmp/work"): {
+	service: PeerService;
+	/** The intents written to the registration, in order. */
+	published: Published[];
+	/** The registration patches, so a test can see a retraction. */
+	patches: Partial<Peer>[];
+	/** What the peer reads now: the latest intent written to the
+	 * registration, or undefined when the registration carries none. */
+	current(): Published | undefined;
+	/** The aborts the wiring asked for. */
+	aborts: Aborts;
+} {
+	const published: Published[] = [];
+	const patches: Partial<Peer>[] = [];
+	const aborts = recordAborts();
+	const registry = {
+		rename: (name: string) => name,
+		clearName: () => "",
+	} as unknown as PeerRegistry;
+	// The intent the peer reads now. A retraction carries no intent, so
+	// the peer is left with nothing and the current intent goes with it.
+	let current: Published | undefined;
+	const publication = createPublication({
+		registry,
+		cwd,
+		publish: (patch) => {
+			patches.push(patch);
+			current = patch.intent;
+			if (patch.intent) published.push(patch.intent);
+		},
+	});
+	const service = {
+		setIntent: publication.setIntent,
+		abortIntent: (turn: number, paths: readonly string[]) => {
+			aborts.record(turn, paths);
+			publication.abortIntent(turn, paths);
+		},
+	} as unknown as PeerService;
+	return { service, published, patches, current: () => current, aborts };
+}

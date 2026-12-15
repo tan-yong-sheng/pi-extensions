@@ -1519,7 +1519,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", (event) => {
 		peerLifecycle.agentSettled(event.aborted === true);
 	});
-	pi.on("session_start", () => peerLifecycle.sessionStart());
+	pi.on("session_start", (_event, ctx) => peerLifecycle.sessionStart(ctx));
 
 	// The user renamed this session with /name. Republish under the new
 	// name now; the handler is SDK-free, this subscription is the seam.
