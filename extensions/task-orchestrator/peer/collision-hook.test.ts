@@ -60,6 +60,17 @@ describe("collision hook", () => {
 		expect(toolPath("nope")).toBeUndefined();
 	});
 
+	test("reads the file_path spelling too", () => {
+		// The SDK's built-in file tools name their parameter `path`, but
+		// the SDK's own renderers and this repository's parsers also
+		// accept `file_path`. Both callers of this function - the
+		// collision guard and the peer's intent - read the same key, so a
+		// custom or MCP tool that uses `file_path` is seen by both.
+		expect(toolPath({ file_path: "/tmp/x.ts" })).toBe("/tmp/x.ts");
+		expect(toolPath({ file_path: 42 })).toBeUndefined();
+		expect(toolPath({ file_path: "/tmp/x.ts", path: "/tmp/y.ts" })).toBe("/tmp/y.ts");
+	});
+
 	test("does nothing before a peer service exists", () => {
 		const warnings: string[] = [];
 		const hook = createCollisionHook({

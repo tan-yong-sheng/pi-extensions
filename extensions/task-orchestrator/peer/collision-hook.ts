@@ -33,11 +33,21 @@ export type CollisionHook = {
 	onShutdown(): void;
 };
 
-/** The path a write/read tool call targets, or undefined for any other tool. */
+/** The path a write/read tool call targets, or undefined for any other tool.
+ *
+ * Two spellings are accepted, and both are real. The SDK's built-in file
+ * tools name their parameter `path`, but the SDK's own renderers and this
+ * repository's parsers also accept `file_path` (see
+ * `model/tool-call-format.ts` and `protected-paths.ts`). A custom or MCP
+ * tool that names its parameter `file_path` would otherwise have its
+ * target dropped here - from the collision guard's view of the write, and
+ * from the peer's intent (ADR-0017). One place reads the key, so both
+ * callers see the same file. */
 export function toolPath(input: unknown): string | undefined {
 	if (typeof input !== "object" || input === null) return undefined;
 	const record = input as Record<string, unknown>;
-	return typeof record.path === "string" ? record.path : undefined;
+	if (typeof record.path === "string") return record.path;
+	return typeof record.file_path === "string" ? record.file_path : undefined;
 }
 
 /** Build the guard's callbacks. The caller owns the SDK wiring. */

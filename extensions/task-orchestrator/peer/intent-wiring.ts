@@ -11,7 +11,7 @@ import { turnIntent, pathKey, cleanPath } from "./intent.ts";
 import { assistantStatus } from "./assistant-status.ts";
 import { toolPath } from "./collision-hook.ts";
 import { isDeniedPath } from "./denied-path.ts";
-import { resolve } from "node:path";
+import { resolveToolPath } from "./tool-path.ts";
 import type { PeerService } from "./service.ts";
 
 /** The tools whose target path is worth naming. A `bash` command is not:
@@ -124,7 +124,15 @@ export function createIntentWiring(options: {
 			// file spelled two ways (relative, absolute, with a dot
 			// segment) is one file, and twenty spellings of it must not
 			// crowd out the files the session moves to afterwards.
-			const path = resolve(options.cwd(), raw);
+			//
+			// It is resolved the way the SDK's file tools resolve it, so
+			// the path named here is the path the tool wrote (ADR-0017).
+			// A spelling the SDK rewrites - `@a.ts`, `~/a.ts` - names one
+			// file, not two.
+			const path = resolveToolPath(raw, options.cwd());
+			// A spelling that names no path at all: the SDK's own tool
+			// would throw on it, so it names no work.
+			if (!path) return;
 			// A path that cannot be published never enters the window.
 			// A path the reader would drop would otherwise take a slot
 			// and push a real file out of the window.
