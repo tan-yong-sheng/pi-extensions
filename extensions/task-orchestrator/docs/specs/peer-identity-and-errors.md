@@ -196,8 +196,8 @@ Six changes, all at the boundary, none touching the transport:
     form: `cleanLine` removes terminal escape sequences whole, replaces
     control and format characters with spaces, collapses and trims
     whitespace, then clamps by code points. The order is the behaviour: if
-    the control characters were replaced first, `ESC [ 31 m` would degrade
-    to ` [31m` and that residue would survive as text. A ZWJ emoji sequence
+    the control characters were replaced first, `ESC[31m` would degrade to
+    ` [31m` and that residue would survive as text. A ZWJ emoji sequence
     is therefore changed during normalization.
 30. As an agent writing a 250-code-point summary after this change, the
     refusal is a schema error, not a wire failure or a silent truncation.
