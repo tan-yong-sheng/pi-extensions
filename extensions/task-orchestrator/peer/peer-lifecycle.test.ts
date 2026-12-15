@@ -5,6 +5,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { createPeerLifecycleHandlers } from "./peer-lifecycle.ts";
+import { wireRecorder } from "./intent-wiring-helpers.ts";
+import { resolveToolPath } from "./tool-path.ts";
 import type { PeerService } from "./service.ts";
 
 /** A session context stand-in: the SDK holds the session name here. */
@@ -37,6 +39,16 @@ function serviceStub(): {
 
 function handlersStub(service: PeerService | null) {
 	return createPeerLifecycleHandlers({ getService: () => service, cwd: () => "/tmp/work" });
+}
+
+/** The path the SDK's file tools would have written, on this platform.
+ *
+ * The expectations below are built with the same resolver the wiring
+ * uses, so they hold on a platform whose path rules differ from the one
+ * the test runs on. A hardcoded POSIX path would fail there, even though
+ * the wiring did the right thing. */
+function resolved(base: string, relative: string): string {
+	return resolveToolPath(relative, base) as string;
 }
 
 describe("the peer lifecycle", () => {
@@ -199,13 +211,22 @@ describe("the peer lifecycle", () => {
 	});
 
 	test("the intent follows the turn", () => {
-		const { service, intents } = serviceStub();
+		// The wire recorder goes through the real store and the real
+		// publication, so this asserts what a peer reads rather than what
+		// the lifecycle handed to the service. The rename and call-shape
+		// tests above keep the plain stub.
+		const { service, published } = wireRecorder();
 		const handlers = handlersStub(service);
 
-		handlers.toolResult("read", { path: "/tmp/work/a.ts" }, false);
+		// A relative path, so the assertion covers the cwd resolution as
+		// well as the forwarding: the lifecycle must publish the path the
+		// tool really touched, not the spelling the call carried.
+		handlers.toolResult("read", { path: "a.ts" }, false);
 		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "reading it" }] });
 		handlers.agentSettled(false);
-		expect(intents.map((intent) => intent.label)).toContain("reading it");
+		const intent = published.find((entry) => entry.label === "reading it");
+		expect(intent).toBeDefined();
+		expect(intent?.paths).toEqual([resolved("/tmp/work", "a.ts")]);
 	});
 
 	test("every handler the lifecycle needs is there", () => {
@@ -242,7 +263,56 @@ describe("the peer lifecycle", () => {
 		handlers.toolResult("read", { path: "/tmp/work/b.ts" }, false);
 		handlers.agentSettled(false);
 		const last = intents[intents.length - 1];
-		expect(last.paths).toEqual(["/tmp/work/b.ts"]);
+		expect(last.paths).toEqual([resolved("/tmp/work", "b.ts")]);
+	});
+
+	test("a relative path resolves against the directory the SDK runs the session in", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// The SDK can run a session against a directory other than the
+		// process's. The tool wrote into the session's directory, so the
+		// intent must name that directory's file - not the process's.
+		handlers.sessionStart({ cwd: "/project/B" });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		const last = intents[intents.length - 1];
+		expect(last.paths).toEqual([resolved("/project/B", "src/a.ts")]);
+	});
+
+	test("a session that reports no directory does not keep the previous one's", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// The first session runs against its own directory.
+		handlers.sessionStart({ cwd: "/project/B" });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		expect(intents[intents.length - 1].paths).toEqual([resolved("/project/B", "src/a.ts")]);
+
+		// The session is replaced and the new one reports no directory.
+		// The new session's relative paths resolve against the process's
+		// directory, not against the old session's.
+		handlers.sessionStart();
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.agentSettled(false);
+		expect(intents[intents.length - 1].paths).toEqual([resolved("/tmp/work", "src/a.ts")]);
+	});
+
+	test("the process's directory is the base until the SDK says otherwise", () => {
+		const { service, intents } = serviceStub();
+		const handlers = handlersStub(service);
+
+		// A session that has not reported its directory yet resolves
+		// against the process's, so the intent is never relative.
+		handlers.toolResult("write", { path: "src/a.ts" }, false);
+		handlers.messageEnd({ role: "assistant", content: [{ type: "text", text: "writing it" }] });
+		handlers.agentSettled(false);
+		const last = intents[intents.length - 1];
+		expect(last.paths).toEqual([resolved("/tmp/work", "src/a.ts")]);
 	});
 });
 

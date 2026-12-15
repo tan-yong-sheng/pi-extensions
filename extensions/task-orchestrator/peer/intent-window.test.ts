@@ -109,9 +109,19 @@ describe("the intent's path window", () => {
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
 		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
 		// The turn published while it was still running: the peer saw
-		// the work before the turn was cut off.
-		expect(published).toHaveLength(baseline + 1);
+		// the work before the turn was cut off. The label goes out when
+		// the message ends, and the path with the tool that touched the
+		// file, so the turn published twice.
+		//
+		// The count is exact: a regression that drops the message-end
+		// update while keeping the tool update would publish once, and
+		// one that drops the tool update would publish once. Only two
+		// says both went out.
+		expect(published.length).toBe(baseline + 2);
 		expect(published[published.length - 1].label).toBe("Reading the registry");
+		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
+		// The count where the live publications left it.
+		const live = published.length;
 		// The turn is cut off. The retraction is the store's business:
 		// the store puts back the label the peer saw before this turn.
 		// What this test owns is that the wiring asked for the
@@ -120,8 +130,8 @@ describe("the intent's path window", () => {
 		expect(aborts.count).toBe(1);
 		expect(aborts.turn).toBe(1);
 		// The cut-off turn published no intent of its own: the count
-		// stands where the live publication left it.
-		expect(published).toHaveLength(baseline + 1);
+		// stands where the live publications left it.
+		expect(published).toHaveLength(live);
 		// The file the cut-off turn's own tool touched is handed over
 		// explicitly: the store cannot guess it from the published
 		// intent.
