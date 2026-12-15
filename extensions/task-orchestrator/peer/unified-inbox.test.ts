@@ -171,6 +171,24 @@ describe("unified inbox facade", () => {
 		expect(rows[0].relevance).toBe("unrelated");
 	});
 
+	test("a peer on one of my files is marked direct, ahead of relevant", () => {
+		// Both senders are inside /work, so the directory comparison alone
+		// could not tell them apart. My own paths can.
+		const sender = (paths: string[]) => [peer({ intent: { label: "editing", paths, at: 1 } })];
+		expect(peerInboxRows(snapshot(), sender(["/work/app.ts"]), "/work", ["/work/app.ts"])[0].relevance).toBe(
+			"direct",
+		);
+		expect(peerInboxRows(snapshot(), sender(["/work/other.ts"]), "/work", ["/work/app.ts"])[0].relevance).toBe(
+			"relevant",
+		);
+	});
+
+	test("without my own paths the mark falls back to the directory comparison", () => {
+		expect(peerInboxRows(snapshot(), [peer({ intent: { label: "editing", paths: ["/work/app.ts"], at: 1 } })], "/work", [])[0].relevance).toBe(
+			"relevant",
+		);
+	});
+
 	test("a peer that published nothing gets no marker, because nothing is known", () => {
 		const rows = peerInboxRows(snapshot(), [peer()], "/work");
 		expect(rows[0].relevance).toBeUndefined();

@@ -2098,13 +2098,19 @@ export default function (pi: ExtensionAPI) {
 									label: taskMetadata(task).subagentAgent,
 									dir: deliveryHost().blob(task.id)?.controlInbox,
 								}));
+					const peers = peerServiceFor().list();
 					const answer = unifiedInboxAnswer({
 						snapshot,
 						filter: transportFilter,
 						inboxes,
 						replayedNote,
-						peers: peerServiceFor().list(),
-						cwd: process.cwd(),
+						peers,
+						// The same directory the collision guard resolves this
+						// session's tool paths against, so the relevance mark and
+						// what was published agree.
+						cwd: peerSessionCwd ?? ctx.sessionManager.getCwd(),
+						// This session's own files, from its published intent.
+						selfPaths: peers.find((peer) => peer.id === ctx.sessionManager.getSessionId())?.intent?.paths,
 					});
 					return resultText(answer.text, answer.data);
 				}

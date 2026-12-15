@@ -28,9 +28,10 @@ export type TransportFilter = Transport | "all";
  * A row with NO marker has no answer - the sender published no intent,
  * or an intent with nothing to compare. The marker is therefore only
  * worth showing when it says something. */
-export type RelevanceMark = "relevant" | "unrelated";
+export type RelevanceMark = "direct" | "relevant" | "unrelated";
 
 const MARKS: Partial<Record<Relevance, RelevanceMark>> = {
+	[Relevance.Direct]: "direct",
 	[Relevance.Relevant]: "relevant",
 	[Relevance.Unrelated]: "unrelated",
 };
@@ -93,12 +94,13 @@ export function peerInboxRows(
 	snapshot: PeerInbox,
 	peers?: readonly PublicPeer[],
 	cwd?: string,
+	selfPaths?: readonly string[],
 ): UnifiedInboxRow[] {
 	const intents = new Map<string, { paths?: string[] }>();
 	for (const peer of peers ?? []) intents.set(peer.instanceId, peer.intent ?? {});
 	return snapshot.pending.rows.map((row) => {
 		const intent = intents.get(row.from.instanceId);
-		const mark = intent ? MARKS[peerRelevance(intent, cwd)] : undefined;
+		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		return {
 			transport: "peer" as const,
 			id: row.messageId,
@@ -205,7 +207,12 @@ export function peerRowSummary(row: PeerOutboundRow): string {
  * The relevance marker rides on each waiting row, when the sender's
  * published intent answers the question. It never reorders anything:
  * the rows stay in the queue's own order. */
-export function peerInboxText(inbox: PeerInbox, peers?: readonly PublicPeer[], cwd?: string): string {
+export function peerInboxText(
+	inbox: PeerInbox,
+	peers?: readonly PublicPeer[],
+	cwd?: string,
+	selfPaths?: readonly string[],
+): string {
 	const { self, pending, admission, recent } = inbox;
 	const intents = new Map<string, { paths?: string[] }>();
 	for (const peer of peers ?? []) intents.set(peer.instanceId, peer.intent ?? {});
@@ -216,7 +223,7 @@ export function peerInboxText(inbox: PeerInbox, peers?: readonly PublicPeer[], c
 	for (const row of pending.rows) {
 		const held = row.held ? " (held: latched, delivers on next turn or peer action=resume)" : "";
 		const intent = intents.get(row.from.instanceId);
-		const mark = intent ? MARKS[peerRelevance(intent, cwd)] : undefined;
+		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
 		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
 		if (row.held) lines.push(`    ${row.text}`);
@@ -273,10 +280,10 @@ export function unifiedOutboxAnswer(args: {
 /** Answer for `peer action="inbox"`. Peer-only unless the caller supplies the
  * per-run subagent inboxes, which only the session's task list can find.
  *
- * `peers` and `cwd` are what make the relevance marker possible: the
- * marker needs each sender's published intent and my own working
- * directory to compare it against. Both are optional - without them the
- * inbox reads exactly as it did before. */
+ * `peers`, `cwd` and `selfPaths` are what make the relevance marker
+ * possible: the marker needs each sender's published intent, and my own
+ * working directory and files to compare it against. All are optional -
+ * without them the inbox reads exactly as it did before. */
 export function unifiedInboxAnswer(args: {
 	snapshot: PeerInbox;
 	filter: TransportFilter;
@@ -284,15 +291,16 @@ export function unifiedInboxAnswer(args: {
 	replayedNote: string;
 	peers?: readonly PublicPeer[];
 	cwd?: string;
+	selfPaths?: readonly string[];
 }): PeerReadAnswer {
 	if (args.filter === "peer" || !args.inboxes) {
 		return {
-			text: `${args.replayedNote}${peerInboxText(args.snapshot, args.peers, args.cwd)}`,
+			text: `${args.replayedNote}${peerInboxText(args.snapshot, args.peers, args.cwd, args.selfPaths)}`,
 			data: { inbox: args.snapshot },
 		};
 	}
 	const rows = selectTransport(
-		[...peerInboxRows(args.snapshot, args.peers, args.cwd), ...subagentInboxRows(args.inboxes)],
+		[...peerInboxRows(args.snapshot, args.peers, args.cwd, args.selfPaths), ...subagentInboxRows(args.inboxes)],
 		args.filter,
 	);
 	return { text: `${args.replayedNote}${formatInboxRows(rows)}`, data: { inbox: args.snapshot, rows } };
