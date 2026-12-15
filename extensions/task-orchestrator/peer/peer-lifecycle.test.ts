@@ -48,18 +48,19 @@ describe("the peer lifecycle", () => {
 		expect(clears.count).toBe(1);
 	});
 
-	test("an unchanged name does not rewrite the registration", () => {
+	test("a stale event name does not rewrite the registration", () => {
 		const { service, renames, clears } = serviceStub();
 		const handlers = createPeerLifecycleHandlers({ getService: () => service });
 
 		// The event fires for unrelated session-info changes too, so the
-		// same name must not rewrite the registration again.
-		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
-		handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"));
+		// same name must not rewrite the registration again. The event
+		// carries a stale name, but the session manager is the authority
+		// for the name the user chose.
+		handlers.sessionInfoChanged({ name: "stale" }, ctxWith("worker"));
+		handlers.sessionInfoChanged({ name: "stale" }, ctxWith("worker"));
 		expect(renames).toEqual(["worker:true"]);
 		expect(clears.count).toBe(0);
 	});
-
 	test("the seeded name is not rewritten by the first event", () => {
 		const { service, renames, clears } = serviceStub();
 		const handlers = createPeerLifecycleHandlers({ getService: () => service });
@@ -113,6 +114,20 @@ describe("the peer lifecycle", () => {
 		expect(handlers.sessionInfoChanged({ name: "worker" }, ctxWith("worker"))).toBe(false);
 	});
 
+	test("an unchanged name is published once", () => {
+		const { service, renames, clears } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		// The first event publishes the name. An unrelated
+		// session-info change carries the same name, and rewriting the
+		// registration for it would scan the peer directory and rewrite
+		// the file for nothing.
+		handlers.sessionInfoChanged({}, ctxWith("worker"));
+		handlers.sessionInfoChanged({}, ctxWith("worker"));
+		expect(renames).toEqual(["worker:true"]);
+		expect(clears.count).toBe(0);
+	});
+
 	test("an absent session manager means nothing to republish", () => {
 		// An absent manager is not a cleared name: there is no authority
 		// to read, so the name the user chose is not thrown away.
@@ -159,6 +174,15 @@ describe("the peer lifecycle", () => {
 		};
 		expect(handlers.sessionInfoChanged({ name: "new" }, ownCtx)).toBe(true);
 		expect(renames).toEqual(["new:true"]);
+	});
+
+	test("a changed name is published again", () => {
+		const { service, renames } = serviceStub();
+		const handlers = createPeerLifecycleHandlers({ getService: () => service });
+
+		handlers.sessionInfoChanged({}, ctxWith("worker"));
+		handlers.sessionInfoChanged({}, ctxWith("other"));
+		expect(renames).toEqual(["worker:true", "other:true"]);
 	});
 });
 

@@ -4,7 +4,7 @@
 // waiting for a restart (ADR-0016).
 
 import { describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
@@ -88,6 +88,141 @@ describe("peer rename", () => {
 			expect(read?.name).toBe("refactor");
 		} finally {
 			await stopped(service, dir);
+		}
+	});
+
+	/** Make the registration write fail the way a full disk does: the
+	 * paths accept nothing, whatever the test user's privileges. A
+	 * read-only directory would fail only for a non-root user, and root
+	 * would silently write through. */
+	function blockRegistrations(service: PeerService): void {
+		for (const path of registrationPaths(service)) {
+			rmSync(path, { recursive: true, force: true });
+			mkdirSync(path);
+		}
+	}
+
+	function unblockRegistrations(service: PeerService): void {
+		for (const path of registrationPaths(service)) rmSync(path, { recursive: true, force: true });
+	}
+
+	/** Only the primary path refuses the write; the legacy copy accepts it. */
+	function blockPrimaryWrite(service: PeerService): void {
+		const primary = service.registry.paths.registrationPathFor(service.instanceId);
+		rmSync(primary, { recursive: true, force: true });
+		mkdirSync(primary);
+	}
+
+	/**
+	 * Both write paths fail, by structure rather than by mode bits: the
+	 * primary path is a directory (the atomic rename onto it fails) and the
+	 * legacy directory is a symlink the registry refuses to write through.
+	 * The legacy copy keeps the registration it already holds.
+	 */
+	function blockBothWrites(service: PeerService, name: string): void {
+		const paths = service.registry.paths;
+		const primary = paths.registrationPathFor(service.instanceId);
+		const legacy = paths.legacyRegistrationPathFor(service.instanceId);
+		// Move the legacy directory aside and put a symlink in its place:
+		// the registry refuses a symlinked peer directory, so its write
+		// fails and the copy inside survives untouched.
+		const shadow = join(paths.legacyBaseDir, "..", "legacy-shadow");
+		rmSync(shadow, { recursive: true, force: true });
+		renameSync(paths.legacyBaseDir, shadow);
+		symlinkSync(shadow, paths.legacyBaseDir);
+		// The legacy copy now carries a registration of its own.
+		writeFileSync(join(shadow, `${service.instanceId}.json`), JSON.stringify({ ...service.registration, name }), {
+			mode: 0o600,
+		});
+		// The primary path is a directory, so the atomic rename onto it
+		// fails for every user, root included.
+		rmSync(primary, { recursive: true, force: true });
+		mkdirSync(primary);
+	}
+
+	function registrationPaths(service: PeerService): string[] {
+		return [
+			service.registry.paths.registrationPathFor(service.instanceId),
+			service.registry.paths.legacyRegistrationPathFor(service.instanceId),
+		];
+	}
+
+	test("a rename whose write failed is not what the peers can read", async () => {
+		const dir = tempDir("peer-rename-");
+		const service: PeerService = createPeerService({
+			agentDir: dir,
+			// Both registration locations live under the temp dir, so the
+			// test can make the write fail without touching the real ones.
+			tmpRoot: dir,
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd"),
+		});
+		try {
+			await service.start();
+			expect(service.published?.name).toBe("0192abcd");
+			blockRegistrations(service);
+			service.rename("refactor", true);
+			// The session intends the new name, but nothing the peers can
+			// read carries it, so it is not what may be published.
+			expect(service.registration?.name).toBe("refactor");
+			expect(service.published).toBeNull();
+			// The rename is not lost either: the next write that lands
+			// carries it and the published copy catches up.
+			unblockRegistrations(service);
+			service.setInbound("refuse");
+			expect(service.published?.name).toBe("refactor");
+		} finally {
+			unblockRegistrations(service);
+			await service.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a write that only reached the legacy copy still publishes the rename", async () => {
+		const dir = tempDir("peer-rename-");
+		const service: PeerService = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd"),
+		});
+		try {
+			await service.start();
+			// The primary path refuses the write, the legacy copy takes it.
+			// Peers fall back to the legacy copy, so they resolve the new
+			// name - and the published identity follows them, not the
+			// intended record.
+			blockPrimaryWrite(service);
+			service.rename("refactor", true);
+			expect(service.published?.name).toBe("refactor");
+		} finally {
+			unblockRegistrations(service);
+			await service.stop();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the readable copy wins when the newer one disappeared", async () => {
+		const dir = tempDir("peer-rename-");
+		const service: PeerService = createPeerService({
+			agentDir: dir,
+			tmpRoot: dir,
+			session: { id: "session-a", name: "0192abcd", cwd: "/tmp", nameExplicit: false },
+			host: host("0192abcd"),
+		});
+		try {
+			await service.start();
+			expect(service.published?.name).toBe("0192abcd");
+			// Both write paths fail, so the copy the peers can read is the
+			// legacy one, and it carries a name of its own. The published
+			// copy must follow the name the reader returns, not the name
+			// this session intends.
+			blockBothWrites(service, "legacy-name");
+			service.setInbound("refuse");
+			expect(service.published?.name).toBe("legacy-name");
+		} finally {
+			await service.stop();
+			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 

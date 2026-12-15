@@ -69,15 +69,59 @@ the replacement service is assigned before it starts.
 context live there; `peer/peer-lifecycle.ts` stays SDK-free, because a
 type-only import counts as a touch (CODING_STANDARDS.md).
 
+**A name read from the SDK is a chosen name.** Only the user puts a name
+into the session: `/name`, `pi.setSessionName()`, `--name`. The derived
+base never reaches the SDK, so a name read from the session manager is
+explicit, and the rename republishes it as one. The derived name stays
+derived - the clear below resets the explicit flag, so two sessions in
+one uuidv7 bucket are normally disambiguated by the derived
+discriminator, subject to concurrent-write races.
+
 **An unchanged name rewrites nothing.** The rename path rewrites the
 registration file, so it runs only when the name changed, and the handler
 reports whether it did. It remembers the last published name, seeded at
 `session_start`; a replaced peer service starts a new cache, so the new
 session's first rename is a rename.
 
-**A rename republishes the run identity**, the parent's address for this
-run, and reaches the running collision guard, which qualifies the other
-peers against this session's own name and reads it in place.
+**A rename republishes the run identity.** The parent's control inbox
+holds this run's peer identity under the name the parent addresses the
+child by. A rename has to republish it, or the parent keeps the old
+name and the named address no longer resolves. It also republishes the
+collision guard's qualification of the other peers, which reads this
+session's own name in place.
+
+**Only a changed identity republishes.** The identity is the name AND
+the instance id: the peer service can be recreated and come back with a
+new instance id under the same name. The publication is therefore
+skipped when nothing changed, and the cache holds the whole identity,
+not the name alone.
+
+**A publication that failed is retried.** The identity is published
+again on every status, so a rename that lost its write is republished
+on the next heartbeat rather than being lost for the life of the
+session. The failure is reported once per reason: a permanent fault
+would otherwise put the same warning in front of the user on every
+heartbeat.
+
+**The published identity comes from the registration on disk.** A
+registration write can fail - the directory is gone, the disk is full -
+and the peers then keep the old registration while the session intends
+a new one. An address published from the intended registration names a
+peer nobody can resolve, so the identity is published from the
+registration the peers can read back. The service keeps that copy, and
+reports when the readable identity changes, so the identity is
+republished then. The readable copy is the truth even when its name
+differs from the intended one: a write that reached only the legacy
+location, or a newer copy that disappeared while the older one stayed,
+leaves the peers resolving the older name, and the published address
+has to follow them. A write that reached the primary location alone
+resolves as the new name, because that is the location the peers read
+first. When nothing reads
+back at all, nothing is published: the address is held back rather
+than naming a registration that is not there, and the published
+identity is forgotten, so the next readable registration is published
+again rather than taken for a no-op. The session itself is
+unaffected: a failed write never takes it down.
 
 ## Consequences
 
