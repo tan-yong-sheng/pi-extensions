@@ -47,8 +47,45 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 	// The guard reads its own name from this object, so refreshing the
 	// name in place reaches it without dropping its warning bookkeeping.
 	let guardSession: { instanceId: string; name: string; cwd: string } | null = null;
+	/** The name this session is addressed by, which is the one peers can
+	 * resolve.
+	 *
+	 * The registration on disk is the authority, not the in-memory copy:
+	 * a write can half-fail, and then the peers still read the older
+	 * name while the session believes it published the new one. The
+	 * read costs one small file, and the guard reads the peers'
+	 * registrations on the same call anyway. */
+	const publishedName = (service: PeerService): string => {
+		const onDisk = service.registry.readPeer(service.registry.self.instanceId);
+		return onDisk?.name ?? service.registration?.name ?? service.registry.self.name;
+	};
 
-	const current = (): CollisionGuard | null => {
+	/** The name to start the guard with, without touching the disk.
+	 *
+	 * The guard is built lazily, possibly long before the first write, so
+	 * the disk read waits for a call that actually needs the name. */
+	const initialName = (service: PeerService): string =>
+		service.registration?.name ?? service.registry.self.name;
+
+	/** The guard, without touching the disk.
+	 *
+	 * Used where the guard may not exist yet and does not need to: creating
+	 * one would read the registration file for nothing. */
+	const existing = (): CollisionGuard | null => {
+		const service = options.getPeerService();
+		if (!service || !guard || guardService !== service) return null;
+		return guard;
+	};
+
+	/**
+	 * The guard for the current service, creating it if needed.
+	 *
+	 * `refreshName` says whether the published name should be read back
+	 * from disk. The read is a file access, so it happens only where the
+	 * name is about to be used - a write that can collide - and not on
+	 * every tool event the hook sees.
+	 */
+	const current = (refreshName: boolean): CollisionGuard | null => {
 		const service = options.getPeerService();
 		if (!service) {
 			guard = null;
@@ -57,7 +94,7 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		if (guard && guardService === service) {
-			if (guardSession) guardSession.name = service.registry.self.name;
+			if (refreshName && guardSession) guardSession.name = publishedName(service);
 			return guard;
 		}
 		if (options.enabled === false) {
@@ -67,7 +104,7 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 			return null;
 		}
 		const self = service.registry.self;
-		guardSession = { instanceId: self.instanceId, name: self.name, cwd: self.cwd };
+		guardSession = { instanceId: self.instanceId, name: initialName(service), cwd: self.cwd };
 		guard = createCollisionGuard({
 			registry: service.registry,
 			session: guardSession,
@@ -80,10 +117,24 @@ export function createCollisionHook(options: CollisionHookOptions): CollisionHoo
 
 	return {
 		onToolCall(toolName, toolCallId, input) {
-			current()?.onToolCall(toolName, toolCallId, toolPath(input));
+			// The guard only acts on these three tools, and only when the
+			// call names a path. Anything else is ignored here too, so the
+			// hook does not read the registration for a tool the guard
+			// would discard anyway.
+			if (toolName !== "write" && toolName !== "edit" && toolName !== "read") return;
+			const path = toolPath(input);
+			if (!path) return;
+			// The name is read back here because this is the call that can
+			// collide and qualify the other peers with it. A read only
+			// records the path, so it does not need the name.
+			current(toolName === "write" || toolName === "edit")
+				?.onToolCall(toolName, toolCallId, path);
 		},
 		onToolExecutionEnd(toolName, toolCallId, isError) {
-			current()?.onToolExecutionEnd(toolName, toolCallId, undefined, isError);
+			// The guard was already built by the matching tool call; the
+			// name it holds is the one that call qualified with, so no
+			// refresh is needed here.
+			existing()?.onToolExecutionEnd(toolName, toolCallId, undefined, isError);
 		},
 		onShutdown() {
 			guard = null;
