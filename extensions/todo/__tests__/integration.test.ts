@@ -211,7 +211,7 @@ describe("list action", () => {
 		const res = await h.tool.execute("call-2", { action: "list" }, null, null, h.ctx);
 
 		expect(res.isError).toBeUndefined();
-		expect(res.content[0].text).toContain("#1 [pending] esc[31m and bel");
+		expect(res.content[0].text).toContain("#1 [pending] esc and bel");
 		expect(res.content[0].text).not.toContain("\x1b");
 		expect(res.content[0].text).not.toContain("\x07");
 	});

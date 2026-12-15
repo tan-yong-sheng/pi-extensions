@@ -76,7 +76,7 @@ describe("formatTodoList", () => {
 		const out = formatTodoList(state);
 		expect(out).not.toContain("\x1b");
 		expect(out).not.toContain("\x07");
-		expect(out).toContain("#1 [pending] esc[31m and bel");
+		expect(out).toContain("#1 [pending] esc and bel");
 	});
 
 	test("shows the cancel reason", () => {
@@ -219,7 +219,7 @@ describe("formatTodoList", () => {
 		const out = formatTodoList(state);
 		const body = out.slice(out.indexOf("\n") + 1);
 		expect(body.split("\n")).toHaveLength(1);
-		expect(body).toContain("(reason: line one line two[31m)");
+		expect(body).toContain("(reason: line one line two)");
 		expect(body).not.toContain("\x1b");
 	});
 

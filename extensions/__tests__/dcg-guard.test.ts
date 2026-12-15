@@ -203,7 +203,12 @@ describe("dcg denial reason bounds", () => {
       const result = (await fixture.call()) as { block?: boolean; reason?: string } | undefined;
       expect(result?.block).toBe(true);
       expect(result?.reason).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
-      expect(result?.reason).toContain("[31m red");
+      expect(result?.reason).not.toContain("[31m");
+      expect(result?.reason).toContain("bad");
+      // The text on both sides of the stripped sequence has to survive: an
+      // assertion that only looked for "bad" would pass if the strip ate the
+      // rest of the line.
+      expect(result?.reason).toMatch(/^bad +red$/);
     } finally {
       fixture.cleanup();
     }
