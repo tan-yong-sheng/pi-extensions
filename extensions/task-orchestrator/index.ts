@@ -1498,16 +1498,25 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	const peerLifecycle = createPeerLifecycleHandlers({
+		getService: () => peerService,
+		cwd: () => process.cwd(),
+	});
+
+	// The SDK seam is here: the handlers themselves are SDK-free.
 	pi.on("tool_call", (event) => {
 		collisionGuard.onToolCall(event.toolName, event.toolCallId, event.input);
 	});
 
-	const peerLifecycle = createPeerLifecycleHandlers({
-		getService: () => peerService,
+	pi.on("message_end", (event) => {
+		peerLifecycle.messageEnd(event.message);
 	});
+	pi.on("agent_start", () => peerLifecycle.agentStart());
+	pi.on("agent_settled", () => peerLifecycle.agentSettled());
+	pi.on("session_start", () => peerLifecycle.sessionStart());
 
-	// A /name rename would leave a stale row until the next restart. The
-	// handler is SDK-free; this subscription is the seam.
+	// The user renamed this session with /name. Republish under the new
+	// name now; the handler is SDK-free, this subscription is the seam.
 	pi.on("session_info_changed", (event, ctx) => {
 		const republished = peerLifecycle.sessionInfoChanged(event, ctx);
 		// The parent's control inbox holds the old name; an unrelated
@@ -1517,6 +1526,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_execution_end", (event) => {
 		collisionGuard.onToolExecutionEnd(event.toolName, event.toolCallId, event.isError === true);
+	});
+
+	pi.on("tool_result", (event) => {
+		peerLifecycle.toolResult(event.toolName, event.input, event.isError === true);
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
