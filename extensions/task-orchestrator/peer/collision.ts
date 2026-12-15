@@ -30,12 +30,12 @@
 
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
 
 import { processAlive, type PeerRegistry } from "./registry.ts";
 import { boundedText } from "../../lib/output-limits.ts";
 import { formatPeerIdentityBounded } from "./display-identity.ts";
 import { isDeniedPath } from "./denied-path.ts";
+import { resolveToolPath } from "./tool-path.ts";
 
 export { isDeniedPath };
 
@@ -83,9 +83,19 @@ export const COLLISION_REREAD_WINDOW_MS = 60 * 1000;
 
 /** Absolute, normalized path — the identity two sessions must agree on.
  * No realpath: it costs I/O and fails on a file that does not exist yet,
- * which is exactly the case where a collision starts. */
-export function normalizeWritePath(path: string, cwd: string): string {
-	return resolve(cwd, path);
+ * which is exactly the case where a collision starts.
+ *
+ * The path is resolved the way the SDK's file tools resolve it, so the
+ * guard watches the file the tool actually writes. A spelling the SDK
+ * rewrites - `@a.ts`, `~/a.ts`, a `file://` URL - names the same file
+ * here as it does on disk. Resolving the raw spelling instead would
+ * watch a file that was never touched, and would let a denied path
+ * through the denylist (see `tool-path.ts`).
+ *
+ * Undefined when the spelling names no path at all: the SDK's own tools
+ * throw on it, so the tool never ran and there is nothing to watch. */
+export function normalizeWritePath(path: string, cwd: string): string | undefined {
+	return resolveToolPath(path, cwd);
 }
 
 /** The key two paths are compared by. macOS and Windows treat differently
@@ -253,6 +263,10 @@ export function createCollisionGuard(options: CollisionGuardOptions): CollisionG
 			if (toolName !== "write" && toolName !== "edit" && toolName !== "read") return;
 			if (!path) return;
 			const absolute = normalizeWritePath(path, self.cwd);
+			// A spelling that names no path at all: the SDK's own tool
+			// would throw on it, so the call never ran and there is
+			// nothing to watch.
+			if (!absolute) return;
 			calls.set(toolCallId, { path: absolute });
 			if (toolName === "read") return;
 			if (isDeniedPath(absolute)) return;
