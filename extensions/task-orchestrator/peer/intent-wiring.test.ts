@@ -154,13 +154,125 @@ describe("intent wiring", () => {
 		// The service comes up and the turn's work reaches the peer.
 		ready = true;
 		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		// The cut-off turn really did publish: the peer read this label
+		// and this path. Without the publication there would be nothing
+		// for the retraction to take back, and the test would pass
+		// without ever reaching the lost-retraction case.
 		expect(published.length).toBeGreaterThan(0);
-		// The turn is cut off. The peer must be put right: the abort is
-		// asked for against this turn.
+		expect(published[published.length - 1].label).toBe("Reading the registry");
+		expect(published[published.length - 1].paths).toEqual(["/tmp/work/a.ts"]);
+		// The service goes down again before the turn is cut off. The
+		// retraction cannot reach the peer now, so it has to wait: the
+		// cut-off label is already on the peer's registration, and
+		// without the retraction it stays there.
+		ready = false;
 		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(0);
+		// The service comes back. The retraction goes out then, against
+		// the turn that made it.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
 		expect(aborts.count).toBe(1);
 		expect(aborts.turn).toBe(1);
 		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("an abort that waits for the service is applied when the service comes up", () => {
+		const { service, aborts } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn is cut off while the peer service is down. The live
+		// publication never reached the peer either, so there is nothing
+		// to retract yet - but the retraction must not be lost.
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/a.ts" }, false);
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(0);
+		// The service comes up. The retraction goes out then: the turn
+		// was cut off, and the peer must be put right as soon as it can
+		// be reached.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(1);
+		expect(aborts.paths).toEqual(["/tmp/work/a.ts"]);
+	});
+
+	test("the work that waited goes out in the order the turns happened", () => {
+		const { service, published, calls } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// Two turns settle while the service is down, so their work waits.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("First work"));
+		wiring.onAgentSettled(false);
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Second work"));
+		wiring.onAgentSettled(false);
+		// The service comes up. The work goes out in the order the turns
+		// happened: the peer reads the session's work as a sequence, and
+		// a peer that saw the second turn's label before the first
+		// turn's would read the session backwards.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
+		expect(published.map((entry) => entry.label)).toEqual(["First work", "Second work"]);
+		expect(calls).toEqual(["setIntent", "setIntent"]);
+	});
+
+	test("an aborted turn's retraction goes after the older work that waited", () => {
+		const { service, published, aborts, calls } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The first turn settled before the service was up, so its intent
+		// waits.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading the registry"));
+		wiring.onAgentSettled(false);
+		// The second turn starts and is cut off. The service comes up
+		// with the retraction, so the older work goes out in the same
+		// breath as the retraction.
+		wiring.onAgentStart();
+		wiring.onMessageEnd(assistantMessage("Reading it again"));
+		ready = true;
+		wiring.onAgentSettled(true);
+		// The older work reached the peer before the retraction, so the
+		// retraction puts the peer back where it was before the cut-off
+		// turn instead of on top of the older work.
+		// Exactly one intent is expected here: the older work. A count of
+		// "more than zero" would pass on a duplicate or an extra
+		// publication, which is the failure this test is about.
+		expect(published).toHaveLength(1);
+		expect(published[0].label).toBe("Reading the registry");
+		expect(aborts.count).toBe(1);
+		expect(aborts.turn).toBe(2);
+		// The order is the point: the retraction comes last.
+		expect(calls[calls.length - 1]).toBe("abortIntent");
+		expect(calls.indexOf("setIntent")).toBeLessThan(calls.indexOf("abortIntent"));
+	});
+
+	test("a retraction that waited does not reach the session that replaced it", () => {
+		const { service, aborts } = recorder();
+		let ready = false;
+		const wiring = createIntentWiring({ getService: () => (ready ? service : undefined), cwd: () => "/tmp/work" });
+		// The turn is cut off while the peer service is down, so its
+		// retraction waits for the service.
+		wiring.onAgentStart();
+		wiring.onToolResult("read", { path: "/tmp/work/old.ts" }, false);
+		wiring.onAgentSettled(true);
+		expect(aborts.count).toBe(0);
+		// The session is replaced. The old session's work is over: the
+		// file it touched is not the new session's work.
+		wiring.onSessionStart();
+		// The service comes up. The retraction must not arrive now: it
+		// belongs to the session that is gone, and it would put the old
+		// session's file into the new session's window.
+		ready = true;
+		wiring.onAgentStart();
+		wiring.onAgentSettled(false);
+		expect(aborts.count).toBe(0);
 	});
 
 	test("an aborted turn leaves an earlier turn's pending intent alone", () => {

@@ -45,7 +45,10 @@ export type PeerLifecycleHandlers = {
 	/** A turn started. The last turn's label is over. */
 	agentStart: () => void;
 	/** A turn settled. The intent for that turn is published. An aborted
-	 * turn published none: its message was cut off mid-work. */
+	 * turn keeps no intent: its cut-off label is retracted, and the
+	 * peer gets back the label it showed before the turn. The files the
+	 * cut-off turn's tools touched stay: those tools ran, so the work
+	 * they did is this session's work, and the window moves to them. */
 	agentSettled: (aborted: boolean) => void;
 	/** The session was replaced. The old session's work is over: the
 	 * paths the previous session touched are not this session's work. */
