@@ -54,6 +54,7 @@ describe("the tool path mirror", () => {
 			"sub/@x.ts",
 			"file:///tmp/f.ts",
 			"a\u00A0b.ts",
+			"a\u1680b.ts",
 			"sub dir/a.ts",
 			"dir\\file.ts",
 			"",
@@ -96,6 +97,38 @@ describe("the tool path mirror", () => {
 
 	test("a unicode space folds to a plain space", () => {
 		expect(resolveToolPath("a\u00A0b.ts", "/work")).toBe("/work/a b.ts");
+	});
+
+	test("the ogham space is not folded, because the SDK does not fold it", async () => {
+		// `U+1680` is not in the SDK's space class. A mirror that folded
+		// it would name a different file than the tool writes, which is
+		// the same collision miss and denylist hole this module exists to
+		// close. The SDK's own resolver decides, and the pin above carries
+		// the same spelling.
+		const resolveToCwd = await sdkResolver();
+		const ogham = "a\u1680b.ts";
+		expect(resolveToolPath(ogham, "/work")).toBe(resolveToCwd(ogham, "/work"));
+		expect(resolveToolPath(ogham, "/work")).toBe("/work/a\u1680b.ts");
+	});
+
+	test("a file URL converts with the rules of the platform asked for", () => {
+		// `fileURLToPath` applies the host platform's rules, so on a POSIX
+		// host it cannot produce the Windows path. The `platform` option
+		// must still mean what it says for a `file://` spelling.
+		expect(resolveToolPath("file:///C:/dir/f.ts", "/work", { platform: "win32" })).toBe(
+			"C:\\dir\\f.ts",
+		);
+		expect(resolveToolPath("file:///tmp/f.ts", "/work", { platform: "linux" })).toBe(
+			"/tmp/f.ts",
+		);
+		// A host is a UNC share on Windows, and is not addressable at all
+		// on POSIX - where the SDK's own converter refuses it. The
+		// mirror names no path either way, because a path the tool
+		// cannot write names no work.
+		expect(resolveToolPath("file://server/share/f.ts", "/work", { platform: "win32" })).toBe(
+			"\\\\server\\share\\f.ts",
+		);
+		expect(resolveToolPath("file://server/share/f.ts", "/work", { platform: "linux" })).toBeUndefined();
 	});
 
 	test("a malformed file URL names no path", async () => {
