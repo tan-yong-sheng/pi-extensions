@@ -108,13 +108,21 @@ the session: a live update in a later turn must not overwrite an
 earlier turn's work, and an aborted turn must not take an earlier
 turn's work with it.
 
-The retraction says what the registration must carry now, and the three
+The retraction says what the registration must carry now, and the four
 answers are told apart: *clear* (nothing was published before the turn,
 so the peer must not be left with the cut-off label), *restore* (the
-label the peer saw before the turn goes back), and *keep* (the
-registration stands). "Nothing to restore" and "the restored intent is
+label the peer saw before the turn goes back), *move* (the label stands,
+but the aborted turn's own files joined the window, so the peer has to
+be told that the window moved), and *keep* (the registration stands
+unchanged). "Nothing to restore" and "the restored intent is
 already what the peer shows" are different answers, and treating them as
 one erased a peer's intent that was never in question.
+
+The *move* outcome carries the intent it moved to. It is published like
+any other intent: the peer reads the same label and the same window,
+now with the aborted turn's files in it. A *move* is a publication, not
+a retraction, so it goes to the peer through the same path an intent
+does and it is ordered with the other work by the turn it belongs to.
 
 ## Consequences
 

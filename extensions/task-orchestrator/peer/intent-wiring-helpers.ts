@@ -49,30 +49,43 @@ function recordAborts(): Aborts {
 }
 
 /** A peer service that records every intent it was given, and every
- * retraction it was asked for. */
+ * retraction it was asked for.
+ *
+ * The turn each call belonged to is recorded too: the order the calls
+ * went out in is not enough to tell a retraction of turn 3 from one of
+ * turn 7, and a test that says which turn a call belongs to can check
+ * that the work of an earlier turn reached the peer first. */
 export function recorder(): {
 	service: PeerService;
 	published: Published[];
 	aborts: Aborts;
 	/** The calls in the order they were made, so a test can say which
 	 * came first: a retraction that goes out before the work it is
-	 * meant to follow is a different thing from one that goes after. */
+	 * meant to follow is a different thing from one that goes after.
+	 * Each call carries the turn it belonged to. */
 	calls: string[];
+	/** The turn each call belonged to, in the order the calls were
+	 * made. Parallel to `calls`, so a test can say which turn a call
+	 * at a given position belonged to. */
+	turns: number[];
 } {
 	const published: Published[] = [];
 	const aborts = recordAborts();
 	const calls: string[] = [];
+	const turns: number[] = [];
 	const service = {
-		setIntent(intent: Published | undefined) {
+		setIntent(intent: Published | undefined, turn: number) {
 			calls.push("setIntent");
+			turns.push(turn);
 			if (intent) published.push(intent);
 		},
 		abortIntent(turn: number, paths: readonly string[]) {
 			calls.push("abortIntent");
+			turns.push(turn);
 			aborts.record(turn, paths);
 		},
 	} as unknown as PeerService;
-	return { service, published, aborts, calls };
+	return { service, published, aborts, calls, turns };
 }
 
 /** An assistant message whose first line is the label. */

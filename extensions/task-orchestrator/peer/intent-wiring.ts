@@ -103,6 +103,44 @@ export function createIntentWiring(options: {
 	// The turn counter: each turn that starts gets a number.
 	let turn = 0;
 
+	/** Apply the queued work that came before `before`, in turn order.
+	 *
+	 * The queued intents and the queued retractions are one queue: they
+	 * are interleaved by the turn they belong to, so a retraction from
+	 * an earlier turn reaches the peer before the work of a later turn.
+	 * Applying only the intents would leave the retraction behind, and
+	 * the peer would read the later turn's work on top of the state the
+	 * retraction restored.
+	 *
+	 * A turn that both published and was cut off leaves its intent and
+	 * its retraction on the same turn: the intent goes first, because
+	 * the retraction undoes it. The sort is stable and the intents come
+	 * first in the list, so that order holds. */
+	const flushBefore = (before: number): void => {
+		const service = options.getService();
+		if (!service) return;
+		const steps = [
+			...[...pending.values()]
+				.filter((waiting) => waiting.turn < before)
+				.map((entry) => ({ kind: "intent" as const, turn: entry.turn, entry })),
+			...[...pendingAborts.values()]
+				.filter((abort) => abort.turn < before)
+				.map((abort) => ({ kind: "abort" as const, turn: abort.turn, abort })),
+		].sort((a, b) => a.turn - b.turn);
+		for (const step of steps) {
+			if (step.kind === "intent") {
+				pending.delete(step.entry.turn);
+				service.setIntent(
+					{ label: step.entry.label, paths: step.entry.paths, at: step.entry.at },
+					step.entry.turn,
+				);
+				continue;
+			}
+			pendingAborts.delete(step.abort.turn);
+			service.abortIntent(step.abort.turn, step.abort.paths);
+		}
+	};
+
 	/** Hand one turn's intent to the peer service, older work first.
 	 *
 	 * Without a service the intent waits for its own turn. With one, the
@@ -114,17 +152,13 @@ export function createIntentWiring(options: {
 			pending.set(entry.turn, entry);
 			return;
 		}
-		const older = [...pending.values()]
-			.filter((waiting) => waiting.turn < entry.turn)
-			.sort((a, b) => a.turn - b.turn);
+		// Everything queued from an earlier turn goes first, retractions
+		// included. A retraction that waited for the service must not
+		// arrive after this turn's intent: it would move the older
+		// files to the front of the window after the peer already read
+		// this turn's work.
+		flushBefore(entry.turn);
 		pending.delete(entry.turn);
-		for (const waiting of older) {
-			pending.delete(waiting.turn);
-			service.setIntent(
-				{ label: waiting.label, paths: waiting.paths, at: waiting.at },
-				waiting.turn,
-			);
-		}
 		service.setIntent({ label: entry.label, paths: entry.paths, at: entry.at }, entry.turn);
 	};
 
@@ -159,20 +193,11 @@ export function createIntentWiring(options: {
 	 * peer reading work that came before the turn the retraction undid. */
 	const flushPending = (): void => {
 		if (!options.getService()) return;
-		const waiting = [...pending.values()].sort((a, b) => a.turn - b.turn);
-		const aborts = [...pendingAborts.values()].sort((a, b) => a.turn - b.turn);
-		const steps: ({ kind: "intent"; turn: number; entry: PendingIntent } | { kind: "abort"; turn: number; abort: PendingAbort })[] = [
-			...waiting.map((entry) => ({ kind: "intent" as const, turn: entry.turn, entry })),
-			...aborts.map((abort) => ({ kind: "abort" as const, turn: abort.turn, abort })),
-		].sort((a, b) => a.turn - b.turn);
-		for (const step of steps) {
-			if (step.kind === "intent") {
-				deliver(step.entry);
-				continue;
-			}
-			pendingAborts.delete(step.abort.turn);
-			options.getService()?.abortIntent(step.abort.turn, step.abort.paths);
-		}
+		// Everything that is queued goes, in turn order. The queue holds
+		// the intents and the retractions together, because they are one
+		// history: a retraction from an earlier turn reaches the peer
+		// before the work of a later turn.
+		flushBefore(Number.POSITIVE_INFINITY);
 	};
 
 	return {
