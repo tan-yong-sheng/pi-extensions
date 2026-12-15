@@ -313,6 +313,20 @@ describe("m1 terminal escapes", () => {
 		expect(stripTerminalEscapes("keep\nnewline\ttab")).toBe("keep\nnewline\ttab");
 	});
 
+	test("stripTerminalEscapes ends an unterminated sequence at its own line", async () => {
+		const { stripTerminalEscapes } = await import("../ui/terminal-escapes.ts");
+		// A string control that never terminates takes the rest of its own
+		// line and nothing more: the lines after it survive. The single-line
+		// cases above cannot catch a wrapper that grew a greedy pattern or
+		// lost the line bound.
+		expect(stripTerminalEscapes("one\ntwo\x1b]x\nthree")).toBe("one\ntwo\nthree");
+		expect(stripTerminalEscapes("one\x1b[3\ntwo")).toBe("one\ntwo");
+		// The C1 introducers (0x9B CSI, 0x9D OSC) are the single-byte
+		// forms of the same two sequences and must go the same way.
+		expect(stripTerminalEscapes("a\x9b0mb")).toBe("ab");
+		expect(stripTerminalEscapes("a\x9d8;;http://evil\x9cb")).toBe("ab");
+	});
+
 	test("followUp body strips escapes from command and completion-instruction", () => {
 		const body = formatOutput("followUp", {
 			id: "200",

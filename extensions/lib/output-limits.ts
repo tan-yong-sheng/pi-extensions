@@ -84,10 +84,15 @@ export function stripTerminalSequences(value: string): string {
 			.replace(/(?:\u001b\]|\u009d)[^\u0007\n]*?(?:\u0007|\u001b\\|\u009c|$)/gm, "")
 			// DCS, SOS, PM, APC: only ST ends it.
 			.replace(/(?:\u001b[PX^_]|[\u0090\u0098\u009e\u009f])[^\n]*?(?:\u001b\\|\u009c|$)/gm, "")
-			// CSI: parameters, intermediates, then a final byte. A byte that
-			// cannot appear in the sequence ends it, so a truncated one loses
-			// its parameters instead of leaving them on the line.
-			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*(?:[@-~]|[^\u000a\u0020-\u007e]|$)/gm, "")
+			// CSI: parameters, intermediates, then a final byte. Two passes, so a
+			// truncated sequence cannot eat the next one: the first removes only
+			// complete sequences, and the second removes what is left of a
+			// truncated one - its introducer and the bytes it claimed - stopping
+			// at the first byte that belongs to something else. A single pass
+			// that consumed a terminator would swallow the following ESC and turn
+			// that real sequence into printable residue.
+			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*[@-~]/g, "")
+			.replace(/(?:\u001b\[|\u009b)[0-?]*[ -\/]*/g, "")
 			// Every other escape form, and a stray ESC.
 			.replace(/\u001b[\x20-\x2F]*[\x30-\x7E]/g, "")
 			.replace(/\u001b/g, "")

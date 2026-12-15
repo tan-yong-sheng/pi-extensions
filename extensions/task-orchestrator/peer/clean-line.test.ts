@@ -1,51 +1,33 @@
 // clean-line.test.ts
 //
 // The line a human actually reads: text that reaches a peer row, a
-// notification or a log line goes through cleanLine first, and a
-// terminal escape sequence must not survive it.
+// notification or a log line goes through cleanLine first.
+//
+// The escape grammar itself is `stripTerminalSequences`, tested next to
+// its own module in `lib/output-limits.test.ts`. What is unique here is
+// the composition - strip, replace control and format characters,
+// collapse whitespace, clamp by code points - and the order it runs in,
+// so these cases pin the order and not the grammar.
 
 import { describe, expect, test } from "bun:test";
 import { cleanLine } from "./protocol.ts";
 
 describe("cleanLine", () => {
 	test("an escape sequence is stripped whole, not just its ESC byte", () => {
-		// Stripping the ESC byte alone leaves the parameters behind, so
+		// One representative per family: the grammar is not this file's job.
+		// Stripping the ESC byte alone would leave the parameters behind, so
 		// the line would read as "[31mred [0m".
 		expect(cleanLine("\u001b[31mred\u001b[0m")).toBe("red");
 		expect(cleanLine("a\u001b]8;;http://evil\u0007b")).toBe("ab");
-		expect(cleanLine("a\u001b]8;;http://evil\u001b\\b")).toBe("ab");
-	});
-
-	test("an OSC whose terminator never arrived loses the rest of its line", () => {
-		expect(cleanLine("a\u001b]8;;http://evil")).toBe("a");
-		expect(cleanLine("a\u001b]8;;http://evil\u001b[31mz")).toBe("a");
-	});
-
-	test("a malformed OSC whose body carries an ESC loses the rest of its line", () => {
-		// The ESC is not a terminator here, so a pattern that stopped at it
-		// would remove the introducer alone and leave the body on the line.
-		expect(cleanLine("\u001b]payload\u001b[")).toBe("");
-		expect(cleanLine("before\u001b]mid\u001b[after")).toBe("before");
-		expect(cleanLine("\u001b]a\u001bb\u0007")).toBe("");
-	});
-
-	test("a colon-separated SGR colour loses the whole sequence", () => {
-		// The residue is printable, so a caller that strips only control
-		// bytes would keep "[38:5:196m" and show it as text.
-		expect(cleanLine("\u001b[38:5:196mred\u001b[0m")).toBe("red");
-	});
-
-	test("the C1 introducers are stripped whole as well", () => {
-		// A peer can send the single-byte C1 form of CSI and OSC. The caller
-		// removes the C1 byte, so the parameters would be left on the line.
-		expect(cleanLine("a\u009b31mred")).toBe("ared");
+		// And the C1 form, which the caller's own control-byte pass would
+		// otherwise reduce to visible parameters.
 		expect(cleanLine("a\u009d8;;url\u009cb")).toBe("ab");
 	});
 
-	test("a charset designation is stripped whole", () => {
-		expect(cleanLine("a\u001b(Bb")).toBe("ab");
-		expect(cleanLine("a\u001b*Bb")).toBe("ab");
-		expect(cleanLine("a\u001b+Bb")).toBe("ab");
+	test("an unterminated sequence ends at its own line, not at the end of the value", () => {
+		// cleanLine runs on whole multi-line values, so an OSC that never
+		// terminates must not swallow what the next line said.
+		expect(cleanLine("one\ntwo\u001b]x\nthree")).toBe("one two three");
 	});
 
 	test("plain text is untouched, including text that is not ASCII", () => {
@@ -72,12 +54,6 @@ describe("cleanLine", () => {
 		expect(cleanLine("\u{1F469}\u200D\u{1F4BB}")).toBe("\u{1F469} \u{1F4BB}");
 	});
 
-	test("an unterminated sequence ends at its own line, not at the end of the value", () => {
-		// cleanLine runs on whole multi-line values, so an OSC that never
-		// terminates must not swallow what the next line said.
-		expect(cleanLine("one\ntwo\u001b]x\nthree")).toBe("one two three");
-	});
-
 	test("the default limit is the one the call sites get", () => {
 		// Most callers pass no limit and rely on the 200-code-point default,
 		// so a change to it would go unnoticed by the tests above.
@@ -101,5 +77,11 @@ describe("cleanLine", () => {
 		expect(cleanLine("\u001b[31mabc", 3)).toBe("abc");
 		expect(cleanLine("\u001b[31mred\u001b[0m", 10)).toBe("red");
 		expect(cleanLine("abcdef", 0)).toBe("");
+	});
+
+	test("a control character is replaced after the strip, not before", () => {
+		// The order matters the other way too: replacing control characters
+		// first would turn the ESC into a space and leave "[31m" as text.
+		expect(cleanLine("a\u001b[31mb")).toBe("ab");
 	});
 });

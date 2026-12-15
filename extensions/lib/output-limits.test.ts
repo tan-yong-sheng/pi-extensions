@@ -358,10 +358,21 @@ describe("stripTerminalSequences", () => {
 
 	test("a CSI cut off by a byte it cannot contain loses its parameters", () => {
 		// A truncated frame can end on any byte, not just the end of the
-		// input. A tab or a BEL is neither a parameter nor a final byte, so
-		// the sequence stops there - otherwise `[31` stayed on the line.
-		expect(stripTerminalSequences("a\u001b[31\u0007b")).toBe("ab");
-		expect(stripTerminalSequences("a\u001b[31\tb")).toBe("ab");
+		// input. The introducer and the bytes it claimed go; the byte that
+		// stopped it stays, because it is the caller's to keep or remove -
+		// this function strips sequences, not control bytes.
+		expect(stripTerminalSequences("a\u001b[31\u0007b")).toBe("a\u0007b");
+		expect(stripTerminalSequences("a\u001b[31\tb")).toBe("a\tb");
+	});
+
+	test("a truncated CSI does not eat the sequence after it", () => {
+		// The tempting fix is to consume the byte that stopped the truncated
+		// sequence. When that byte is an ESC it is the start of a real
+		// sequence, and eating it turns the whole thing into residue.
+		expect(stripTerminalSequences("a\u001b[3\u001b[1m")).toBe("a");
+		expect(stripTerminalSequences("a\u001b[31\u009b0mb")).toBe("ab");
+		// And when it is a glyph, the glyph is text and must survive.
+		expect(stripTerminalSequences("a\u001b[31\u4e2d")).toBe("a\u4e2d");
 	});
 
 	test("an escape form this pass does not name is still removed whole", () => {

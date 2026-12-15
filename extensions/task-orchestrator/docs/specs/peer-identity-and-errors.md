@@ -328,24 +328,25 @@ wire count Unicode code points, including astral characters: the repo's
 TypeBox `maxLength` guard counts code points (`CodePointCount` in
 `node_modules/typebox/build/guard/unicode/unicode.mjs`), and `isMessage`
 already counts code points, so 200 astral characters pass and 201 code
-points fail. At send time, `messageSummary` calls `cleanLine`, which removes terminal
-escape sequences whole, then replaces Unicode control and format characters
-(`Cc` and `Cf`, including ZWJ) with spaces, collapses whitespace, trims it,
-and clamps by code points. Thus the
-wire summary is normalized, and a ZWJ emoji sequence can change. The schema
-rejects model input over the cap before send, so this normalization does not
-silently truncate an over-cap model summary.
+points fail. At send time, `messageSummary` calls `cleanLine`, which
+removes terminal escape sequences whole, then replaces Unicode control and
+format characters (`Cc` and `Cf`, including ZWJ) with spaces, collapses
+whitespace, trims it, and clamps by code points. Thus the wire summary is
+normalized, and a ZWJ emoji sequence can change. The schema rejects model
+input over the cap before send, so this normalization does not silently
+truncate an over-cap model summary.
 
-One case does lose text, and it is bounded to a line: an escape sequence that
-never terminates - a truncated `ESC ]` or `ESC [` in a hostile or cut-off
-value - ends at its own end of line, so the rest of that line goes with it.
-The lines after it survive. A peer chooses that text, so the alternative is to
-let it choose how the reader's terminal renders everything after it.
+One case does lose text, and it is bounded to a line: an escape sequence
+that never terminates - a truncated `ESC ]` or `ESC [` in a hostile or
+cut-off value - ends at its own end of line, so the rest of that line goes
+with it. The lines after it survive. A peer chooses that text, so the
+alternative is to let it choose how the reader's terminal renders
+everything after it.
 
-`PeerOutbox` normalizes a
-provided summary with `cleanLine` at submission and persisted-row read,
-using the same 200-code-point cap. If the cleaned value is empty, derive the
-fallback summary from the first message line with `messageSummary`. The
+`PeerOutbox` normalizes a provided summary with `cleanLine` at submission
+and persisted-row read, using the same 200-code-point cap. If the cleaned
+value is empty, derive the fallback summary from the first message line
+with `messageSummary`. The
 inbound pending queue (`loadPending`) already rejects a blank, ill-formed or
 over-cap summary before replay and keeps doing so - it rejects rather than
 normalizes, because a queued row is a received message, not a request.
@@ -423,7 +424,14 @@ capture registered tools, and `Value.Check` the peer parameters, following
 and astral input, accept 200 astral characters and reject 201 code points.
 Check `messageSummary` normalization for control characters, format
 characters such as ZWJ, repeated whitespace, trimming, and output clamping
-(28-32).
+(28-32). The order of that pipeline is part of the behaviour and is
+asserted in `peer/clean-line.test.ts`, together with the one case that
+loses text: a sequence that never terminates ends at its own end of line
+and takes the rest of that line with it (29). The escape grammar itself
+is `stripTerminalSequences` in `extensions/lib/output-limits.ts`, tested
+in its own `output-limits.test.ts`; the SDK's pi-tui ships a weaker
+function of the same name, which `ui/message-section.ts` uses, so a
+reader looking for the grammar must not assume the two are one.
 
 The peer error helper is covered in Seam B. A registration race is not
 promised to produce unique fallback names; duplicate names in the participant
