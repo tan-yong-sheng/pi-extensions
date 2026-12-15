@@ -156,8 +156,7 @@ export class PeerRows {
 		out.push(` Peer ${peer.name} [${peer.ref}] ${theme.fg(peer.status === "busy" ? "warning" : "muted", peer.status)}`);
 		out.push(` ${theme.fg("dim", `cwd: ${peer.cwd}`)}`);
 		if (peer.activity) out.push(` ${theme.fg("dim", peer.activity)}`);
-		// The overlay's own truncator fits the label: it measures terminal
-		// columns and never cuts inside a grapheme.
+		// The overlay's truncator measures columns and never cuts a grapheme.
 		out.push(...intentDetailLines(peer.intent, theme, width, { truncate: truncateToWidth }));
 		out.push("");
 		out.push(` Active tasks (${tasks.length})`);
