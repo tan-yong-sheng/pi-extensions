@@ -33,7 +33,7 @@ import {
 	type PublicPeer,
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
-import { createPublication } from "./publication.ts";
+import { createPublication, type PeerIntent } from "./publication.ts";
 import { createPublishedReg } from "./published-reg.ts";
 import {
 	notifyFrame,
@@ -158,6 +158,8 @@ export type PeerService = {
 	start(): Promise<void>;
 	stop(): Promise<void>;
 	setPhase(phase: "idle" | "busy", status?: string): void;
+	/** Publish the intent (ADR-0017). */
+	setIntent(intent: PeerIntent | undefined): void;
 	/** Publish the name the user chose (ADR-0016). */
 	rename(name: string, explicit: boolean): void;
 	/** Publish the fallback name after the user cleared the name (ADR-0016). */
@@ -471,7 +473,7 @@ export function createPeerService(opts: {
 	let current: Peer | null = null;
 	const published = createPublishedReg((id) => registry.readPeer(id));
 	let phase: "idle" | "busy" = "idle";
-	const publication = createPublication({ registry, publish });
+	const publication = createPublication({ registry, cwd: opts.session.cwd, publish });
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
 	let shuttingDown = false;
@@ -512,6 +514,7 @@ export function createPeerService(opts: {
 			updatedAt: Date.now(),
 			status: phase,
 			inbound,
+			...publication.fields(),
 			socketPath: socketPathFor(registry.self.instanceId),
 			token: registry.newToken(),
 		};
@@ -988,6 +991,7 @@ export function createPeerService(opts: {
 		},
 		rename: publication.rename,
 		clearName: publication.clear,
+		setIntent: publication.setIntent,
 		resume() {
 			stopped = false;
 			host.notify("Peer inbound resumed; latched refusals cleared.");
