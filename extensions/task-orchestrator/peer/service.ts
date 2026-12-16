@@ -8,6 +8,8 @@ import {
 	HEARTBEAT_MS,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_PENDING_BYTES,
+	MAX_PENDING_PER_SENDER,
 	MAX_REGISTRATION_BYTES,
 	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
@@ -220,6 +222,9 @@ type PendingRow = {
 	 * before the current turn, so it has no delivery attempt pending in
 	 * it and the busy TTL can expire it mid-turn. */
 	restored?: boolean;
+	/** Bytes the row occupies in the persisted queue. The queue is rewritten
+	 * whole on every arrival, so the total is what bounds that cost. */
+	bytes: number;
 };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
@@ -229,12 +234,22 @@ function pendingFileBudgetBytes(): number {
 	return MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
 }
 
+/** Bytes one pending row occupies on disk. The queue is persisted as one
+ * JSON document, so this is the row's share of that document. */
+function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
+	return Buffer.byteLength(JSON.stringify(row)) + 1;
+}
+
+/** A row as it is stored on disk: the same as a live row, minus the
+ * per-process fields (`restored`) and the derived byte count. */
+type StoredPendingRow = Omit<PendingRow, "bytes" | "restored">;
+
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
  * reaches the queue. */
-function validQueuedRow(row: unknown): row is PendingRow {
+function validQueuedRow(row: unknown): row is StoredPendingRow {
 	if (typeof row !== "object" || row === null) return false;
-	const r = row as Partial<PendingRow>;
+	const r = row as Partial<StoredPendingRow>;
 	if (
 		typeof r.key !== "string" ||
 		typeof r.sender?.instanceId !== "string" ||
@@ -414,12 +429,13 @@ export function createPeerService(opts: {
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
 			// `restored` is a property of this process's read, not of the
-			// row: it is not written back to disk.
+			// row: it is not written back to disk. `bytes` is recomputed
+			// on load, so the disk copy does not carry it either.
 			writeFileSync(
 				tmp,
 				JSON.stringify({
 					sessionId: opts.session.id,
-					rows: pending.map(({ restored: _restored, ...row }) => row),
+					rows: pending.map(({ restored: _restored, bytes: _bytes, ...row }) => row),
 				}),
 				{ mode: 0o600 },
 			);
@@ -444,6 +460,13 @@ export function createPeerService(opts: {
 		if (persistPending()) return true;
 		pending.pop();
 		return false;
+	}
+
+	/** Total bytes the pending queue occupies. */
+	function pendingBytes(): number {
+		let total = 0;
+		for (const row of pending) total += row.bytes;
+		return total;
 	}
 
 	function loadPending() {
@@ -502,7 +525,7 @@ export function createPeerService(opts: {
 					kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : (releaseAt ?? r.createdAt);
 				if (now - anchor > holdTtl(kind)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
-				pending.push({
+				const restored: Omit<PendingRow, "bytes"> = {
 					key: r.key,
 					sender: r.sender,
 					frame: r.frame,
@@ -512,7 +535,10 @@ export function createPeerService(opts: {
 					...holdField(kind),
 					...(releaseAt !== undefined ? { releaseAt } : {}),
 					restored: true,
-				});
+				};
+				const bytes = pendingRowBytes(restored);
+				if (pendingBytes() + bytes > MAX_PENDING_BYTES) break; // byte cap, same as deliver()
+				pending.push({ ...restored, bytes });
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
 			persistPending();
@@ -691,12 +717,24 @@ export function createPeerService(opts: {
 		details: IncomingDetails,
 		now: number,
 	): ReceiptStatus {
-		if (pending.length >= MAX_PENDING) {
+		const row = { key, sender, frame, details, createdAt: now, attempts: 0, hold: kind } as const;
+		const bytes = pendingRowBytes(row);
+		// The queue is shared, so one sender must not be able to fill it.
+		const fromSender = pending.filter((entry) => entry.sender.instanceId === sender.instanceId).length;
+		if (pending.length >= MAX_PENDING || fromSender >= MAX_PENDING_PER_SENDER) {
 			ledger.set(key, "queue_full", now);
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, hold: kind });
+		// The queue is rewritten whole on every arrival, so the total bytes
+		// bound that cost. A row that does not fit is refused rather than
+		// admitted: the sender already has a retry path (queue_full).
+		if (pendingBytes() + bytes > MAX_PENDING_BYTES) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
+		pending.push({ ...row, bytes });
 		if (!persistPending()) {
 			pending.pop();
 			ledger.set(key, "queue_full", now);
@@ -748,7 +786,15 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		if (!pushPending({ key, sender, frame, details, createdAt: now, attempts: 0 })) {
+		const plain = { key, sender, frame, details, createdAt: now, attempts: 0 } as const;
+		const plainBytes = pendingRowBytes(plain);
+		const fromSender = pending.filter((entry) => entry.sender.instanceId === sender.instanceId).length;
+		if (fromSender >= MAX_PENDING_PER_SENDER || pendingBytes() + plainBytes > MAX_PENDING_BYTES) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
+		if (!pushPending({ ...plain, bytes: plainBytes })) {
 			ledger.set(key, "queue_full", now);
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";

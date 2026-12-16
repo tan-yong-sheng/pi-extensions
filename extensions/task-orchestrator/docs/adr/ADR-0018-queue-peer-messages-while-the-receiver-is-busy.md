@@ -55,12 +55,19 @@ receiver as a steer mid-turn.**
    rows stay queued for the turn end. Expiry pruning runs before the
    gate, so dead rows never count toward `MAX_PENDING` and a flush during
    a long turn still collects them.
-4. `agent_settled` sets the phase to `"idle"` and then flushes, so a
+4. The pending queue is shared, and it is rewritten whole on every
+   arrival, so it is bounded on three axes: `MAX_PENDING` (50 rows in
+   total), `MAX_PENDING_PER_SENDER` (5 rows from one sender, so one peer
+   cannot starve the others for the length of the turn), and
+   `MAX_PENDING_BYTES` (4 MB in total, so a peer cannot force an
+   unbounded synchronous rewrite of the queue). A row that does not fit
+   is refused with `"queue_full"`, which the sender already retries.
+5. `agent_settled` sets the phase to `"idle"` and then flushes, so a
    queued row lands at the turn boundary. `agent_start` sets the phase to
    `"busy"`. `flushPending()` stays serialized through `flushChain`, so
    flushes never overlap; a flush that starts during a turn submits only
    the rows the per-row gate releases.
-5. A busy row's TTL is measured from the end of the turn it waited on,
+6. A busy row's TTL is measured from the end of the turn it waited on,
    not from arrival: `BUSY_HOLD_TTL_MS` (1 h) starts at the first
    busy→idle transition after the row arrived, stamped once on the row
    itself (`releaseAt`), so a later turn cannot restart its clock. A row
@@ -74,7 +81,7 @@ receiver as a steer mid-turn.**
    While the inbound latch is on (`stopped`),
    a busy-held row is treated as latch-held — the latch supersedes the
    busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
-6. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
+7. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
    of `"steer"`. While the receiver is streaming, the SDK queues the
    message on the agent's follow-up queue, which is drained only when the
    agent would otherwise stop — the turn boundary — so a turn that starts
@@ -82,12 +89,12 @@ receiver as a steer mid-turn.**
    not mid-turn. While idle, `triggerTurn` still starts a run
    immediately. `"nextTurn"` was rejected: it never starts a run on its
    own, so an idle receiver's message would wait for an unrelated turn.
-7. `PeerInbox.pending.rows` carries the `busy` flag beside `held`, and
+8. `PeerInbox.pending.rows` carries the `busy` flag beside `held`, and
    `peer/pending-hold.ts` keeps one persisted discriminator (`hold`)
    with the legacy `held: true` shape still loadable. A busy row renders
    as "queued: receiver busy, delivers when its turn ends"; a held row
    renders as "held".
-8. The `peer` tool description no longer lists `busy` among the
+9. The `peer` tool description no longer lists `busy` among the
    refusals that keep a sent row: a busy receiver answers `"queued"`,
    which the outbox already treats as durable.
 

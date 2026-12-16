@@ -39,6 +39,14 @@ export const MAX_FRAME_BYTES = 1_048_576;
 export const MAX_MESSAGE_CHARS = 1_000_000;
 export const MAX_REGISTRATION_BYTES = 64 * 1024;
 export const MAX_PENDING = 50;
+/** Rows one sender may hold in the pending queue. The queue is shared, so a
+ * single sender that fills every slot would starve the other peers for the
+ * length of the receiver's turn. */
+export const MAX_PENDING_PER_SENDER = 5;
+/** Total bytes one pending queue may hold. The queue is rewritten whole on
+ * every arrival, so an unbounded queue means an unbounded synchronous write
+ * per message. */
+export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 export const TOTAL_BUDGET = 256;
 export const QUEUE_TTL_MS = 30_000;
 

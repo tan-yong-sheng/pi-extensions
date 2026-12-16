@@ -15,6 +15,7 @@ import {
 	MAX_FRAME_BYTES,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_PENDING_PER_SENDER,
 	BUSY_HOLD_TTL_MS,
 	QUEUE_TTL_MS,
 	codePointLength,
@@ -1204,6 +1205,61 @@ describe("peer service end to end", () => {
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("after your turn");
 		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("a sender cannot fill the shared pending queue while the receiver is busy", async () => {
+		const dir = tempDir("peer-e2e-busy-per-sender-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// The receiver is mid-turn, so every message waits in the shared
+		// queue. One sender must not be able to occupy all of it.
+		b.setPhase("busy");
+		const statuses: string[] = [];
+		for (let i = 0; i < MAX_PENDING_PER_SENDER + 2; i += 1) {
+			try {
+				statuses.push((await a.send({ target: "beta", text: `mail ${i}` })).status);
+			} catch (error) {
+				// A refused receipt is an error on the sender side.
+				statuses.push(error instanceof DeliveryError ? error.code : "error");
+			}
+		}
+		expect(statuses.filter((status) => status === "queued")).toHaveLength(MAX_PENDING_PER_SENDER);
+		expect(statuses.filter((status) => status === "queue_full")).toHaveLength(2);
+		expect(b.inbox().pending.count).toBe(MAX_PENDING_PER_SENDER);
+	});
+
+	test("a busy queue refuses a row that does not fit its byte budget", async () => {
+		const dir = tempDir("peer-e2e-busy-bytes-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// A message at the wire limit is about 1 MB, so four of them
+		// exhaust the 4 MB budget before the per-sender cap does.
+		b.setPhase("busy");
+		const big = "x".repeat(900_000);
+		const statuses: string[] = [];
+		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
+			try {
+				statuses.push((await a.send({ target: "beta", text: `${i}:${big}` })).status);
+			} catch (error) {
+				statuses.push(error instanceof DeliveryError ? error.code : "error");
+			}
+		}
+		expect(statuses.filter((status) => status === "queue_full")).not.toHaveLength(0);
+		expect(b.inbox().pending.count).toBeLessThan(MAX_PENDING_PER_SENDER);
 	});
 
 	test("a plain row parked through a busy turn is not expired at the turn end", async () => {
