@@ -21,6 +21,7 @@ import { prThreadsListCommand, prThreadsResolveCommand } from "../lib/pr-threads
 export function remediesFor(
   codes: MergeBlockCode[],
   pr?: { slug?: string; number?: number },
+  detail?: string,
 ): string[] {
   const n = pr?.number ?? "<PR#>";
   // A merge may name another repository (`-R other/repo`). Every remedy has to
@@ -58,7 +59,13 @@ export function remediesFor(
     "ui-approval-lookup",
     `UI change lookup failed: the changed files or the human approval on PR ${n}${repo} could not be read, so the ` +
       "UI-surface policy cannot be verified. Fix the GitHub read error and retry the merge; the guard fails closed " +
-      "until it can check.",
+      "until it can check." +
+      // The reason decides what "fix" means: a transient read error is
+      // retried, but a history past the 1000-review cap fails the same way
+      // on every retry, so say so rather than sending the agent in circles.
+      (detail && detail.includes("too many reviews")
+        ? " This PR has more than 1000 reviews, so the approval cannot be read at all: ask an owner to prune the old review history, then retry."
+        : ""),
   );
   return out;
 }
@@ -122,7 +129,9 @@ export async function guardCommand(
     const failures = blocked.map((b) => `${b.label}${b.headNote}: ${b.detail}`);
     // Per blocked PR, not one list for all of them: mixing PR #1's codes with
     // PR #2's number would tell the agent to run PR #1's fix against PR #2.
-    const remedies = [...new Set(blocked.flatMap((b) => remediesFor(b.codes ?? [], b.pr)))];
+    const remedies = [
+      ...new Set(blocked.flatMap((b) => remediesFor(b.codes ?? [], b.pr, b.detail))),
+    ];
     // The UI-surface policy is enforced by this guard, on every merge route
     // it intercepts. Offering the GitHub UI as an alternative would be an
     // escape hatch for exactly the policy that guard exists to enforce, so

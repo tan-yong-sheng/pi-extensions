@@ -384,6 +384,16 @@ describe("per-reason remedies", () => {
     expect(line).toContain("--repo o/r");
   });
 
+  it("does not send the agent in circles when the review history is past the cap", () => {
+    const [line] = remediesFor(
+      ["ui-approval-lookup"],
+      { number: 132, slug: "o/r" },
+      "could not read the human approval for this UI change: too many reviews to verify (>1000); cannot establish an approval",
+    );
+    expect(line).toContain("more than 1000 reviews");
+    expect(line).toContain("prune");
+  });
+
   it("gives one remedy per code, in guard order, without duplicates", () => {
     const lines = remediesFor(
       ["unresolved-threads", "ci-pending", "unresolved-threads"],
