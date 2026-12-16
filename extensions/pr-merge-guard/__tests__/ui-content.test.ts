@@ -165,6 +165,19 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.paths).toEqual(["extensions/task-orchestrator/peer/service.ts"]);
   });
 
+  it("gates a repository TUI renderer that lives outside a UI directory", async () => {
+    // extensions/queue-steer/editor-host.ts renders the inline editor and
+    // imports the TUI library, but its path has no UI directory segment.
+    const renderer = JSON.stringify([[{ filename: "extensions/queue-steer/editor-host.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'import { matchesKey } from "@earendil-works/pi-tui";\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+    expect(result.paths).toEqual(["extensions/queue-steer/editor-host.ts"]);
+  });
+
   it("treats an unreadable executable source as a surface", async () => {
     const runner: GhRunner = async (args) => {
       const joined = args.join(" ");
