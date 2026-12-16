@@ -30,7 +30,27 @@ commits merged since `<!-- reviewed-through: -->` in `LESSONS.md`, record
 the lessons and their `Seen N×` day counts, and promote any lesson seen on
 3 or more distinct days into `extensions/CODING_STANDARDS.md`.
 
+A pull request whose diff touches a UI surface - a component, a style, a
+template, or terminal output - always waits for a human, at every risk
+tier. Leave it open with the review evidence attached and say that it is
+waiting for the owner; do not merge it yourself. The merge guard refuses
+the merge command for such a PR without a recorded human approval, so a
+missing approval is a refusal, not a merge.
+
 This loop is weekly. Re-arm it with the fixed-interval form
-`/loop 7d <this prompt>`. Do not run it self-paced: a self-paced wake-up
-can only wait up to 3600 seconds, so it would fire hourly instead of
+`/loop 7d <this prompt>`. Do not run it self-paced. The old reason for
+that rule is stale: a self-paced re-arm goes through `schedule_wakeup`,
+whose delay is clamped to 60-2073600 seconds (24 days), so a week
+(604800 seconds) is within reach and the delay itself is not the
+obstacle. The reason is the cadence: in the fixed form the scheduler
+owns the interval, while in the self-paced form the model picks the
+delay on every iteration, so the weekly cadence becomes whatever the
+model asked for and a shorter delay fires the pass more often than
 weekly.
+
+Stop condition: if this pass found no open issue or pull request that
+needs work, and no item from an earlier pass is still waiting, then do
+not re-arm the loop. Say that there is nothing to do and stop. A loop
+that re-arms with nothing to do produces no new evidence and only burns
+turns. Re-arm only after a pass that found work, with
+`/loop 7d <this prompt>`.
