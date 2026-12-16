@@ -178,6 +178,50 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.paths).toEqual(["extensions/queue-steer/editor-host.ts"]);
   });
 
+  it("gates a renderer reached through an aliased UI context", async () => {
+    // extensions/scheduler.ts calls statusUi.setWidget(...) where statusUi
+    // is an aliased UI context, not ctx.ui.
+    const renderer = JSON.stringify([[{ filename: "extensions/scheduler.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'statusUi.setWidget(DOCK_KEY, undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+    expect(result.paths).toEqual(["extensions/scheduler.ts"]);
+  });
+
+  it("gates a renderer reached through a destructured UI context", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'const { ui } = ctx;\nui.setWidget("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
+  it("gates a renderer reached through a method pulled out of the UI context", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'const { setWidget } = ctx.ui;\nsetWidget("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
+  it("does not treat a declared UI method as a renderer", async () => {
+    // A mock that declares the method renders nothing.
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/mock.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'setWidget(key: string, factory: unknown) {\n\treturn key;\n}\n')),
+    );
+    expect(result.allow).toBe(true);
+    expect(result.uiSurface).toBe(false);
+  });
+
   it("treats an unreadable executable source as a surface", async () => {
     const runner: GhRunner = async (args) => {
       const joined = args.join(" ");

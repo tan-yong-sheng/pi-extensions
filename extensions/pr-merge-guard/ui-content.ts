@@ -26,14 +26,58 @@ const BLOB_BATCH = 20;
 const MAX_BLOB_READS = 200;
 
 /**
- * Renderer markers in executable source. A source file can draw the terminal
- * UI by importing the TUI library or by calling a `ui.` method that installs
- * a widget, status line, editor component, editor text or an autocomplete
- * provider. `notify` is deliberately not a marker: it is a transient message,
- * not a rendered surface, and gating it would catch ordinary event reporting.
+ * Renderer methods that install a rendered surface: a widget, a status or
+ * header line, an editor component or text, a footer, a custom component, an
+ * autocomplete provider, a working indicator, a theme or the window title.
  */
-const RENDERER_MARKER =
-  /@earendil-works\/pi-tui|\.\s*ui\s*\.\s*(?:setWidget|setStatus|setEditorComponent|setFooter|setEditorText|custom|addAutocompleteProvider)\s*\(/;
+const RENDERER_METHODS = [
+	"setWidget",
+	"setStatus",
+	"setEditorComponent",
+	"setEditorText",
+	"setFooter",
+	"setHeader",
+	"setTitle",
+	"addAutocompleteProvider",
+	"pasteToEditor",
+	"setWorkingMessage",
+	"setWorkingVisible",
+	"setWorkingIndicator",
+	"setHiddenThinkingLabel",
+	"setToolsExpanded",
+	"setTheme",
+	"custom",
+].join("|");
+
+/**
+ * Renderer markers in executable source. A source file can draw the terminal
+ * UI by importing the TUI library or by calling one of the renderer methods.
+ *
+ * The method name is what matters, not the receiver: the receiver may be
+ * `ctx.ui`, an aliased `statusUi`, or `ctx["ui"]`, so the marker matches the
+ * call shape rather than one spelling of the receiver. A file that pulls a
+ * renderer method out of the UI context (`const { setWidget } = ctx.ui`)
+ * counts too, because the call itself is then unqualified.
+ *
+ * A method that is only declared (`setWidget(key: string) {}` in a mock or
+ * an interface) does not count: declaring a name renders nothing.
+ *
+ * `notify` is deliberately not a marker: it is a transient message, not a
+ * rendered surface, and gating it would catch ordinary event reporting.
+ */
+const RENDERER_MARKER = new RegExp(
+	[
+		"@earendil-works/pi-tui",
+		// A qualified call, whatever the receiver: `ctx.ui.setWidget(`,
+		// `statusUi.setWidget(`, `ctx.ui?.setWidget(`.
+		`(?:\\.|\\?\\.|!|\\?\\!)\\s*(?:${RENDERER_METHODS})\\s*(?:<[^>]*>\\s*)?\\(`,
+		// An unqualified call: the method was pulled out of the UI context.
+		// A declaration is excluded by the shape that follows the argument
+		// list: a body (`{`) or a return type (`:`) means it is a signature,
+		// not a call.
+		`(?<![.\\w])(?:${RENDERER_METHODS})\\s*(?:<[^>]*>\\s*)?\\((?![^()]*\\)\\s*[:{])`,
+	].join("|"),
+);
 
 /** One file to read: the path and the commit to read it at. */
 interface BlobRead {
