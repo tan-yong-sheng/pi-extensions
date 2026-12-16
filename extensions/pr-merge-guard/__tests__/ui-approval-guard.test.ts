@@ -37,14 +37,21 @@ const UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/ui/m
 
 function reviewsJson(nodes: unknown[]): string {
   return JSON.stringify({
-    data: { repository: { pullRequest: { author: { login: "author" }, reviews: { nodes } } } },
+    data: {
+      repository: {
+        pullRequest: {
+          author: { login: "author" },
+          reviews: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+        },
+      },
+    },
   });
 }
 
 const APPROVAL = {
   state: "APPROVED",
   commit: { oid: "aaaaaaaabbbb" },
-  author: { login: "owner" },
+  author: { login: "owner", __typename: "User" },
   authorAssociation: "OWNER",
 };
 

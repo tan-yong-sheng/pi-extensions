@@ -31,10 +31,13 @@ describe("merge guard gh api routes", () => {
     },
   });
   const HEAD = JSON.stringify({ data: { repository: { pullRequest: { headRefOid: "aaaaaaaabbbb" } } } });
+  const NO_UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
 
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
-    prMergeGuard(pi, async (args) => responder(args));
+    prMergeGuard(pi, async (args) =>
+      args.join(" ").includes("/files") ? ghOk(NO_UI_FILES) : responder(args),
+    );
     const event = { toolName: "bash", input: { command } };
     const result = await handlers[0](event, { cwd: "/sess" });
     return { event, result };

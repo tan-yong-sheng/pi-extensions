@@ -9,15 +9,16 @@
 // The durable, verifiable representation chosen here is a GitHub review:
 //   - an APPROVED review,
 //   - submitted by a reviewer the repository recognises as a collaborator
-//     (authorAssociation OWNER or MEMBER), so a review bot or an outside
-//     contributor does not count,
+//     (authorAssociation OWNER or MEMBER) whose actor is a User, not a bot,
+//     so a review bot or an outside contributor does not count,
 //   - by someone other than the PR author, so an author cannot approve their
 //     own change,
 //   - against the exact head commit being merged, so an approval given for
 //     older code does not carry over to a new push.
 //
-// Anything that cannot be read (network error, unparseable output, missing
-// head) fails closed: the merge is refused, not allowed.
+// Anything that cannot be read (network error, unparseable or unexpected
+// output, missing head, missing author) fails closed: the merge is refused,
+// not allowed.
 //
 // The interactive prompt is deliberately NOT the mechanism. A prompt cannot be
 // replayed by a non-interactive API route, and a session-local answer is not
@@ -30,19 +31,24 @@ import { hasUiSurface, uiSurfacePaths } from "./ui-surface.ts";
 /** Collaborator associations that count as a human reviewer. */
 const HUMAN_ASSOCIATIONS = new Set(["OWNER", "MEMBER"]);
 
+/** Reviews read per page, and the page cap (1000 reviews). */
+const REVIEWS_PAGE = 100;
+const REVIEWS_MAX_PAGES = 10;
+
 /** One review, as the guard reads it. */
 interface ReviewNode {
   state?: string | null;
   commit?: { oid?: string | null } | null;
-  author?: { login?: string | null } | null;
+  author?: { login?: string | null; __typename?: string | null } | null;
   authorAssociation?: string | null;
 }
 
 const APPROVAL_QUERY =
-  "query($owner:String!,$repo:String!,$number:Int!){" +
+  "query($owner:String!,$repo:String!,$number:Int!,$cursor:String){" +
   "repository(owner:$owner,name:$repo){pullRequest(number:$number){" +
   "author{login}" +
-  "reviews(last:100){nodes{state commit{oid} author{login} authorAssociation}}" +
+  `reviews(first:${REVIEWS_PAGE},after:$cursor){nodes{state commit{oid} author{login __typename} authorAssociation}` +
+  "pageInfo{hasNextPage endCursor}}" +
   "}}}";
 
 /** The changed files of a pull request, across every page. */
@@ -65,15 +71,23 @@ export async function fetchPrFiles(
   } catch {
     return { error: "gh api returned non-JSON output" };
   }
+  if (!Array.isArray(parsed)) {
+    return { error: "gh api returned an unexpected files response" };
+  }
   const files: string[] = [];
   // `--slurp` returns one array of pages; a runner that answers with a bare
-  // page array is handled too.
-  const groups = Array.isArray(parsed) && Array.isArray(parsed[0]) ? parsed : [parsed];
+  // page array is handled too. A malformed group or entry is a lookup error,
+  // never an empty file list: treating it as "no UI files" would let a UI
+  // change slip past the approval policy.
+  const groups = parsed.every((group) => Array.isArray(group)) ? (parsed as unknown[][]) : [parsed];
   for (const group of groups) {
-    if (!Array.isArray(group)) continue;
+    if (!Array.isArray(group)) return { error: "gh api returned an unexpected files page" };
     for (const entry of group) {
-      const path = (entry as { filename?: unknown })?.filename;
-      if (typeof path === "string") files.push(path);
+      const path = (entry as { filename?: unknown } | null)?.filename;
+      if (typeof entry !== "object" || entry === null || typeof path !== "string") {
+        return { error: "gh api returned a malformed file entry" };
+      }
+      files.push(path);
     }
   }
   return { files };
@@ -91,7 +105,8 @@ export interface HumanApproval {
 /**
  * Read the human approval for a pull request at a specific head commit.
  *
- * Fails closed: any read error leaves `approved` false with an `error`.
+ * Fails closed: any read error, malformed response, or missing author/head
+ * leaves `approved` false with an `error`.
  */
 export async function fetchHumanApproval(
   owner: string,
@@ -100,54 +115,93 @@ export async function fetchHumanApproval(
   headOid: string | null,
   runGh: GhRunner,
 ): Promise<HumanApproval> {
-  const res = await runGh(
-    [
+  if (!headOid) {
+    return { approved: false, error: "could not read the PR head commit, so the approval cannot be tied to the code being merged" };
+  }
+
+  let cursor: string | null = null;
+  let author: string | null | undefined;
+  for (let page = 0; page < REVIEWS_MAX_PAGES; page += 1) {
+    const args = [
       "api", "graphql",
       "-f", `query=${APPROVAL_QUERY}`,
       "-F", `owner=${owner}`,
       "-F", `repo=${repo}`,
       "-F", `number=${number}`,
-    ],
-    undefined,
-  );
-  if (!res.ok) {
-    return { approved: false, error: `gh api graphql failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
-  }
-  let data: {
-    data?: {
-      repository?: {
-        pullRequest?: {
-          author?: { login?: string | null } | null;
-          reviews?: { nodes?: ReviewNode[] } | null;
+    ];
+    if (cursor !== null) args.push("-f", `cursor=${cursor}`);
+    const res = await runGh(args, undefined);
+    if (!res.ok) {
+      return { approved: false, error: `gh api graphql failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
+    }
+    let data: {
+      data?: {
+        repository?: {
+          pullRequest?: {
+            author?: { login?: string | null } | null;
+            reviews?: {
+              nodes?: unknown;
+              pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } | null;
+            } | null;
+          } | null;
         } | null;
-      } | null;
+      };
+      errors?: unknown;
     };
-    errors?: { message?: string }[];
-  };
-  try {
-    data = JSON.parse(res.stdout) as typeof data;
-  } catch {
-    return { approved: false, error: "gh api graphql returned non-JSON output" };
-  }
-  if (data.errors && data.errors.length > 0) {
-    return { approved: false, error: `GitHub GraphQL error: ${data.errors.map((e) => e.message ?? "unknown").join("; ").slice(0, 300)}` };
-  }
-  const pr = data.data?.repository?.pullRequest;
-  if (!pr) return { approved: false, error: "PR not found (null pullRequest)" };
-  const author = pr.author?.login ?? null;
-  const reviews = pr.reviews?.nodes ?? [];
-  // A head commit is required: without it we cannot tell an approval for the
-  // current code from one for older code, so the approval cannot count.
-  if (!headOid) return { approved: false, error: "could not read the PR head commit, so the approval cannot be tied to the code being merged" };
-
-  for (const review of reviews) {
-    if (review.state !== "APPROVED") continue;
-    const login = review.author?.login ?? null;
-    if (!login) continue;
-    if (login === author) continue; // An author does not approve their own change.
-    if (!HUMAN_ASSOCIATIONS.has(review.authorAssociation ?? "")) continue; // Not a human collaborator.
-    if ((review.commit?.oid ?? null) !== headOid) continue; // Approved older code.
-    return { approved: true, approver: login };
+    try {
+      data = JSON.parse(res.stdout) as typeof data;
+    } catch {
+      return { approved: false, error: "gh api graphql returned non-JSON output" };
+    }
+    if (typeof data !== "object" || data === null) {
+      return { approved: false, error: "gh api graphql returned an unexpected response" };
+    }
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      const messages = data.errors.map((e) => (e as { message?: unknown } | null)?.message ?? "unknown");
+      return { approved: false, error: messages.join("; ").slice(0, 300) };
+    }
+    const pr = data.data?.repository?.pullRequest;
+    if (!pr) {
+      return { approved: false, error: "PR not found (null pullRequest)" };
+    }
+    if (author === undefined) {
+      author = pr.author?.login ?? null;
+      if (!author) {
+        return { approved: false, error: "could not read the PR author login, so self-approval cannot be ruled out" };
+      }
+    }
+    const nodes = pr.reviews?.nodes;
+    if (!Array.isArray(nodes)) {
+      return { approved: false, error: "gh api graphql returned no reviews list" };
+    }
+    for (const node of nodes) {
+      if (typeof node !== "object" || node === null) {
+        return { approved: false, error: "gh api graphql returned a malformed review entry" };
+      }
+      const review = node as ReviewNode;
+      if (review.state !== "APPROVED") continue;
+      const login = review.author?.login ?? null;
+      if (!login) continue;
+      if (login === author) continue; // An author does not approve their own change.
+      if (!HUMAN_ASSOCIATIONS.has(review.authorAssociation ?? "")) continue; // Not a human collaborator.
+      // A bot or app account can carry OWNER/MEMBER association; only a
+      // User actor is a person.
+      if (review.author?.__typename !== "User") continue;
+      if ((review.commit?.oid ?? null) !== headOid) continue; // Approved older code.
+      return { approved: true, approver: login };
+    }
+    const pageInfo = pr.reviews?.pageInfo;
+    if (!pageInfo || typeof pageInfo.hasNextPage !== "boolean") {
+      return { approved: false, error: "gh api graphql returned no page info for reviews" };
+    }
+    if (!pageInfo.hasNextPage) break;
+    if (typeof pageInfo.endCursor !== "string" || pageInfo.endCursor.length === 0) {
+      return { approved: false, error: "gh api graphql returned hasNextPage without an endCursor" };
+    }
+    if (page === REVIEWS_MAX_PAGES - 1) {
+      return { approved: false, error: "too many reviews to verify (>1000); cannot establish an approval" };
+    }
+    cursor = pageInfo.endCursor;
   }
   return { approved: false };
 }
@@ -164,6 +218,8 @@ export interface UiApprovalVerdict {
   approver?: string;
   /** Why the merge was refused. */
   reason?: string;
+  /** True when the refusal is a failed lookup, not a missing approval. */
+  lookupError?: boolean;
 }
 
 /**
@@ -188,6 +244,7 @@ export async function checkUiSurfaceApproval(
       allow: false,
       uiSurface: true,
       paths: [],
+      lookupError: true,
       reason: `could not read the changed files, so the UI-surface policy cannot be verified: ${fetched.error}`,
     };
   }
@@ -201,6 +258,7 @@ export async function checkUiSurfaceApproval(
       allow: false,
       uiSurface: true,
       paths,
+      lookupError: true,
       reason: `could not read the human approval for this UI change: ${approval.error}`,
     };
   }
@@ -212,7 +270,7 @@ export async function checkUiSurfaceApproval(
       reason:
         `this PR changes a UI surface (${paths.slice(0, 3).join(", ")}), so it needs an explicit human approval: ` +
         `an APPROVED review from a repository collaborator, on this exact head commit (${headOid ?? "unknown"}), ` +
-        `from someone other than the author. Ask the repository owner to approve the PR on GitHub, then retry the merge`,
+        `from someone other than the author. Ask a repository owner or member to approve the PR on GitHub, then retry the merge`,
     };
   }
   return { allow: true, uiSurface: true, paths, approver: approval.approver };

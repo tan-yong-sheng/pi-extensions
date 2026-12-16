@@ -61,7 +61,8 @@ export type MergeBlockCode =
   | "unresolved-threads"
   | "ci-failing"
   | "ci-pending"
-  | "ui-approval";
+  | "ui-approval"
+  | "ui-approval-lookup";
 
 export interface MergeVerdict {
   allow: boolean;

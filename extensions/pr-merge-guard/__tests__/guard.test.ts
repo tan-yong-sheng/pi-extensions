@@ -33,10 +33,13 @@ describe("merge guard tool_call handler", () => {
     },
   });
   const HEAD = JSON.stringify({ data: { repository: { pullRequest: { headRefOid: "aaaaaaaabbbb" } } } });
+  const NO_UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
 
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
-    prMergeGuard(pi, async (args) => responder(args));
+    prMergeGuard(pi, async (args) =>
+      args.join(" ").includes("/files") ? ghOk(NO_UI_FILES) : responder(args),
+    );
     const event = { toolName: "bash", input: { command } };
     const result = await handlers[0](event, { cwd: "/sess" });
     return { event, result };
@@ -166,7 +169,9 @@ describe("merge guard covers every surface a merge command can arrive through", 
   function ghOk(stdout: string): GhResult {
     return { ok: true, code: 0, stdout, stderr: "" };
   }
+  const BLOCKED_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
   function ghResponder(args: string[]): GhResult {
+    if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
     return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT);
   }
 
@@ -190,6 +195,7 @@ describe("merge guard covers every surface a merge command can arrive through", 
     },
   });
   function blockedResponder(args: string[]): GhResult {
+    if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
     return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : BLOCKED);
   }
 

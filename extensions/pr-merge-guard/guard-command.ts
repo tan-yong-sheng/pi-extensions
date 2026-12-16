@@ -50,9 +50,15 @@ export function remediesFor(
   add("threads-truncated", "More than 1000 review threads: resolve the rest in the GitHub UI.");
   add(
     "ui-approval",
-    `UI change: this PR changes a rendered surface, so it needs a human approval. Ask the repository owner ` +
-      `to leave an APPROVED review on PR ${n}${repo} on the current head commit, then retry the merge; ` +
+    `UI change: this PR changes a rendered surface, so it needs a human approval. Ask a repository owner or ` +
+      `member to leave an APPROVED review on PR ${n}${repo} on the current head commit, then retry the merge; ` +
       "an approval on older code does not carry over.",
+  );
+  add(
+    "ui-approval-lookup",
+    `UI change lookup failed: the changed files or the human approval on PR ${n}${repo} could not be read, so the ` +
+      "UI-surface policy cannot be verified. Fix the GitHub read error and retry the merge; the guard fails closed " +
+      "until it can check.",
   );
   return out;
 }

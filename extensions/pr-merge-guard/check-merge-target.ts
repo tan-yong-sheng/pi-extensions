@@ -148,7 +148,7 @@ export async function checkMergeTarget(
     return {
       allow: false,
       reasons: [ui.reason ?? "this PR changes a UI surface and needs a human approval"],
-      codes: ["ui-approval"],
+      codes: [ui.lookupError ? "ui-approval-lookup" : "ui-approval"],
       headRefOid: snapshot.headRefOid ?? undefined,
       pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };
