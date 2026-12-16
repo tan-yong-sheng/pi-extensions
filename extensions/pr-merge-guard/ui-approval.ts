@@ -292,6 +292,13 @@ export async function fetchHumanApproval(
     const login = review.author?.login ?? null;
     if (!login) continue;
     if (!DECISIVE_STATES.has(review.state ?? "")) continue;
+    // A decisive review with no usable timestamp cannot be ordered against
+    // the reviewer's other reviews. Scoring it as the oldest would let an
+    // earlier APPROVED survive a later CHANGES_REQUESTED, so the whole read
+    // fails closed instead of guessing the order.
+    if (typeof review.submittedAt !== "string" || Number.isNaN(Date.parse(review.submittedAt))) {
+      return { approved: false, error: "gh api graphql returned a decisive review without a usable submittedAt" };
+    }
     const previous = latestByReviewer.get(login);
     if (!previous) order.push(login);
     else if (reviewTime(review) < reviewTime(previous)) continue;

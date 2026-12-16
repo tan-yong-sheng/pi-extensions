@@ -47,6 +47,7 @@ function withMeta(count: number, inner: GhRunner): GhRunner {
 function review(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     state: "APPROVED",
+    submittedAt: "2026-01-01T00:00:00Z",
     commit: { oid: "head1" },
     author: { login: "owner", __typename: "User" },
     authorAssociation: "OWNER",
@@ -224,6 +225,22 @@ describe("fetchHumanApproval", () => {
     const result = await fetchHumanApproval("o", "r", 1, head, runner);
     expect(result.approved).toBe(false);
     expect(result.error).toBeUndefined();
+  });
+
+  it("fails closed on a decisive review with no usable submittedAt", async () => {
+    // An unordered decisive review cannot be placed against the reviewer's
+    // other reviews. Scoring it as the oldest would let an earlier APPROVED
+    // survive a later CHANGES_REQUESTED.
+    const runner: GhRunner = async () =>
+      ghOk(
+        reviewsJson([
+          review({ submittedAt: "2026-01-01T00:00:00Z" }),
+          review({ state: "CHANGES_REQUESTED", submittedAt: null }),
+        ]),
+      );
+    const result = await fetchHumanApproval("o", "r", 1, head, runner);
+    expect(result.approved).toBe(false);
+    expect(result.error).toContain("submittedAt");
   });
 
   it("ignores a dismissed approval", async () => {

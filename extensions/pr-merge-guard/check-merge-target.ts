@@ -1,4 +1,4 @@
-import type { MergeTarget, MergeVerdict } from "./types.ts";
+import type { MergeBlockCode, MergeTarget, MergeVerdict } from "./types.ts";
 import { DEFAULT_HOSTS, parsePrUrl, sameCommit } from "./command-target.ts";
 import { evaluateMerge } from "./evaluate-merge.ts";
 import type { GhRunner } from "../lib/pr-snapshot.ts";
@@ -125,18 +125,17 @@ export async function checkMergeTarget(
   }
 
   const verdict = evaluateMerge(snapshot);
-  if (!verdict.allow) {
-    return {
-      ...verdict,
-      headRefOid: snapshot.headRefOid ?? undefined,
-      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
-    };
-  }
 
   // A UI change waits for a human, at every risk tier. The approval is read
   // from the remote (an APPROVED review by a collaborator on this exact head)
   // so it is durable and verifiable on any route, including a non-interactive
   // one. Any read that fails refuses the merge.
+  //
+  // This runs BEFORE the ordinary merge criteria are applied, and its codes
+  // travel with them. A UI PR that is also a draft, or also has a failing
+  // check, must still be recognised as a UI PR: otherwise the refusal would
+  // carry no UI code and the guard would offer the GitHub UI as an escape
+  // route for exactly the policy it exists to enforce.
   const ui = await checkUiSurfaceApproval(
     resolved.owner,
     resolved.repo,
@@ -144,11 +143,17 @@ export async function checkMergeTarget(
     snapshot.headRefOid,
     runGh,
   );
-  if (!ui.allow) {
+  const uiCodes: MergeBlockCode[] = ui.allow
+    ? []
+    : [ui.lookupError ? "ui-approval-lookup" : "ui-approval"];
+  const uiReasons = ui.allow
+    ? []
+    : [ui.reason ?? "this PR changes a UI surface and needs a human approval"];
+  if (!verdict.allow || uiReasons.length > 0) {
     return {
       allow: false,
-      reasons: [ui.reason ?? "this PR changes a UI surface and needs a human approval"],
-      codes: [ui.lookupError ? "ui-approval-lookup" : "ui-approval"],
+      reasons: [...verdict.reasons, ...uiReasons],
+      codes: [...(verdict.codes ?? []), ...uiCodes],
       headRefOid: snapshot.headRefOid ?? undefined,
       pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };

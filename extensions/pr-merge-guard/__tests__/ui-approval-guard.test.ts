@@ -32,6 +32,26 @@ const SNAPSHOT = JSON.stringify({
 
 const HEAD = JSON.stringify({ data: { repository: { pullRequest: { headRefOid: "aaaaaaaabbbb" } } } });
 
+/** The same PR, but still a draft: an ordinary merge blocker on top. */
+const DRAFT_SNAPSHOT = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        number: 132,
+        state: "OPEN",
+        isDraft: true,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+        reviewDecision: null,
+        headRefOid: "aaaaaaaabbbb",
+        url: "https://github.com/o/r/pull/132",
+        statusCheckRollup: { state: "SUCCESS" },
+        reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: false, endCursor: null } },
+      },
+    },
+  },
+});
+
 const NO_UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
 const UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/ui/message-section.ts" }]]);
 
@@ -50,6 +70,7 @@ function reviewsJson(nodes: unknown[]): string {
 
 const APPROVAL = {
   state: "APPROVED",
+  submittedAt: "2026-01-01T00:00:00Z",
   commit: { oid: "aaaaaaaabbbb" },
   author: { login: "owner", __typename: "User" },
   authorAssociation: "OWNER",
@@ -171,6 +192,26 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
     expect(r?.reason).toContain("changed files");
+  });
+
+  it("still blocks a UI PR that is also a draft, without offering the GitHub UI", async () => {
+    // A UI PR with an ordinary blocker used to return before the UI lookup,
+    // so the refusal carried no UI code and the guard offered the GitHub UI
+    // as an escape route for the very policy it enforces.
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      return ghOk(DRAFT_SNAPSHOT);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("draft");
+    expect(r?.reason).toContain("human approval");
+    expect(r?.reason).toContain("bypasses this guard and is not an alternative");
+    expect(r?.reason).not.toContain("Or merge via the GitHub UI");
   });
 });
 
