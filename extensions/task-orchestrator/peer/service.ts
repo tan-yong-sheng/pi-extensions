@@ -29,6 +29,9 @@ import {
 	type Peer,
 	type PeerStatus,
 	type PublicPeer,
+	BUSY_HOLD_TTL_MS,
+	LATCH_HOLD_TTL_MS,
+	QUEUE_TTL_MS,
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication, type PeerIntent } from "./publication.ts";
@@ -749,9 +752,19 @@ export function createPeerService(opts: {
 	// mid-turn.
 	function pendingRowExpired(row: PendingRow, now: number): boolean {
 		const kind = effectiveHoldKind(row);
-		if (kind === "busy" && phase === "busy") return false;
-		const anchor = kind === "busy" ? Math.max(row.createdAt, row.releaseAt ?? startedAt) : row.createdAt;
-		return now - anchor > holdTtl(kind);
+		// Only latch-held rows can expire mid-turn: they are the only rows
+		// a turn can still submit. Busy-held and plain rows wait on the
+		// turn boundary, so expiring one mid-turn would drop a message
+		// that never got a delivery attempt.
+		if (phase === "busy" && kind !== "held") return false;
+		if (kind === "held") return now - row.createdAt > LATCH_HOLD_TTL_MS;
+		if (kind === "busy") {
+			return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;
+		}
+		// A plain row parked through a busy turn was stamped with the
+		// turn end, so its short queue TTL runs from there rather than
+		// from an arrival that happened while delivery was impossible.
+		return now - (row.releaseAt ?? row.createdAt) > QUEUE_TTL_MS;
 	}
 
 	// Drop rows past their TTL wherever they are noticed: a dead row must
@@ -795,6 +808,13 @@ export function createPeerService(opts: {
 			// agent_start release them into the turn that is starting.
 			// Busy-held and plain rows wait for the turn to end.
 			if (phase === "busy" && effectiveHoldKind(row) !== "held") continue;
+			// Expiry was checked once before this loop, but each submit
+			// awaits the delivery layer and a concurrent deliver() can
+			// prune the row. Never submit a row that is gone or past its
+			// TTL: the sender already got "queued", and submitting an
+			// expired row would overwrite its "expired" ledger state with
+			// "accepted".
+			if (!pending.includes(row) || pendingRowExpired(row, Date.now())) continue;
 			let promise: Promise<unknown>;
 			try {
 				promise = Promise.resolve(host.submit(row.details));
@@ -1061,7 +1081,13 @@ export function createPeerService(opts: {
 				const now = Date.now();
 				let stamped = false;
 				for (const row of pending) {
-					if (row.hold === "busy" && row.releaseAt === undefined) {
+					// Stamp every row that waited on this turn, busy-held
+					// and plain alike, once: its TTL runs from the turn it
+					// waited on, so a long turn cannot expire a message
+					// that never got a delivery attempt, and a later turn
+					// cannot restart that clock. Latch-held rows keep
+					// their own latch TTL.
+					if (effectiveHoldKind(row) !== "held" && row.releaseAt === undefined) {
 						row.releaseAt = now;
 						stamped = true;
 					}

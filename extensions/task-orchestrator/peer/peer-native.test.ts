@@ -16,6 +16,7 @@ import {
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
 	BUSY_HOLD_TTL_MS,
+	QUEUE_TTL_MS,
 	codePointLength,
 	encodeFrame,
 	frameReader,
@@ -1202,6 +1203,60 @@ describe("peer service end to end", () => {
 		await b.flushPending();
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("after your turn");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("a plain row parked through a busy turn is not expired at the turn end", async () => {
+		const dir = tempDir("peer-e2e-plain-busy-");
+		const received: IncomingDetails[] = [];
+		// The receiver cannot take rows right now, so a message that
+		// arrives while idle waits as a plain queued row with the short
+		// queue TTL.
+		let canSubmit = false;
+		const plainHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: plainHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const receipt = await a.send({ target: "beta", text: "plain mail" });
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.rows[0]?.busy).toBe(false);
+		expect(b.inbox().pending.rows[0]?.held).toBe(false);
+
+		// A turn starts and runs longer than the plain queue TTL. The row
+		// cannot be submitted mid-turn, so it must not expire mid-turn
+		// either: expiring it would drop a message that never got a
+		// delivery attempt.
+		b.setPhase("busy");
+		const realNow = Date.now;
+		try {
+			Date.now = () => realNow() + QUEUE_TTL_MS + 1000;
+			await b.flushPending();
+			expect(b.inbox().pending.count).toBe(1);
+		} finally {
+			Date.now = realNow;
+		}
+
+		// The turn ends: the row's TTL restarts from the turn end, and it
+		// delivers once the host can submit again.
+		b.setPhase("idle");
+		canSubmit = true;
+		await b.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("plain mail");
 		expect(b.inbox().pending.count).toBe(0);
 	});
 
