@@ -14,6 +14,15 @@
 // surface, not a non-surface. An allowlist of "safe" types can only ever
 // narrow what needs a human; a new template, renderer or asset format is
 // then covered by default instead of waiting for someone to add it here.
+//
+// One exception needs content, not path: executable source (.ts/.js/.mjs/.cjs)
+// can render a terminal UI without living under a UI directory, and treating
+// every source file as a surface would gate ordinary changes. Those paths are
+// therefore "content-classified" by the caller (pr-merge-guard/ui-content.ts,
+// reached from ui-approval.ts), which reads the file at the PR head and looks
+// for renderer markers. A
+// source file with no marker is not a surface; one with a marker, or one that
+// cannot be read, is.
 // ---------------------------------------------------------------------------
 
 /** Directory segments that hold rendered UI code. */
@@ -61,7 +70,6 @@ const UI_TEMPLATES = new Set([".html", ".htm"]);
  */
 const SAFE_EXTENSIONS = new Set([
   ".ts",
-  ".tsx.map",
   ".js",
   ".mjs",
   ".cjs",
@@ -95,9 +103,26 @@ const SAFE_EXTENSIONS = new Set([
   ".proto",
   ".graphql",
   ".gql",
+  ".map",
   ".env",
   ".example",
 ]);
+
+/**
+ * Executable source types. Their path carries no rendered-surface signal, so
+ * the merge guard reads the file content and looks for renderer markers
+ * instead of trusting the extension. They stay in SAFE_EXTENSIONS for the
+ * path-only stage; `isExecutableSourcePath` is the second stage.
+ */
+const EXECUTABLE_SOURCE_EXTENSIONS = new Set([".ts", ".js", ".mjs", ".cjs"]);
+
+/** True when a path is executable source whose surface is decided by content. */
+export function isExecutableSourcePath(path: string): boolean {
+	const file = path.split("/").pop() ?? "";
+	const dot = file.lastIndexOf(".");
+	if (dot < 0) return false;
+	return EXECUTABLE_SOURCE_EXTENSIONS.has(file.slice(dot).toLowerCase());
+}
 
 /** Extensionless files that are known to carry no rendered surface. */
 const SAFE_EXTENSIONLESS = new Set([

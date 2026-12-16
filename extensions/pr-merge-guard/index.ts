@@ -143,6 +143,6 @@ export {
   fetchPrFiles,
   safePathForDisplay,
 } from "./ui-approval.ts";
-export { hasUiSurface, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
+export { hasUiSurface, isExecutableSourcePath, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
 export type { HumanApproval, UiApprovalVerdict } from "./ui-approval.ts";
 export type { MergeTarget, MergeVerdict, PrSnapshot } from "./types.ts";

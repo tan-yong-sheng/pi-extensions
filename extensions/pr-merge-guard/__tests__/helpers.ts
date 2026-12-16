@@ -24,6 +24,13 @@ export function changedFiles(count: number): string {
   return JSON.stringify({ number: 132, changed_files: count });
 }
 
+/** Plain source text for the executable-source content read. */
+export function blobJson(text: string | null): string {
+  const repository: Record<string, { text: string } | null> = {};
+  for (let i = 0; i < 20; i += 1) repository[`f${i}`] = text === null ? null : { text };
+  return JSON.stringify({ data: { repository } });
+}
+
 /**
  * True when the gh call is the pull-request metadata read: `api
  * repos/<owner>/<repo>/pulls/<number>`, with no further path segment.

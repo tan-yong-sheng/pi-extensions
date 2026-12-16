@@ -61,11 +61,18 @@ function reviewsJson(nodes: unknown[]): string {
       repository: {
         pullRequest: {
           author: { login: "author" },
-          reviews: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+          latestOpinionatedReviews: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
         },
       },
     },
   });
+}
+
+/** Plain source text for the executable-source content read. */
+function blobJson(text: string): string {
+  const repository: Record<string, { text: string } | null> = {};
+  for (let i = 0; i < 20; i += 1) repository[`f${i}`] = { text };
+  return JSON.stringify({ data: { repository } });
 }
 
 const APPROVAL = {
@@ -99,6 +106,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(NO_UI_FILES);
+      if (joined.includes("object(expression:")) return ghOk(blobJson("export const x = 1;\n"));
       return ghOk(SNAPSHOT);
     });
     expect(result).toBeUndefined();
@@ -110,7 +118,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
       return ghOk(SNAPSHOT);
     });
     const r = result as { block?: boolean; reason?: string } | undefined;
@@ -128,7 +136,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
       return ghOk(SNAPSHOT);
     });
     const r = result as { block?: boolean; reason?: string } | undefined;
@@ -144,7 +152,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
         if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
         if (joined.includes("/files")) return ghOk(UI_FILES);
-        if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+        if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
         return ghOk(SNAPSHOT);
       },
     );
@@ -159,7 +167,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([APPROVAL]));
       return ghOk(SNAPSHOT);
     });
     expect(result).toBeUndefined();
@@ -171,7 +179,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews"))
+      if (joined.includes("latestOpinionatedReviews"))
         return ghOk(reviewsJson([{ ...APPROVAL, commit: { oid: "older" } }]));
       return ghOk(SNAPSHOT);
     });
@@ -203,7 +211,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
       return ghOk(DRAFT_SNAPSHOT);
     });
     const r = result as { block?: boolean; reason?: string } | undefined;
@@ -223,7 +231,7 @@ describe("merge guard UI-surface approval (user_bash path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
       return ghOk(SNAPSHOT);
     });
     const handler = named.user_bash[0];
@@ -243,7 +251,7 @@ describe("merge guard UI-surface approval (user_bash path)", () => {
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([APPROVAL]));
       return ghOk(SNAPSHOT);
     });
     const handler = named.user_bash[0];

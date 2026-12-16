@@ -5,6 +5,7 @@ import type {
   GhResult,
 } from "../index.ts";
 import {
+  blobJson,
   changedFiles,
   cwd,
   fakePi,
@@ -40,7 +41,9 @@ describe("merge guard tool_call handler", () => {
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
     prMergeGuard(pi, async (args) => {
-      if (args.join(" ").includes("/files")) return ghOk(NO_UI_FILES);
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(NO_UI_FILES);
+      if (joined.includes("object(expression:")) return ghOk(blobJson("export const x = 1;\n"));
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       return responder(args);
     });
@@ -175,9 +178,11 @@ describe("merge guard covers every surface a merge command can arrive through", 
   }
   const BLOCKED_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
   function ghResponder(args: string[]): GhResult {
-    if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
+    const joined = args.join(" ");
+    if (joined.includes("/files")) return ghOk(BLOCKED_FILES);
+    if (joined.includes("object(expression:")) return ghOk(blobJson("export const x = 1;\n"));
     if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
-    return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT);
+    return ghOk(joined.includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT);
   }
 
   // The same merge, but with an unresolved review thread: the guard must stop it.
@@ -200,9 +205,11 @@ describe("merge guard covers every surface a merge command can arrive through", 
     },
   });
   function blockedResponder(args: string[]): GhResult {
-    if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
+    const joined = args.join(" ");
+    if (joined.includes("/files")) return ghOk(BLOCKED_FILES);
+    if (joined.includes("object(expression:")) return ghOk(blobJson("export const x = 1;\n"));
     if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
-    return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : BLOCKED);
+    return ghOk(joined.includes("number:$number){headRefOid}") ? HEAD : BLOCKED);
   }
 
   it("blocks a merge submitted as a background task", async () => {
@@ -240,14 +247,14 @@ describe("merge guard covers every surface a merge command can arrive through", 
       const joined = args.join(" ");
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("/files")) return ghOk(UI_FILES);
-      if (joined.includes("reviews"))
+      if (joined.includes("latestOpinionatedReviews"))
         return ghOk(
           JSON.stringify({
             data: {
               repository: {
                 pullRequest: {
                   author: { login: "author" },
-                  reviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                  latestOpinionatedReviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                 },
               },
             },
@@ -391,14 +398,14 @@ describe("per-reason remedies", () => {
     expect(line).toContain("--repo o/r");
   });
 
-  it("does not send the agent in circles when the review history is past the cap", () => {
+  it("gives the generic lookup remedy regardless of the failure detail", () => {
     const [line] = remediesFor(
       ["ui-approval-lookup"],
       { number: 132, slug: "o/r" },
-      "could not read the human approval for this UI change: too many reviews to verify (>1000); cannot establish an approval",
+      "could not read the human approval for this UI change: gh api graphql returned a non-advancing review cursor",
     );
-    expect(line).toContain("more than 1000 reviews");
-    expect(line).toContain("prune");
+    expect(line).toContain("Fix the GitHub read error");
+    expect(line).not.toContain("prune");
   });
 
   it("gives one remedy per code, in guard order, without duplicates", () => {

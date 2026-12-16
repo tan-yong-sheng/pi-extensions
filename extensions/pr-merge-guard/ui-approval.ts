@@ -26,14 +26,15 @@
 // ---------------------------------------------------------------------------
 
 import type { GhRunner } from "../lib/pr-snapshot.ts";
-import { hasUiSurface, uiSurfacePaths } from "./ui-surface.ts";
+import { contentSurfacePaths } from "./ui-content.ts";
+import { hasUiSurface, isExecutableSourcePath, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
 
 /** Collaborator associations that count as a human reviewer. */
 const HUMAN_ASSOCIATIONS = new Set(["OWNER", "MEMBER"]);
 
-/** Reviews read per page, and the page cap (1000 reviews). */
-const REVIEWS_PAGE = 100;
-const REVIEWS_MAX_PAGES = 10;
+/** Reviewers read per page, and the page cap (100 pages = 10k reviewers). */
+const REVIEWER_PAGE = 100;
+const REVIEWER_MAX_PAGES = 100;
 
 /** The GitHub changed-file endpoint returns at most 3000 files. */
 const FILES_MAX = 3000;
@@ -54,7 +55,13 @@ const APPROVAL_QUERY =
   "query($owner:String!,$repo:String!,$number:Int!,$cursor:String){" +
   "repository(owner:$owner,name:$repo){pullRequest(number:$number){" +
   "author{login}" +
-  `reviews(first:${REVIEWS_PAGE},after:$cursor){nodes{state submittedAt commit{oid} author{login __typename} authorAssociation}` +
+  // latestOpinionatedReviews is one node per reviewer: the reviewer's current
+  // decisive state, not their whole history. That keeps the read bounded by
+  // the number of reviewers instead of the number of reviews, so a PR with a
+  // long review history cannot push the approval out of reach. A dismissal
+  // removes the reviewer from this set, which is the same answer the full
+  // history gives: a dismissed approval is not an approval.
+  `latestOpinionatedReviews(first:${REVIEWER_PAGE},after:$cursor){nodes{state submittedAt commit{oid} author{login __typename} authorAssociation}` +
   "pageInfo{hasNextPage endCursor}}" +
   "}}}";
 
@@ -70,14 +77,14 @@ export async function fetchPrChangedFileCount(
   repo: string,
   number: number,
   runGh: GhRunner,
-): Promise<{ changedFiles: number } | { error: string }> {
+): Promise<{ changedFiles: number; baseOid: string | null } | { error: string }> {
   const res = await runGh(["api", `repos/${owner}/${repo}/pulls/${number}`], undefined);
   if (!res.ok) {
     return { error: `gh api failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
   }
-  let parsed: { changed_files?: unknown };
+  let parsed: { changed_files?: unknown; base?: { sha?: unknown } | null };
   try {
-    parsed = JSON.parse(res.stdout) as { changed_files?: unknown };
+    parsed = JSON.parse(res.stdout) as { changed_files?: unknown; base?: { sha?: unknown } | null };
   } catch {
     return { error: "gh api returned non-JSON output for the changed-file count" };
   }
@@ -87,7 +94,14 @@ export async function fetchPrChangedFileCount(
   if (parsed.changed_files <= 0) {
     return { error: "gh api reported no changed files" };
   }
-  return { changedFiles: parsed.changed_files };
+  // The base commit is needed to read the old side of a rename or a deletion;
+  // a missing one is not an error here, the caller fails closed where it
+  // actually needs the blob.
+  const baseSha = parsed.base?.sha;
+  return {
+    changedFiles: parsed.changed_files,
+    baseOid: typeof baseSha === "string" && baseSha.length > 0 ? baseSha : null,
+  };
 }
 
 /** The changed files of a pull request, across every page. */
@@ -96,7 +110,7 @@ export async function fetchPrFiles(
   repo: string,
   number: number,
   runGh: GhRunner,
-): Promise<{ files: string[] } | { error: string }> {
+): Promise<{ files: string[]; previousFiles: string[]; baseOid: string | null } | { error: string }> {
   // The changed-file count comes first: the files endpoint is capped, so the
   // list can be short of the real set and we need the count to notice.
   const count = await fetchPrChangedFileCount(owner, repo, number, runGh);
@@ -127,6 +141,10 @@ export async function fetchPrFiles(
     return { error: "gh api returned an unexpected files response" };
   }
   const files: string[] = [];
+  // previous_filename is the old path of a rename. Both sides of a rename
+  // must be classified: a UI file renamed to a non-UI path would otherwise
+  // leave the UI policy behind with the old name.
+  const previousFiles: string[] = [];
   // `--slurp` returns one array of pages; a runner that answers with a bare
   // page array is handled too. A malformed group or entry is a lookup error,
   // never an empty file list: treating it as "no UI files" would let a UI
@@ -140,6 +158,8 @@ export async function fetchPrFiles(
         return { error: "gh api returned a malformed file entry" };
       }
       files.push(path);
+      const previous = (entry as { previous_filename?: unknown }).previous_filename;
+      if (typeof previous === "string" && previous.length > 0) previousFiles.push(previous);
     }
   }
   // A pull request always has at least one changed file. An empty list means
@@ -158,7 +178,7 @@ export async function fetchPrFiles(
         `the list is incomplete, so the UI-surface policy cannot be verified`,
     };
   }
-  return { files };
+  return { files, previousFiles, baseOid: count.baseOid };
 }
 
 /**
@@ -170,12 +190,11 @@ export async function fetchPrFiles(
  * length-bounded and quoted so the reader can see exactly what was shown.
  */
 export function safePathForDisplay(path: string): string {
-	const cleaned = path
-		// eslint-disable-next-line no-control-regex
-		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?")
-		.trim();
-	const bounded = cleaned.length > PATH_DISPLAY_MAX ? `${cleaned.slice(0, PATH_DISPLAY_MAX)}...` : cleaned;
-	return `"${bounded}"`;
+	const bounded = path.length > PATH_DISPLAY_MAX ? `${path.slice(0, PATH_DISPLAY_MAX)}...` : path;
+	// JSON.stringify escapes every control character, the quote and the
+	// backslash, so the result is one safe line. C1 controls and the JS line
+	// separators survive JSON.stringify, so they are replaced explicitly.
+	return JSON.stringify(bounded).replace(/[\u007f-\u009f\u2028\u2029]/g, "?");
 }
 
 /** Who approved, if a human collaborator did. */
@@ -207,7 +226,7 @@ export async function fetchHumanApproval(
   let cursor: string | null = null;
   let author: string | null | undefined;
   const reviews: ReviewNode[] = [];
-  for (let page = 0; page < REVIEWS_MAX_PAGES; page += 1) {
+  for (let page = 0; page < REVIEWER_MAX_PAGES; page += 1) {
     const args = [
       "api", "graphql",
       "-f", `query=${APPROVAL_QUERY}`,
@@ -225,7 +244,7 @@ export async function fetchHumanApproval(
         repository?: {
           pullRequest?: {
             author?: { login?: string | null } | null;
-            reviews?: {
+            latestOpinionatedReviews?: {
               nodes?: unknown;
               pageInfo?: { hasNextPage?: unknown; endCursor?: unknown } | null;
             } | null;
@@ -256,7 +275,7 @@ export async function fetchHumanApproval(
         return { approved: false, error: "could not read the PR author login, so self-approval cannot be ruled out" };
       }
     }
-    const nodes = pr.reviews?.nodes;
+    const nodes = pr.latestOpinionatedReviews?.nodes;
     if (!Array.isArray(nodes)) {
       return { approved: false, error: "gh api graphql returned no reviews list" };
     }
@@ -266,7 +285,7 @@ export async function fetchHumanApproval(
       }
       reviews.push(node as ReviewNode);
     }
-    const pageInfo = pr.reviews?.pageInfo;
+    const pageInfo = pr.latestOpinionatedReviews?.pageInfo;
     if (!pageInfo || typeof pageInfo.hasNextPage !== "boolean") {
       return { approved: false, error: "gh api graphql returned no page info for reviews" };
     }
@@ -274,8 +293,11 @@ export async function fetchHumanApproval(
     if (typeof pageInfo.endCursor !== "string" || pageInfo.endCursor.length === 0) {
       return { approved: false, error: "gh api graphql returned hasNextPage without an endCursor" };
     }
-    if (page === REVIEWS_MAX_PAGES - 1) {
-      return { approved: false, error: "too many reviews to verify (>1000); cannot establish an approval" };
+    if (pageInfo.endCursor === cursor) {
+      return { approved: false, error: "gh api graphql returned a non-advancing review cursor" };
+    }
+    if (page === REVIEWER_MAX_PAGES - 1) {
+      return { approved: false, error: "could not finish reading the reviewers after 100 pages; retry the merge check" };
     }
     cursor = pageInfo.endCursor;
   }
@@ -368,7 +390,38 @@ export async function checkUiSurfaceApproval(
       reason: `could not read the changed files, so the UI-surface policy cannot be verified: ${fetched.error}`,
     };
   }
-  const paths = uiSurfacePaths(fetched.files);
+  // Path rules first: both sides of a rename are classified, so a UI file
+  // renamed to a non-UI path stays a surface.
+  const paths = uiSurfacePaths([...fetched.files, ...fetched.previousFiles]);
+  // Executable source outside a UI directory is classified by content: a
+  // renderer marker makes it a surface, an unreadable file fails closed.
+  const currentContent = fetched.files.filter(
+    (path) => isExecutableSourcePath(path) && !isUiSurfacePath(path),
+  );
+  const previousContent = fetched.previousFiles.filter(
+    (path) => isExecutableSourcePath(path) && !isUiSurfacePath(path),
+  );
+  if (currentContent.length > 0 || previousContent.length > 0) {
+    const content = await contentSurfacePaths(
+      owner,
+      repo,
+      headOid,
+      fetched.baseOid,
+      currentContent,
+      previousContent,
+      runGh,
+    );
+    if ("error" in content) {
+      return {
+        allow: false,
+        uiSurface: true,
+        paths,
+        lookupError: true,
+        reason: `could not read the changed file contents, so the UI-surface policy cannot be verified: ${content.error}`,
+      };
+    }
+    paths.push(...content.paths);
+  }
   if (paths.length === 0) {
     return { allow: true, uiSurface: false, paths: [] };
   }

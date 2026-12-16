@@ -4,6 +4,7 @@ import type {
   GhResult,
 } from "../index.ts";
 import {
+  blobJson,
   changedFiles,
   fakePi,
   isPrMetadataCall,
@@ -38,7 +39,9 @@ describe("merge guard gh api routes", () => {
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
     prMergeGuard(pi, async (args) => {
-      if (args.join(" ").includes("/files")) return ghOk(NO_UI_FILES);
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(NO_UI_FILES);
+      if (joined.includes("object(expression:")) return ghOk(blobJson("export const x = 1;\n"));
       if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       return responder(args);
     });

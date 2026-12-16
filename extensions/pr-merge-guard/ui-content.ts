@@ -1,0 +1,159 @@
+// ---------------------------------------------------------------------------
+// Content classification for executable source
+//
+// A .ts/.js/.mjs/.cjs file outside a UI directory can still draw the terminal
+// UI, and treating every source file as a surface would gate ordinary
+// changes. The path rules in ui-surface.ts therefore leave executable source
+// to this second stage: read the file at the PR head (or the base, for the
+// old side of a rename or a deletion) and look for renderer markers.
+//
+// It fails closed: a file that cannot be read, or that is missing at both
+// commits, counts as a surface, because an unreadable file cannot be shown to
+// be non-rendered.
+// ---------------------------------------------------------------------------
+
+import type { GhRunner } from "../lib/pr-snapshot.ts";
+
+/** Changed-file blobs read per GraphQL call when scanning for renderer markers. */
+const BLOB_BATCH = 20;
+
+/**
+ * Renderer markers in executable source. A source file can draw the terminal
+ * UI by importing the TUI library or by calling a `ui.` method that installs
+ * a widget, status line, editor component, editor text or an autocomplete
+ * provider. `notify` is deliberately not a marker: it is a transient message,
+ * not a rendered surface, and gating it would catch ordinary event reporting.
+ */
+const RENDERER_MARKER =
+  /@earendil-works\/pi-tui|\.\s*ui\s*\.\s*(?:setWidget|setStatus|setEditorComponent|setFooter|setEditorText|custom|addAutocompleteProvider)\s*\(/;
+
+/** One file to read: the path and the commit to read it at. */
+interface BlobRead {
+  path: string;
+  ref: string;
+}
+
+/**
+ * Read file contents at one commit, batched into single GraphQL calls.
+ * Returns one text per requested read, aligned with the input: null when the
+ * path is not a readable blob there (deleted, renamed away, a tree, or a
+ * submodule). Any read failure is an error, never a silent null.
+ */
+async function fetchBlobTexts(
+  owner: string,
+  repo: string,
+  reads: readonly BlobRead[],
+  runGh: GhRunner,
+): Promise<{ texts: (string | null)[] } | { error: string }> {
+  const texts: (string | null)[] = new Array(reads.length).fill(null);
+  for (let start = 0; start < reads.length; start += BLOB_BATCH) {
+    const batch = reads.slice(start, start + BLOB_BATCH);
+    const fields = batch
+      .map((read, index) => {
+        const alias = `f${start + index}`;
+        return `${alias}:object(expression:${JSON.stringify(`${read.ref}:${read.path}`)}){... on Blob{text}}`;
+      })
+      .join(" ");
+    const query =
+      `query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(repo)}){${fields}}}`;
+    const res = await runGh(["api", "graphql", "-f", `query=${query}`], undefined);
+    if (!res.ok) {
+      return { error: `gh api graphql failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
+    }
+    let data: {
+      data?: { repository?: Record<string, { text?: unknown } | null> | null } | null;
+      errors?: unknown;
+    };
+    try {
+      data = JSON.parse(res.stdout) as typeof data;
+    } catch {
+      return { error: "gh api graphql returned non-JSON output for file contents" };
+    }
+    if (typeof data !== "object" || data === null) {
+      return { error: "gh api graphql returned an unexpected response for file contents" };
+    }
+    if (Array.isArray(data.errors) && data.errors.length > 0) {
+      const messages = data.errors.map((e) => (e as { message?: unknown } | null)?.message ?? "unknown");
+      return { error: messages.join("; ").slice(0, 300) };
+    }
+    const repoNode = data.data?.repository;
+    if (typeof repoNode !== "object" || repoNode === null) {
+      return { error: "gh api graphql returned no repository for file contents" };
+    }
+    batch.forEach((_, index) => {
+      const node = repoNode[`f${start + index}`];
+      const text = node?.text;
+      texts[start + index] = typeof text === "string" ? text : null;
+    });
+  }
+  return { texts };
+}
+
+/**
+ * Classify executable-source paths by content: a file that imports the TUI
+ * library or installs a rendered component is a surface. The current side of
+ * a rename is read at the head; the previous side at the base. A file deleted
+ * at the head is retried at the base, and a file that cannot be read at all
+ * counts as a surface, because an unreadable file cannot be shown to be
+ * non-rendered.
+ */
+export async function contentSurfacePaths(
+  owner: string,
+  repo: string,
+  headOid: string | null,
+  baseOid: string | null,
+  current: readonly string[],
+  previous: readonly string[],
+  runGh: GhRunner,
+): Promise<{ paths: string[] } | { error: string }> {
+  const reads: BlobRead[] = [];
+  if (current.length > 0) {
+    if (!headOid) {
+      return { error: "could not read the PR head commit, so executable-source files cannot be classified" };
+    }
+    for (const path of current) reads.push({ path, ref: headOid });
+  }
+  if (previous.length > 0) {
+    if (!baseOid) {
+      return { error: "could not read the PR base commit, so the previous side of a rename cannot be classified" };
+    }
+    for (const path of previous) reads.push({ path, ref: baseOid });
+  }
+  const first = await fetchBlobTexts(owner, repo, reads, runGh);
+  if ("error" in first) return first;
+
+  const surfaces = new Set<string>();
+  const missing: { path: string }[] = [];
+  reads.forEach((read, index) => {
+    const text = first.texts[index];
+    if (text === null) {
+      // Only the current side can be missing at the head (a deletion); the
+      // previous side was read at the base, where it must exist.
+      if (read.ref === headOid) missing.push({ path: read.path });
+      else surfaces.add(read.path);
+      return;
+    }
+    if (RENDERER_MARKER.test(text)) surfaces.add(read.path);
+  });
+
+  if (missing.length > 0) {
+    if (!baseOid) {
+      // A deletion whose old content cannot be read cannot be shown to be
+      // non-rendered.
+      for (const entry of missing) surfaces.add(entry.path);
+    } else {
+      const retry = await fetchBlobTexts(
+        owner,
+        repo,
+        missing.map((entry) => ({ path: entry.path, ref: baseOid })),
+        runGh,
+      );
+      if ("error" in retry) return retry;
+      missing.forEach((entry, i) => {
+        const text = retry.texts[i];
+        if (text === null || RENDERER_MARKER.test(text)) surfaces.add(entry.path);
+      });
+    }
+  }
+  return { paths: [...surfaces] };
+}
