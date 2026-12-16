@@ -814,7 +814,18 @@ export function createPeerService(opts: {
 			// TTL: the sender already got "queued", and submitting an
 			// expired row would overwrite its "expired" ledger state with
 			// "accepted".
-			if (!pending.includes(row) || pendingRowExpired(row, Date.now())) continue;
+			if (!pending.includes(row)) continue;
+			if (pendingRowExpired(row, Date.now())) {
+				// The row expired between the pre-loop check and now:
+				// prune it here, so a stale row does not linger on disk
+				// or count toward the queue capacity.
+				const index = pending.indexOf(row);
+				if (index >= 0) pending.splice(index, 1);
+				ledger.set(row.key, "expired", Date.now());
+				settleInbound(row.sender, row.frame, "expired");
+				persistPending();
+				continue;
+			}
 			let promise: Promise<unknown>;
 			try {
 				promise = Promise.resolve(host.submit(row.details));

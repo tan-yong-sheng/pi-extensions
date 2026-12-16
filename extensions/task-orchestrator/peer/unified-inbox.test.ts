@@ -291,6 +291,21 @@ describe("unified inbox facade", () => {
 		expect(text).not.toContain("\u001b");
 	});
 
+	test("a row's summary is stripped of terminal escapes too", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-sum", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "\u001b[31mred\u001b[0m summary", text: "body", createdAt: 1_700_000_000_000, held: false, busy: true },
+				],
+				count: 1,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("red summary");
+		expect(text).not.toContain("\u001b");
+	});
+
 	test("formatOutboxRows carries target, status, attempts and last error", () => {
 		expect(formatOutboxRows(outboxRows([row()]))).toBe("peer  beta  pending  attempts=2  busy: peer is running");
 	});

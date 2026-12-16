@@ -113,7 +113,7 @@ export function peerInboxRows(
 			transport: "peer" as const,
 			id: row.messageId,
 			from: row.from.name,
-			text: row.summary,
+			text: safePeerText(row.summary),
 			at: row.createdAt,
 			...(mark ? { relevance: mark } : {}),
 		};
@@ -241,7 +241,7 @@ export function peerInboxText(
 		const intent = intents.get(row.from.instanceId);
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${row.summary}`);
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${safePeerText(row.summary)}`);
 		if (row.held || row.busy) lines.push(`    ${safePeerText(row.text)}`);
 	}
 	lines.push(
