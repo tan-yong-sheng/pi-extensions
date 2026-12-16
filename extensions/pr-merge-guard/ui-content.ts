@@ -104,6 +104,7 @@ export async function contentSurfacePaths(
   baseOid: string | null,
   current: readonly string[],
   previous: readonly string[],
+  deleted: readonly string[],
   runGh: GhRunner,
 ): Promise<{ paths: string[] } | { error: string }> {
   const reads: BlobRead[] = [];
@@ -123,13 +124,18 @@ export async function contentSurfacePaths(
   if ("error" in first) return first;
 
   const surfaces = new Set<string>();
+  // Files the PR deletes: legitimately absent at the head, so their old
+  // content is read at the base instead. Any other file missing at the head
+  // is an unreadable blob, and must not be classified from its old contents.
+  const deletedSet = new Set(deleted);
   const missing: { path: string }[] = [];
   reads.forEach((read, index) => {
     const text = first.texts[index];
     if (text === null) {
-      // Only the current side can be missing at the head (a deletion); the
-      // previous side was read at the base, where it must exist.
-      if (read.ref === headOid) missing.push({ path: read.path });
+      // Only the current side can be missing at the head, and only when the
+      // PR deletes it; the previous side was read at the base, where it must
+      // exist.
+      if (read.ref === headOid && deletedSet.has(read.path)) missing.push({ path: read.path });
       else surfaces.add(read.path);
       return;
     }

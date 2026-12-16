@@ -110,7 +110,9 @@ export async function fetchPrFiles(
   repo: string,
   number: number,
   runGh: GhRunner,
-): Promise<{ files: string[]; previousFiles: string[]; baseOid: string | null } | { error: string }> {
+): Promise<
+  { files: string[]; previousFiles: string[]; deletedFiles: string[]; baseOid: string | null } | { error: string }
+> {
   // The changed-file count comes first: the files endpoint is capped, so the
   // list can be short of the real set and we need the count to notice.
   const count = await fetchPrChangedFileCount(owner, repo, number, runGh);
@@ -145,6 +147,11 @@ export async function fetchPrFiles(
   // must be classified: a UI file renamed to a non-UI path would otherwise
   // leave the UI policy behind with the old name.
   const previousFiles: string[] = [];
+  // Files the PR deletes. The content stage needs to know this: a deleted
+  // file is legitimately absent at the head and is read at the base instead,
+  // while any other file missing at the head is a read failure, not a
+  // deletion, and must not be classified from its old contents.
+  const deletedFiles: string[] = [];
   // `--slurp` returns one array of pages; a runner that answers with a bare
   // page array is handled too. A malformed group or entry is a lookup error,
   // never an empty file list: treating it as "no UI files" would let a UI
@@ -158,8 +165,19 @@ export async function fetchPrFiles(
         return { error: "gh api returned a malformed file entry" };
       }
       files.push(path);
+      const entryStatus = (entry as { status?: unknown }).status;
+      if (typeof entryStatus === "string" && entryStatus.toLowerCase() === "removed") {
+        deletedFiles.push(path);
+      }
       const previous = (entry as { previous_filename?: unknown }).previous_filename;
-      if (typeof previous === "string" && previous.length > 0) previousFiles.push(previous);
+      if (typeof previous === "string") {
+        if (previous.length > 0) previousFiles.push(previous);
+      } else if (previous !== undefined && previous !== null) {
+        // A present but malformed old path cannot be ignored: the old path
+        // may be the UI file, and dropping it would let the PR pass without
+        // approval.
+        return { error: "gh api returned a malformed previous filename" };
+      }
     }
   }
   // A pull request always has at least one changed file. An empty list means
@@ -178,7 +196,7 @@ export async function fetchPrFiles(
         `the list is incomplete, so the UI-surface policy cannot be verified`,
     };
   }
-  return { files, previousFiles, baseOid: count.baseOid };
+  return { files, previousFiles, deletedFiles, baseOid: count.baseOid };
 }
 
 /**
@@ -409,6 +427,7 @@ export async function checkUiSurfaceApproval(
       fetched.baseOid,
       currentContent,
       previousContent,
+      fetched.deletedFiles,
       runGh,
     );
     if ("error" in content) {
