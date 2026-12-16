@@ -209,6 +209,52 @@ describe("merge guard covers every surface a merge command can arrive through", 
     expect(result?.reason).toContain("pr-merge-guard");
   });
 
+  it("blocks a UI-surface merge submitted as a background task", async () => {
+    const UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/ui/message-section.ts" }]]);
+    const CLEAN = JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            number: 132,
+            state: "OPEN",
+            isDraft: false,
+            mergeable: "MERGEABLE",
+            mergeStateStatus: "CLEAN",
+            reviewDecision: null,
+            headRefOid: "aaaaaaaabbbb",
+            url: "https://github.com/o/r/pull/132",
+            statusCheckRollup: { state: "SUCCESS" },
+            reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: false, endCursor: null } },
+          },
+        },
+      },
+    });
+    const { named, pi } = fakePi();
+    prMergeGuard(pi, async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews"))
+        return ghOk(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  author: { login: "author" },
+                  reviews: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                },
+              },
+            },
+          }),
+        );
+      return ghOk(joined.includes("number:$number){headRefOid}") ? HEAD : CLEAN);
+    });
+    const handler = named["tool_call"][0];
+    const event = { toolName: "bg_task", input: { action: "start", command: "gh pr merge https://github.com/o/r/pull/132 --squash" } };
+    const result = (await handler(event, { cwd: "/sess" })) as { block?: boolean; reason?: string } | undefined;
+    expect(result?.block).toBe(true);
+    expect(result?.reason).toContain("needs an explicit human approval");
+  });
+
   it("ignores background task actions that do not run a command", async () => {
     const { named, pi } = fakePi();
     prMergeGuard(pi, async (args) => ghResponder(args));
@@ -322,6 +368,20 @@ describe("per-reason remedies", () => {
     expect(line).toContain("gh pr checks 232 --repo o/r --watch");
     expect(line).toContain("--repo o/r");
     expect(line).toContain("do not poll");
+  });
+
+  it("asks an owner or member to approve a UI change on the PR", () => {
+    const [line] = remediesFor(["ui-approval"], { number: 132, slug: "o/r" });
+    expect(line).toContain("owner or member");
+    expect(line).toContain("APPROVED review");
+    expect(line).toContain("132");
+    expect(line).toContain("--repo o/r");
+  });
+
+  it("tells the agent to fix the read error for a failed UI lookup", () => {
+    const [line] = remediesFor(["ui-approval-lookup"], { number: 132, slug: "o/r" });
+    expect(line).toContain("Fix the GitHub read error");
+    expect(line).toContain("--repo o/r");
   });
 
   it("gives one remedy per code, in guard order, without duplicates", () => {

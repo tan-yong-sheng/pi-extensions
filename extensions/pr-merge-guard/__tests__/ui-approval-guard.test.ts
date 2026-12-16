@@ -87,7 +87,40 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
     });
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("human approval");
+    expect(r?.reason).toContain("needs an explicit human approval");
+    // The refusal must name the missing approval, not a failed read: the
+    // remedy differs, and "human approval" also appears in the read-error
+    // wording.
+    expect(r?.reason).not.toContain("could not read");
+  });
+
+  it("blocks a UI-surface merge driven with --auto", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --auto", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      return ghOk(SNAPSHOT);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("needs an explicit human approval");
+  });
+
+  it("blocks a UI-surface merge driven through the REST merge route", async () => {
+    const { result } = await runHandler(
+      "gh api -X PUT repos/o/r/pulls/132/merge -f sha=aaaaaaaabbbb",
+      (args) => {
+        const joined = args.join(" ");
+        if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+        if (joined.includes("/files")) return ghOk(UI_FILES);
+        if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+        return ghOk(SNAPSHOT);
+      },
+    );
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("needs an explicit human approval");
   });
 
   it("allows a UI-surface merge with a collaborator approval on the head", async () => {
@@ -112,7 +145,8 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
     });
     const r = result as { block?: boolean; reason?: string } | undefined;
     expect(r?.block).toBe(true);
-    expect(r?.reason).toContain("human approval");
+    expect(r?.reason).toContain("needs an explicit human approval");
+    expect(r?.reason).not.toContain("could not read");
   });
 
   it("blocks when the changed files cannot be read", async () => {

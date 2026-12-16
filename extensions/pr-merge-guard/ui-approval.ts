@@ -41,13 +41,14 @@ interface ReviewNode {
   commit?: { oid?: string | null } | null;
   author?: { login?: string | null; __typename?: string | null } | null;
   authorAssociation?: string | null;
+  submittedAt?: string | null;
 }
 
 const APPROVAL_QUERY =
   "query($owner:String!,$repo:String!,$number:Int!,$cursor:String){" +
   "repository(owner:$owner,name:$repo){pullRequest(number:$number){" +
   "author{login}" +
-  `reviews(first:${REVIEWS_PAGE},after:$cursor){nodes{state commit{oid} author{login __typename} authorAssociation}` +
+  `reviews(first:${REVIEWS_PAGE},after:$cursor){nodes{state submittedAt commit{oid} author{login __typename} authorAssociation}` +
   "pageInfo{hasNextPage endCursor}}" +
   "}}}";
 
@@ -90,6 +91,12 @@ export async function fetchPrFiles(
       files.push(path);
     }
   }
+  // A pull request always has at least one changed file. An empty list means
+  // the read did not return what was asked for, so it is a lookup error
+  // rather than a PR that touches nothing.
+  if (files.length === 0) {
+    return { error: "gh api returned no changed files" };
+  }
   return { files };
 }
 
@@ -121,6 +128,7 @@ export async function fetchHumanApproval(
 
   let cursor: string | null = null;
   let author: string | null | undefined;
+  const reviews: ReviewNode[] = [];
   for (let page = 0; page < REVIEWS_MAX_PAGES; page += 1) {
     const args = [
       "api", "graphql",
@@ -178,17 +186,7 @@ export async function fetchHumanApproval(
       if (typeof node !== "object" || node === null) {
         return { approved: false, error: "gh api graphql returned a malformed review entry" };
       }
-      const review = node as ReviewNode;
-      if (review.state !== "APPROVED") continue;
-      const login = review.author?.login ?? null;
-      if (!login) continue;
-      if (login === author) continue; // An author does not approve their own change.
-      if (!HUMAN_ASSOCIATIONS.has(review.authorAssociation ?? "")) continue; // Not a human collaborator.
-      // A bot or app account can carry OWNER/MEMBER association; only a
-      // User actor is a person.
-      if (review.author?.__typename !== "User") continue;
-      if ((review.commit?.oid ?? null) !== headOid) continue; // Approved older code.
-      return { approved: true, approver: login };
+      reviews.push(node as ReviewNode);
     }
     const pageInfo = pr.reviews?.pageInfo;
     if (!pageInfo || typeof pageInfo.hasNextPage !== "boolean") {
@@ -203,7 +201,44 @@ export async function fetchHumanApproval(
     }
     cursor = pageInfo.endCursor;
   }
+  // Evaluate the reviewer's CURRENT state, not the first APPROVED node in
+  // history: a reviewer who approved and then requested changes (or whose
+  // approval was dismissed) has not approved the current head. Only a
+  // decisive state (APPROVED, CHANGES_REQUESTED, DISMISSED) supersedes an
+  // earlier one; a COMMENTED or PENDING review is not a verdict and leaves
+  // the standing approval in place, the way GitHub's own review state does.
+  const DECISIVE_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
+  const latestByReviewer = new Map<string, ReviewNode>();
+  const order: string[] = [];
+  for (const review of reviews) {
+    const login = review.author?.login ?? null;
+    if (!login) continue;
+    if (!DECISIVE_STATES.has(review.state ?? "")) continue;
+    const previous = latestByReviewer.get(login);
+    if (!previous) order.push(login);
+    else if (reviewTime(review) < reviewTime(previous)) continue;
+    latestByReviewer.set(login, review);
+  }
+  for (const login of order) {
+    const review = latestByReviewer.get(login);
+    if (!review) continue;
+    if (review.state !== "APPROVED") continue; // Superseded by a later review.
+    if (login === author) continue; // An author does not approve their own change.
+    if (!HUMAN_ASSOCIATIONS.has(review.authorAssociation ?? "")) continue; // Not a human collaborator.
+    // A bot or app account can carry OWNER/MEMBER association; only a
+    // User actor is a person.
+    if (review.author?.__typename !== "User") continue;
+    if ((review.commit?.oid ?? null) !== headOid) continue; // Approved older code.
+    return { approved: true, approver: login };
+  }
   return { approved: false };
+}
+
+/** The time a review was submitted, or 0 when the API did not say. */
+function reviewTime(review: ReviewNode): number {
+  if (typeof review.submittedAt !== "string") return 0;
+  const parsed = Date.parse(review.submittedAt);
+  return Number.isNaN(parsed) ? 0 : parsed;
 }
 
 /** The result of the UI-surface approval check. */

@@ -64,6 +64,34 @@ describe("isUiSurfacePath", () => {
     expect(isUiSurfacePath("docs/spec.html")).toBe(false);
   });
 
+  it("matches directory segments case-insensitively but not as substrings", () => {
+    expect(isUiSurfacePath("web/Button.TSX")).toBe(true);
+    expect(isUiSurfacePath("UI/foo.ts")).toBe(true);
+    expect(isUiSurfacePath("src/uikit/foo.ts")).toBe(false);
+    expect(isUiSurfacePath("src/guide/foo.ts")).toBe(false);
+  });
+
+  it("classifies the remaining UI directory segments and stylesheet extensions", () => {
+    expect(isUiSurfacePath("app/views/page.ts")).toBe(true);
+    expect(isUiSurfacePath("app/templates/mail.html")).toBe(true);
+    expect(isUiSurfacePath("app/css/base.css")).toBe(true);
+    expect(isUiSurfacePath("app/css/base.scss")).toBe(true);
+    expect(isUiSurfacePath("app/css/base.less")).toBe(true);
+  });
+
+  it("applies each documentation prefix on its own", () => {
+    expect(isUiSurfacePath("docs/spec.html")).toBe(false);
+    expect(isUiSurfacePath("specs/spec.html")).toBe(false);
+    expect(isUiSurfacePath("doc/spec.html")).toBe(false);
+    expect(isUiSurfacePath("src/docs/spec.html")).toBe(false);
+  });
+
+  it("resolves traversal segments before classifying", () => {
+    expect(isUiSurfacePath("docs/../src/app.html")).toBe(true);
+    expect(isUiSurfacePath("src/../src/app.html")).toBe(true);
+    expect(isUiSurfacePath("src/../docs/spec.html")).toBe(false);
+  });
+
   it("classifies a file list and reports the matching paths", () => {
     expect(uiSurfacePaths(["a/ui/x.ts", "b/y.ts"])).toEqual(["a/ui/x.ts"]);
     expect(hasUiSurface(["a/ui/x.ts", "b/y.ts"])).toBe(true);
@@ -87,11 +115,21 @@ describe("fetchPrFiles", () => {
       JSON.stringify([[{ noFilename: true }]]),
       JSON.stringify([null]),
       JSON.stringify([["not-an-object"]]),
+      JSON.stringify("null"),
+      "null",
+      JSON.stringify([]),
     ]) {
       const runner: GhRunner = async () => ghOk(stdout);
       const result = await fetchPrFiles("o", "r", 1, runner);
       expect("error" in result).toBe(true);
     }
+  });
+
+  it("reads every page of a multi-page file list", async () => {
+    const runner: GhRunner = async () =>
+      ghOk(JSON.stringify([[{ filename: "a/peer/service.ts" }], [{ filename: "a/ui/x.ts" }]]));
+    const result = await fetchPrFiles("o", "r", 1, runner);
+    expect(result).toEqual({ files: ["a/peer/service.ts", "a/ui/x.ts"] });
   });
 });
 
@@ -118,6 +156,57 @@ describe("fetchHumanApproval", () => {
       ghOk(reviewsJson([review({ author: { login: "someone", __typename: "User" }, authorAssociation: "NONE" })]));
     const result = await fetchHumanApproval("o", "r", 1, head, runner);
     expect(result.approved).toBe(false);
+    expect(result.error).toBeUndefined();
+  });
+
+  it("rejects approvals from associations that are not OWNER or MEMBER", async () => {
+    for (const association of ["COLLABORATOR", "CONTRIBUTOR", undefined, null]) {
+      const runner: GhRunner = async () =>
+        ghOk(
+          reviewsJson([
+            review({ author: { login: "someone", __typename: "User" }, authorAssociation: association }),
+          ]),
+        );
+      const result = await fetchHumanApproval("o", "r", 1, head, runner);
+      expect(result.approved).toBe(false);
+      expect(result.error).toBeUndefined();
+    }
+  });
+
+  it("uses the reviewer's latest state, so a later CHANGES_REQUESTED wins", async () => {
+    const runner: GhRunner = async () =>
+      ghOk(
+        reviewsJson([
+          review({ submittedAt: "2026-01-01T00:00:00Z" }),
+          review({
+            state: "CHANGES_REQUESTED",
+            submittedAt: "2026-01-02T00:00:00Z",
+          }),
+        ]),
+      );
+    const result = await fetchHumanApproval("o", "r", 1, head, runner);
+    expect(result.approved).toBe(false);
+    expect(result.error).toBeUndefined();
+  });
+
+  it("ignores a dismissed approval", async () => {
+    const runner: GhRunner = async () => ghOk(reviewsJson([review({ state: "DISMISSED" })]));
+    const result = await fetchHumanApproval("o", "r", 1, head, runner);
+    expect(result.approved).toBe(false);
+    expect(result.error).toBeUndefined();
+  });
+
+  it("accepts an approval that was not superseded by a decisive review", async () => {
+    const runner: GhRunner = async () =>
+      ghOk(
+        reviewsJson([
+          review({ submittedAt: "2026-01-01T00:00:00Z" }),
+          review({ state: "COMMENTED", submittedAt: "2026-01-02T00:00:00Z" }),
+        ]),
+      );
+    const result = await fetchHumanApproval("o", "r", 1, head, runner);
+    expect(result.approved).toBe(true);
+    expect(result.approver).toBe("owner");
   });
 
   it("rejects an approval by a bot or app account even with OWNER association", async () => {
@@ -238,5 +327,30 @@ describe("checkUiSurfaceApproval", () => {
     const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
     expect(result.allow).toBe(false);
     expect(result.lookupError).toBe(true);
+  });
+
+  it("marks a failed review read as a lookup error, not a missing approval", async () => {
+    const failing: GhRunner = async (args) =>
+      args.join(" ").includes("/files")
+        ? ghOk(FILES_UI)
+        : { ok: false, code: 1, stdout: "", stderr: "denied" };
+    const failed = await checkUiSurfaceApproval("o", "r", 1, head, failing);
+    expect(failed.allow).toBe(false);
+    expect(failed.lookupError).toBe(true);
+    expect(failed.reason).toContain("human approval");
+
+    const notJson: GhRunner = async (args) =>
+      args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk("not json");
+    const broken = await checkUiSurfaceApproval("o", "r", 1, head, notJson);
+    expect(broken.allow).toBe(false);
+    expect(broken.lookupError).toBe(true);
+  });
+
+  it("reports the UI paths it found", async () => {
+    const runner: GhRunner = async (args) =>
+      args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk(reviewsJson([]));
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    expect(result.uiSurface).toBe(true);
+    expect(result.paths).toEqual(["extensions/task-orchestrator/ui/message-section.ts"]);
   });
 });

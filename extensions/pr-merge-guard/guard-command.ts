@@ -123,12 +123,21 @@ export async function guardCommand(
     // Per blocked PR, not one list for all of them: mixing PR #1's codes with
     // PR #2's number would tell the agent to run PR #1's fix against PR #2.
     const remedies = [...new Set(blocked.flatMap((b) => remediesFor(b.codes ?? [], b.pr)))];
+    // The UI-surface policy is enforced by this guard, on every merge route
+    // it intercepts. Offering the GitHub UI as an alternative would be an
+    // escape hatch for exactly the policy that guard exists to enforce, so
+    // for a UI block the advice stops at the recorded approval.
+    const uiBlocked = blocked.some((b) =>
+      (b.codes ?? []).some((c) => c === "ui-approval" || c === "ui-approval-lookup"),
+    );
     return {
       blocked: true,
       reason:
         `PR merge blocked by pr-merge-guard. ${failures.join(" | ")}. ` +
-        `${remedies.length > 0 ? remedies.join(" ") : FALLBACK_ADVICE} ` +
-        "Or merge via the GitHub UI if you have the authority.",
+        `${remedies.length > 0 ? remedies.join(" ") : FALLBACK_ADVICE}` +
+        (uiBlocked
+          ? " This merge path enforces the UI-surface policy; merging in the GitHub UI bypasses this guard and is not an alternative."
+          : " Or merge via the GitHub UI if you have the authority."),
     };
   }
 
