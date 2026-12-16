@@ -65,8 +65,13 @@ receiver as a steer mid-turn.**
    busy→idle transition after the row arrived, stamped once on the row
    itself (`releaseAt`), so a later turn cannot restart its clock. A row
    restored from disk without a stamp anchors to the service start, so a
-   restart is itself a delivery opportunity. A row cannot expire while
-   its turn is still running. While the inbound latch is on (`stopped`),
+   restart is itself a delivery opportunity; such a restored row can still
+   expire mid-turn, because it arrived before the current turn and has no
+   delivery attempt pending in it. A row that arrived during the current
+   turn cannot expire while that turn is still running. A plain row parked
+   through a busy turn keeps the same `releaseAt` stamp, so its short queue
+   TTL also runs from the turn boundary rather than from its arrival.
+   While the inbound latch is on (`stopped`),
    a busy-held row is treated as latch-held — the latch supersedes the
    busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
 6. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead

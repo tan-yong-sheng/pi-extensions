@@ -213,8 +213,13 @@ type PendingRow = {
 	hold?: PendingHold;
 	/** When the busy turn a "busy" row waited on ended. Stamped once, on
 	 * the first busy->idle transition after the row arrived, so a later
-	 * turn does not restart its TTL. Absent on a plain or held row. */
+	 * turn does not restart its TTL. Absent on a row that never waited on
+	 * a turn, or on a held row. */
 	releaseAt?: number;
+	/** True when the row was restored from disk. A restored row arrived
+	 * before the current turn, so it has no delivery attempt pending in
+	 * it and the busy TTL can expire it mid-turn. */
+	restored?: boolean;
 };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
@@ -408,7 +413,16 @@ export function createPeerService(opts: {
 			ensurePendingDirMode();
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
-			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
+			// `restored` is a property of this process's read, not of the
+			// row: it is not written back to disk.
+			writeFileSync(
+				tmp,
+				JSON.stringify({
+					sessionId: opts.session.id,
+					rows: pending.map(({ restored: _restored, ...row }) => row),
+				}),
+				{ mode: 0o600 },
+			);
 			try {
 				chmodSync(tmp, 0o600);
 			} catch {
@@ -477,10 +491,15 @@ export function createPeerService(opts: {
 				// turn, so both keep the long TTL. A busy row whose turn end
 				// was recorded keeps that anchor; one restored without a stamp
 				// waited no later than this service's start, so anchor there:
-				// a restart is itself a delivery opportunity.
+				// a restart is itself a delivery opportunity. A plain row
+				// parked through a busy turn was stamped with the turn end,
+				// so it keeps that anchor too: its short queue TTL runs from
+				// the turn boundary, not from an arrival that happened while
+				// delivery was impossible.
 				const kind = holdKind(r);
 				const releaseAt = typeof r.releaseAt === "number" ? r.releaseAt : undefined;
-				const anchor = kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : r.createdAt;
+				const anchor =
+					kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : (releaseAt ?? r.createdAt);
 				if (now - anchor > holdTtl(kind)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				pending.push({
@@ -491,7 +510,8 @@ export function createPeerService(opts: {
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
 					...holdField(kind),
-					...(kind === "busy" && releaseAt !== undefined ? { releaseAt } : {}),
+					...(releaseAt !== undefined ? { releaseAt } : {}),
+					restored: true,
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -756,7 +776,16 @@ export function createPeerService(opts: {
 		// a turn can still submit. Busy-held and plain rows wait on the
 		// turn boundary, so expiring one mid-turn would drop a message
 		// that never got a delivery attempt.
-		if (phase === "busy" && kind !== "held") return false;
+		if (phase === "busy" && kind !== "held") {
+			// A row restored from disk did not arrive during the current
+			// turn, so it has no delivery attempt pending here: its busy
+			// TTL, anchored at the service start, still applies and the
+			// row can expire while the turn runs on.
+			if (kind === "busy" && row.restored === true) {
+				return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;
+			}
+			return false;
+		}
 		if (kind === "held") return now - row.createdAt > LATCH_HOLD_TTL_MS;
 		if (kind === "busy") {
 			return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;

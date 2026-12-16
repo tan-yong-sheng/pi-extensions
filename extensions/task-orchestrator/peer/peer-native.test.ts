@@ -1346,8 +1346,97 @@ describe("peer service end to end", () => {
 		expect(second).toBe(first);
 	});
 
-	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {
-		const dir = tempDir("peer-e2e-busy-expired-");
+	test("a plain row parked through a busy turn keeps its turn-end anchor across a restart", async () => {
+		const dir = tempDir("peer-e2e-plain-restart-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// A plain row arrives while the receiver is mid-turn, so it waits
+		// for the turn boundary and its short queue TTL is stamped at the
+		// turn end.
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "plain mail" });
+		expect(receipt.status).toBe("queued");
+		await b.flushPending();
+		b.setPhase("idle");
+
+		// Age the persisted row past the plain queue TTL, but keep the
+		// stamped turn end inside it: the row must survive the restart,
+		// because its TTL runs from the turn end, not from its arrival.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - QUEUE_TTL_MS - 1000;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+	});
+
+	test("a busy row restored from disk expires mid-turn once its busy TTL is up", async () => {
+		const dir = tempDir("peer-e2e-busy-restored-expire-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "busy mail" });
+		expect(receipt.status).toBe("queued");
+		await b.stop();
+
+		// Age the row past the busy TTL without a recorded turn end: a
+		// restored row anchors at the service start, so it is dropped.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		delete stored.rows[0]!.releaseAt;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		// The row is loaded (the restart re-anchors its TTL), and then the
+		// busy TTL expires it while the turn is still running.
+		expect(b2.inbox().pending.count).toBe(1);
+		b2.setPhase("busy");
+		const realNow = Date.now;
+		try {
+			Date.now = () => realNow() + BUSY_HOLD_TTL_MS + 1000;
+			await b2.flushPending();
+			expect(b2.inbox().pending.count).toBe(0);
+			expect(received).toHaveLength(0);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
+	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {		const dir = tempDir("peer-e2e-busy-expired-");
 		const received: IncomingDetails[] = [];
 		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
 		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
