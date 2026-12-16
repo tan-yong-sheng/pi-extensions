@@ -1,0 +1,160 @@
+import { describe, expect, it } from "bun:test";
+import prMergeGuard from "../index.ts";
+import type { GhResult } from "../index.ts";
+import { fakePi } from "./helpers.ts";
+
+// The guard now reads the changed files of the PR and, for a UI change, the
+// reviews on it. These tests drive the whole tool_call path so the two new
+// reads cannot silently stop being consulted.
+
+function ghOk(stdout: string): GhResult {
+  return { ok: true, code: 0, stdout, stderr: "" };
+}
+
+const SNAPSHOT = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        number: 132,
+        state: "OPEN",
+        isDraft: false,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+        reviewDecision: null,
+        headRefOid: "aaaaaaaabbbb",
+        url: "https://github.com/o/r/pull/132",
+        statusCheckRollup: { state: "SUCCESS" },
+        reviewThreads: { nodes: [{ isResolved: true }], pageInfo: { hasNextPage: false, endCursor: null } },
+      },
+    },
+  },
+});
+
+const HEAD = JSON.stringify({ data: { repository: { pullRequest: { headRefOid: "aaaaaaaabbbb" } } } });
+
+const NO_UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
+const UI_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/ui/message-section.ts" }]]);
+
+function reviewsJson(nodes: unknown[]): string {
+  return JSON.stringify({
+    data: { repository: { pullRequest: { author: { login: "author" }, reviews: { nodes } } } },
+  });
+}
+
+const APPROVAL = {
+  state: "APPROVED",
+  commit: { oid: "aaaaaaaabbbb" },
+  author: { login: "owner" },
+  authorAssociation: "OWNER",
+};
+
+async function runHandler(
+  command: string,
+  responder: (args: string[]) => GhResult,
+): Promise<{ event: { toolName: string; input: { command: string } }; result: unknown }> {
+  const { handlers, pi } = fakePi();
+  prMergeGuard(pi, async (args) => responder(args));
+  const event = { toolName: "bash", input: { command } };
+  const result = await handlers[0](event, { cwd: "/sess" });
+  return { event, result };
+}
+
+describe("merge guard UI-surface approval (tool_call path)", () => {
+  it("allows a merge that touches no UI surface", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(NO_UI_FILES);
+      return ghOk(SNAPSHOT);
+    });
+    expect(result).toBeUndefined();
+  });
+
+  it("blocks a UI-surface merge that has no human approval", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      return ghOk(SNAPSHOT);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("human approval");
+  });
+
+  it("allows a UI-surface merge with a collaborator approval on the head", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));
+      return ghOk(SNAPSHOT);
+    });
+    expect(result).toBeUndefined();
+  });
+
+  it("blocks a UI-surface merge whose approval is on an older head", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews"))
+        return ghOk(reviewsJson([{ ...APPROVAL, commit: { oid: "older" } }]));
+      return ghOk(SNAPSHOT);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("human approval");
+  });
+
+  it("blocks when the changed files cannot be read", async () => {
+    const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return { ok: false, code: 1, stdout: "", stderr: "denied" };
+      return ghOk(SNAPSHOT);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    expect(r?.reason).toContain("changed files");
+  });
+});
+
+describe("merge guard UI-surface approval (user_bash path)", () => {
+  it("blocks a typed merge of a UI PR without an approval", async () => {
+    const { named, pi } = fakePi();
+    prMergeGuard(pi, async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([]));
+      return ghOk(SNAPSHOT);
+    });
+    const handler = named.user_bash[0];
+    expect(handler).toBeDefined();
+    const result = (await handler(
+      { command: "gh pr merge https://github.com/o/r/pull/132 --squash", cwd: "/sess", excludeFromContext: false },
+      { cwd: "/sess" },
+    )) as { result?: { output?: string; exitCode?: number } } | undefined;
+    expect(result?.result?.exitCode).toBe(1);
+    expect(result?.result?.output).toContain("human approval");
+  });
+
+  it("allows a typed merge of a UI PR with an approval", async () => {
+    const { named, pi } = fakePi();
+    prMergeGuard(pi, async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));
+      return ghOk(SNAPSHOT);
+    });
+    const handler = named.user_bash[0];
+    const result = await handler(
+      { command: "gh pr merge https://github.com/o/r/pull/132 --squash", cwd: "/sess", excludeFromContext: false },
+      { cwd: "/sess" },
+    );
+    expect(result).toBeUndefined();
+  });
+});

@@ -136,4 +136,7 @@ export { fetchHeadOid, fetchStackInfo } from "./pr-lookup.ts";
 export { fetchSnapshot } from "../lib/pr-snapshot.ts";
 export type { SnapshotResult } from "../lib/pr-snapshot.ts";
 export { checkMergeTarget } from "./check-merge-target.ts";
+export { checkUiSurfaceApproval, fetchHumanApproval, fetchPrFiles } from "./ui-approval.ts";
+export { hasUiSurface, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
+export type { HumanApproval, UiApprovalVerdict } from "./ui-approval.ts";
 export type { MergeTarget, MergeVerdict, PrSnapshot } from "./types.ts";

@@ -48,6 +48,12 @@ export function remediesFor(
   add("unknown", "Mergeability not computed yet: retry in a moment.");
   add("blocked", "Blocked by branch protection: see the required checks and reviews.");
   add("threads-truncated", "More than 1000 review threads: resolve the rest in the GitHub UI.");
+  add(
+    "ui-approval",
+    `UI change: this PR changes a rendered surface, so it needs a human approval. Ask the repository owner ` +
+      `to leave an APPROVED review on PR ${n}${repo} on the current head commit, then retry the merge; ` +
+      "an approval on older code does not carry over.",
+  );
   return out;
 }
 

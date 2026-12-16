@@ -5,6 +5,7 @@ import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { fetchSnapshot, parseRepoOverride, resolveViaPrView } from "../lib/pr-snapshot.ts";
 import type { ResolvedPr } from "../lib/pr-snapshot.ts";
 import { fetchHeadOid, fetchStackInfo } from "./pr-lookup.ts";
+import { checkUiSurfaceApproval } from "./ui-approval.ts";
 
 export async function checkMergeTarget(
   target: MergeTarget,
@@ -127,6 +128,27 @@ export async function checkMergeTarget(
   if (!verdict.allow) {
     return {
       ...verdict,
+      headRefOid: snapshot.headRefOid ?? undefined,
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
+    };
+  }
+
+  // A UI change waits for a human, at every risk tier. The approval is read
+  // from the remote (an APPROVED review by a collaborator on this exact head)
+  // so it is durable and verifiable on any route, including a non-interactive
+  // one. Any read that fails refuses the merge.
+  const ui = await checkUiSurfaceApproval(
+    resolved.owner,
+    resolved.repo,
+    resolved.number,
+    snapshot.headRefOid,
+    runGh,
+  );
+  if (!ui.allow) {
+    return {
+      allow: false,
+      reasons: [ui.reason ?? "this PR changes a UI surface and needs a human approval"],
+      codes: ["ui-approval"],
       headRefOid: snapshot.headRefOid ?? undefined,
       pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };

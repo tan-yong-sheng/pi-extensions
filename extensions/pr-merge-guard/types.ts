@@ -60,7 +60,8 @@ export type MergeBlockCode =
   | "threads-truncated"
   | "unresolved-threads"
   | "ci-failing"
-  | "ci-pending";
+  | "ci-pending"
+  | "ui-approval";
 
 export interface MergeVerdict {
   allow: boolean;
