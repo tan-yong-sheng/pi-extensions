@@ -174,8 +174,21 @@ const SAFE_DOTFILES = new Set([
   ".gitleaks.toml",
 ]);
 
-/** Path prefixes whose HTML is a document spec, not a shipped surface. */
-const DOC_PREFIXES = ["docs/", "doc/", "specs/"];
+/**
+ * Directory names that hold documentation rather than a shipped surface.
+ */
+const DOC_DIR_NAMES = new Set(["docs", "doc", "specs"]);
+
+/**
+ * Roots whose documentation directories are documentation.
+ *
+ * The exception for HTML is explicit, because a documentation directory is
+ * not a guarantee: `src/docs/settings.html` is a shipped page that would
+ * otherwise merge without the approval the policy requires. Only a known
+ * root carries the exception, so a new source root (`src/`, `web/`, ...)
+ * keeps its HTML as a surface until somebody names it here.
+ */
+const DOC_ROOTS = new Set(["docs", "doc", "specs", "extensions"]);
 
 /**
  * Resolve `.` and `..` in a path, so a traversal segment cannot smuggle a
@@ -196,6 +209,30 @@ function normalizeSegments(segments: readonly string[]): string[] | null {
 		out.push(segment);
 	}
 	return out;
+}
+
+/**
+ * True when a normalized path is documentation rather than a shipped page.
+ *
+ * The exception applies to a documentation directory under a known root
+ * (`docs/spec.html`, `extensions/docs/spec.html`), and to a documentation
+ * directory directly at the repository root. A documentation directory
+ * inside another root (`src/docs/settings.html`) is a shipped page: the
+ * directory name alone does not make it documentation.
+ */
+function isDocPath(segments: readonly string[]): boolean {
+	if (segments.length < 2) return false;
+	const dirs = segments.slice(0, -1).map((s) => s.toLowerCase());
+	for (let i = 0; i < dirs.length; i += 1) {
+		if (!DOC_DIR_NAMES.has(dirs[i] ?? "")) continue;
+		// A documentation directory at the repository root, or directly under
+		// a known root (`extensions/docs/adr/...`), holds documents. A
+		// documentation directory deeper in the tree (`src/docs/settings.html`)
+		// does not: the directory name alone is not evidence.
+		if (i === 0) return true;
+		if (i === 1 && DOC_ROOTS.has(dirs[0] ?? "")) return true;
+	}
+	return false;
 }
 
 /** True when one changed path counts as a UI surface. */
@@ -225,8 +262,7 @@ export function isUiSurfacePath(path: string): boolean {
 		// A spec document describes a surface; it does not change one. The
 		// check runs on the normalized path, so `docs/../src/app.html` is
 		// read as `src/app.html` and stays a shipped page.
-		const lower = segments.join("/").toLowerCase();
-		return !DOC_PREFIXES.some((p) => lower.includes(`/${p}`) || lower.startsWith(p));
+		return !isDocPath(segments);
 	}
 
 	if (ext !== "") return !SAFE_EXTENSIONS.has(ext);

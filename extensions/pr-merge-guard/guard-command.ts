@@ -61,6 +61,11 @@ export function remediesFor(
       "UI-surface policy cannot be verified. Fix the GitHub read error and retry the merge; the guard fails closed " +
       "until it can check.",
   );
+  add(
+    "unverifiable-route",
+    `This merge route cannot be checked at all, so no policy could be enforced on it: merge PR ${n}${repo} with ` +
+      "`gh pr merge <n>` on github.com, where the guard can read the pull request.",
+  );
   return out;
 }
 
@@ -130,17 +135,30 @@ export async function guardCommand(
     // it intercepts. Offering the GitHub UI as an alternative would be an
     // escape hatch for exactly the policy that guard exists to enforce, so
     // for a UI block the advice stops at the recorded approval.
+    //
+    // A route the guard could not check at all is the same escape hatch: the
+    // policy was never evaluated there. So a refusal that carries no UI code
+    // but sits on such a route also stops at the route, not at the UI.
     const uiBlocked = blocked.some((b) =>
       (b.codes ?? []).some((c) => c === "ui-approval" || c === "ui-approval-lookup"),
     );
+    const unverifiableRoute = blocked.some((b) =>
+      (b.codes ?? []).some((c) => c === "unverifiable-route"),
+    );
+    let escapeAdvice = " Or merge via the GitHub UI if you have the authority.";
+    if (uiBlocked) {
+      escapeAdvice =
+        " This merge path enforces the UI-surface policy; merging in the GitHub UI bypasses this guard and is not an alternative.";
+    } else if (unverifiableRoute) {
+      escapeAdvice =
+        " This merge path could not be checked at all, so the GitHub UI is not an alternative either.";
+    }
     return {
       blocked: true,
       reason:
         `PR merge blocked by pr-merge-guard. ${failures.join(" | ")}. ` +
         `${remedies.length > 0 ? remedies.join(" ") : FALLBACK_ADVICE}` +
-        (uiBlocked
-          ? " This merge path enforces the UI-surface policy; merging in the GitHub UI bypasses this guard and is not an alternative."
-          : " Or merge via the GitHub UI if you have the authority."),
+        escapeAdvice,
     };
   }
 

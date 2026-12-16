@@ -29,8 +29,9 @@ export async function checkMergeTarget(
     return {
       allow: false,
       reasons: [
-        `this merge route cannot be verified: ${target.unverifiable}; use \`gh pr merge <n>\` or the GitHub UI so the guard can check it`,
+        `this merge route cannot be verified: ${target.unverifiable}; use \`gh pr merge <n>\` on a github.com pull request so the guard can check it`,
       ],
+      codes: ["unverifiable-route"],
       error: "unverifiable",
     };
   }
@@ -58,6 +59,30 @@ export async function checkMergeTarget(
   }
   const snapshot = fetched.snapshot;
 
+  // A UI change waits for a human, at every risk tier. The approval is read
+  // from the remote (an APPROVED review by a collaborator on this exact head)
+  // so it is durable and verifiable on any route, including a non-interactive
+  // one. Any read that fails refuses the merge.
+  //
+  // This runs right after the snapshot is read, before any route-specific
+  // refusal. A refusal that returned earlier would carry no UI code, and the
+  // guard would offer the GitHub UI as an escape route for exactly the policy
+  // it exists to enforce. Every refusal below therefore carries the UI
+  // reason and code, so a UI PR is recognised as a UI PR on every path.
+  const ui = await checkUiSurfaceApproval(
+    resolved.owner,
+    resolved.repo,
+    resolved.number,
+    snapshot.headRefOid,
+    runGh,
+  );
+  const uiCodes: MergeBlockCode[] = ui.allow
+    ? []
+    : [ui.lookupError ? "ui-approval-lookup" : "ui-approval"];
+  const uiReasons: string[] = ui.allow
+    ? []
+    : [ui.reason ?? "this PR changes a UI surface and needs a human approval"];
+
   // A PR that lives on another host is read through that host but pinned
   // against this one; refuse it rather than trust a cross-host comparison.
   const url = parsePrUrl(snapshot.url);
@@ -65,10 +90,13 @@ export async function checkMergeTarget(
     return {
       allow: false,
       reasons: [
-        `the pull request lives on a non-github.com host (${url.host}); the guard only pins github.com merges, so merge this one via the GitHub UI`,
+        ...uiReasons,
+        `the pull request lives on a non-github.com host (${url.host}); the guard only pins github.com merges, so this merge route is refused`,
       ],
+      codes: uiCodes,
       error: "host",
       headRefOid: snapshot.headRefOid ?? undefined,
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };
   }
 
@@ -80,10 +108,13 @@ export async function checkMergeTarget(
       return {
         allow: false,
         reasons: [
+          ...uiReasons,
           `the merge is pinned to ${target.matchHeadCommit}, but the current head is ${snapshot.headRefOid}; drop --match-head-commit and let the guard pin the head it validated`,
         ],
+        codes: uiCodes,
         error: "pin-mismatch",
         headRefOid: snapshot.headRefOid,
+        pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
       };
     }
   }
@@ -92,8 +123,10 @@ export async function checkMergeTarget(
     return {
       allow: false,
       reasons: [
+        ...uiReasons,
         "this route cannot be pinned to the validated head, so the PR could move between the check and the merge; pass the validated head as `sha` or use `gh pr merge <n>`",
       ],
+      codes: uiCodes,
       error: "unpinned-route",
       pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };
@@ -107,48 +140,31 @@ export async function checkMergeTarget(
       return {
         allow: false,
         reasons: [
+          ...uiReasons,
           "could not read the pull request head, so the pin this merge carries cannot be verified",
         ],
+        codes: uiCodes,
         error: "pin-unverifiable",
+        pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
       };
     }
     if (!sameCommit(target.apiPin, snapshot.headRefOid)) {
       return {
         allow: false,
         reasons: [
+          ...uiReasons,
           `the merge is pinned to ${target.apiPin}, but the current head is ${snapshot.headRefOid}; GitHub would refuse the merge because the head moved. Re-run against the current head and validate again`,
         ],
+        codes: uiCodes,
         error: "pin-mismatch",
         headRefOid: snapshot.headRefOid,
+        pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
       };
     }
   }
 
   const verdict = evaluateMerge(snapshot);
 
-  // A UI change waits for a human, at every risk tier. The approval is read
-  // from the remote (an APPROVED review by a collaborator on this exact head)
-  // so it is durable and verifiable on any route, including a non-interactive
-  // one. Any read that fails refuses the merge.
-  //
-  // This runs BEFORE the ordinary merge criteria are applied, and its codes
-  // travel with them. A UI PR that is also a draft, or also has a failing
-  // check, must still be recognised as a UI PR: otherwise the refusal would
-  // carry no UI code and the guard would offer the GitHub UI as an escape
-  // route for exactly the policy it exists to enforce.
-  const ui = await checkUiSurfaceApproval(
-    resolved.owner,
-    resolved.repo,
-    resolved.number,
-    snapshot.headRefOid,
-    runGh,
-  );
-  const uiCodes: MergeBlockCode[] = ui.allow
-    ? []
-    : [ui.lookupError ? "ui-approval-lookup" : "ui-approval"];
-  const uiReasons = ui.allow
-    ? []
-    : [ui.reason ?? "this PR changes a UI surface and needs a human approval"];
   if (!verdict.allow || uiReasons.length > 0) {
     return {
       allow: false,
@@ -163,16 +179,19 @@ export async function checkMergeTarget(
   // refuse to allow a merge whose head is no longer the one we validated.
   const head = await fetchHeadOid(resolved.owner, resolved.repo, resolved.number, runGh);
   if (head.error) {
-    return { allow: false, reasons: [`could not re-check the PR head commit: ${head.error}`], error: "head" };
+    return { allow: false, reasons: [...uiReasons, `could not re-check the PR head commit: ${head.error}`], codes: uiCodes, error: "head", pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number } };
   }
   const headRefOid = snapshot.headRefOid ?? head.headRefOid ?? undefined;
   if (snapshot.headRefOid && head.headRefOid && head.headRefOid !== snapshot.headRefOid) {
     return {
       allow: false,
       reasons: [
+        ...uiReasons,
         `the PR head moved during the check (validated ${snapshot.headRefOid.slice(0, 12)}, now ${head.headRefOid.slice(0, 12)}); re-check the merge criteria`,
       ],
+      codes: uiCodes,
       error: "head-moved",
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };
   }
 
@@ -190,9 +209,12 @@ export async function checkMergeTarget(
       return {
         allow: false,
         reasons: [
+          ...uiReasons,
           `this is an asynchronous stack merge, and the stack could not be read: ${stack.error}`,
         ],
+        codes: uiCodes,
         error: "stack",
+        pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
       };
     }
     if (stack.stack) {
@@ -206,9 +228,12 @@ export async function checkMergeTarget(
         return {
           allow: false,
           reasons: [
+            ...uiReasons,
             `this is an asynchronous stack merge, and the bottom of stack #${stack.stack.stackNumber} (based on ${stack.stack.baseRef}) could not be identified`,
           ],
+          codes: uiCodes,
           error: "stack",
+          pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
         };
       }
       if (bottoms[0].number !== resolved.number) {
@@ -256,9 +281,12 @@ export async function checkMergeTarget(
     return {
       allow: false,
       reasons: [
+        ...uiReasons,
         "this merge endpoint supports asynchronous stack merges; only a REST merge with a verified `sha` pin is allowed",
       ],
+      codes: uiCodes,
       error: "unverifiable",
+      pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number },
     };
   }
   return { ...verdict, headRefOid, pr: { slug: `${resolved.owner}/${resolved.repo}`, number: resolved.number } };

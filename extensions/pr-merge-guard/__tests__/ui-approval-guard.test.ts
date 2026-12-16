@@ -221,6 +221,31 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
     expect(r?.reason).toContain("bypasses this guard and is not an alternative");
     expect(r?.reason).not.toContain("Or merge via the GitHub UI");
   });
+
+  it("refuses a UI PR on another host without offering the GitHub UI", async () => {
+    // The host refusal used to come back before the UI lookup and told the
+    // caller to merge through the GitHub UI, which is an escape route for
+    // the very policy the guard enforces.
+    const foreignSnapshot = SNAPSHOT.replace(
+      "https://github.com/o/r/pull/132",
+      "https://ghe.example.com/o/r/pull/132",
+    );
+    const { result } = await runHandler("gh pr merge https://ghe.example.com/o/r/pull/132 --squash", (args) => {
+      const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+      if (joined.includes("/files")) return ghOk(UI_FILES);
+      if (joined.includes("latestOpinionatedReviews")) return ghOk(reviewsJson([]));
+      return ghOk(foreignSnapshot);
+    });
+    const r = result as { block?: boolean; reason?: string } | undefined;
+    expect(r?.block).toBe(true);
+    // The route is refused outright, and the advice stops at a route the
+    // guard can check: the GitHub UI is not offered as an escape.
+    expect(r?.reason).toContain("could not be checked");
+    expect(r?.reason).not.toContain("merge this one via the GitHub UI");
+    expect(r?.reason).not.toContain("Or merge via the GitHub UI");
+  });
 });
 
 describe("merge guard UI-surface approval (user_bash path)", () => {

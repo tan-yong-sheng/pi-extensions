@@ -62,7 +62,8 @@ export type MergeBlockCode =
   | "ci-failing"
   | "ci-pending"
   | "ui-approval"
-  | "ui-approval-lookup";
+  | "ui-approval-lookup"
+  | "unverifiable-route";
 
 export interface MergeVerdict {
   allow: boolean;

@@ -134,7 +134,16 @@ describe("isUiSurfacePath", () => {
     expect(isUiSurfacePath("docs/spec.html")).toBe(false);
     expect(isUiSurfacePath("specs/spec.html")).toBe(false);
     expect(isUiSurfacePath("doc/spec.html")).toBe(false);
-    expect(isUiSurfacePath("src/docs/spec.html")).toBe(false);
+    expect(isUiSurfacePath("extensions/docs/spec.html")).toBe(false);
+    expect(isUiSurfacePath("extensions/docs/adr/spec.html")).toBe(false);
+  });
+
+  it("treats a documentation directory inside another root as a shipped page", () => {
+    // The directory name is not evidence: `src/docs/settings.html` is a page
+    // that ships, so it waits for the approval like any other surface.
+    expect(isUiSurfacePath("src/docs/spec.html")).toBe(true);
+    expect(isUiSurfacePath("web/docs/settings.html")).toBe(true);
+    expect(isUiSurfacePath("extensions/lib/docs/spec.html")).toBe(true);
   });
 
   it("resolves traversal segments before classifying", () => {
