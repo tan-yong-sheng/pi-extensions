@@ -190,6 +190,33 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.paths).toContain("extensions/task-orchestrator/peer/service.ts");
   });
 
+  it("marks a failed content read as a lookup error, not a missing approval", async () => {
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(FILES_NO_UI);
+      if (joined.includes("object(expression:")) {
+        return { ok: false, code: 1, stdout: "", stderr: "read denied" };
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.lookupError).toBe(true);
+    expect(result.reason).toContain("could not read the changed file contents");
+  });
+
+  it("marks a malformed content response as a lookup error", async () => {
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(FILES_NO_UI);
+      if (joined.includes("object(expression:")) return ghOk("not json");
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.lookupError).toBe(true);
+  });
+
   it("reads a deletion at the base and finds the renderer marker", async () => {
     const deleted = JSON.stringify([[{ filename: "lib/deleted.ts", status: "removed" }]]);
     const runner: GhRunner = async (args) => {
@@ -219,12 +246,26 @@ describe("checkUiSurfaceApproval", () => {
 
   it("classifies the previous side of a rename by content at the base", async () => {
     const renamed = JSON.stringify([[{ filename: "README.md", previous_filename: "lib/renderer.ts" }]]);
-    const result = await checkUiSurfaceApproval(
-      "o", "r", 1, head,
-      withMetaBase(1, "base1", surfaceRunner(renamed, reviewsJson([]), "ctx.ui.setStatus(\"x\");\n")),
-    );
+    const seen: string[] = [];
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(renamed);
+      if (joined.includes("object(expression:")) {
+        // The renderer marker exists only at the base, so the old path has to
+        // be read at the base commit to be classified.
+        if (joined.includes('"base1:lib/renderer.ts"')) {
+          seen.push("base1:lib/renderer.ts");
+          return ghOk(blobJson("ctx.ui.setStatus(\"x\");\n"));
+        }
+        seen.push("head");
+        return ghOk(blobJson("export const plain = 1;\n"));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
     expect(result.allow).toBe(false);
     expect(result.paths).toContain("lib/renderer.ts");
+    expect(seen).toContain("base1:lib/renderer.ts");
   });
 
   it("allows a rename whose previous side has no renderer marker", async () => {
