@@ -198,7 +198,17 @@ export type SenderState = { tokens: number; updatedAt: number };
  * commit, otherwise a duplicate replay slips through. */
 export type Admission =
 	| { admitted: false; reason: "duplicate" | "rate_limited" }
-	| { admitted: true; commit: () => void; rollback: () => void };
+	| {
+			admitted: true;
+			commit: () => void;
+			rollback: () => void;
+			/** Undo the dedup record that `commit` wrote. A receiver that
+			 * refuses a message for a reason the sender retries on (a full
+			 * queue) must not leave the messageId in the dedup window: the
+			 * sender's durable retry would then be refused as a duplicate
+			 * and the message would be lost instead of retried. */
+			release?: () => void;
+	  };
 
 /** Receipt-unknown codes mean the caller cannot tell whether the receiver
  * took the message; they are never retried automatically. */

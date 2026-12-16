@@ -104,6 +104,15 @@ export function createAdmissionPolicy(): AdmissionPolicy {
 				rollback: () => {
 					state.tokens = Math.min(RATE_CAPACITY, state.tokens + 1);
 				},
+				// Undo the dedup record so a durable retry of the same
+				// messageId is admitted again. The sender keeps the row
+				// pending on a retryable refusal (queue_full), so the
+				// message must stay admissible.
+				release: () => {
+					seenMessages.delete(messageKey);
+					seenTexts.delete(textKey);
+					state.tokens = Math.min(RATE_CAPACITY, state.tokens + 1);
+				},
 			};
 		},
 		stats: () => ({ senders: senders.size, seen: seenMessages.size + seenTexts.size }),

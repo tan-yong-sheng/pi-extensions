@@ -194,6 +194,11 @@ export type ReceiptStatus =
 
 export const RECEIPT_OK = new Set<ReceiptStatus>(["accepted", "submitted", "queued"]);
 
+/** Statuses the sender retries on. A refusal with one of these codes means
+ * the message did not land, so the receiver must not keep it in its dedup
+ * window: the sender's retry carries the same messageId. */
+export const RETRYABLE_REFUSALS = new Set<ReceiptStatus>(["queue_full"]);
+
 export type ConnectionHost = {
 	/** This session's own registration, or null when not registered. */
 	current(): Peer | null;
@@ -346,6 +351,15 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			void host
 				.deliver(sender, frame, messageKey)
 				.then((status) => {
+					// A retryable refusal (a full queue) leaves the message
+					// undelivered, but the sender keeps the row pending and
+					// retries it with the same messageId. The dedup record
+					// written above would refuse that retry as a duplicate
+					// and drop the message, so release it for exactly those
+					// statuses.
+					if (!RECEIPT_OK.has(status) && RETRYABLE_REFUSALS.has(status)) {
+						admission.release?.();
+					}
 					respond(frame.requestId, RECEIPT_OK.has(status), status);
 					socket.end();
 				})

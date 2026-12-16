@@ -525,7 +525,13 @@ export function createPeerService(opts: {
 					kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : (releaseAt ?? r.createdAt);
 				if (now - anchor > holdTtl(kind)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
-				const restored: Omit<PendingRow, "bytes"> = {
+				// A queue written before the per-sender cap existed can hold
+				// more rows from one sender than the cap allows. Restore
+				// within the cap: skip the excess rows instead of letting
+				// one sender occupy the shared queue after a restart.
+				const fromSender = pending.filter((entry) => entry.sender.instanceId === r.sender.instanceId).length;
+				if (fromSender >= MAX_PENDING_PER_SENDER) continue;
+				const stored: StoredPendingRow = {
 					key: r.key,
 					sender: r.sender,
 					frame: r.frame,
@@ -534,11 +540,13 @@ export function createPeerService(opts: {
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
 					...holdField(kind),
 					...(releaseAt !== undefined ? { releaseAt } : {}),
-					restored: true,
 				};
-				const bytes = pendingRowBytes(restored);
+				// The byte count is the stored shape: the process-only
+				// `restored` flag is not written to disk, so counting it would
+				// charge every restored row for bytes it never occupies.
+				const bytes = pendingRowBytes(stored);
 				if (pendingBytes() + bytes > MAX_PENDING_BYTES) break; // byte cap, same as deliver()
-				pending.push({ ...restored, bytes });
+				pending.push({ ...stored, restored: true, bytes });
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
 			persistPending();

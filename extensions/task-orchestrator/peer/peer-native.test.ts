@@ -889,9 +889,9 @@ describe("peer service end to end", () => {
 		};
 		const row = (n: number) => ({
 			key: `m-${n}`,
-			sender,
+			sender: { ...sender, instanceId: `ia-${n}` },
 			frame: { v: 1, type: "message", requestId: `r-${n}`, messageId: `m-${n}`, text: `msg ${n}`, summary: `msg ${n}`, sentAt: Date.now() },
-			details: { from: sender, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
+			details: { from: { ...sender, instanceId: `ia-${n}` }, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
 			createdAt: Date.now(),
 			attempts: 0,
 		});
@@ -1235,6 +1235,101 @@ describe("peer service end to end", () => {
 		expect(b.inbox().pending.count).toBe(MAX_PENDING_PER_SENDER);
 	});
 
+	test("a queue_full refusal stays admissible so the sender's retry is not refused as a duplicate", async () => {
+		const dir = tempDir("peer-e2e-queue-full-retry-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// Fill the per-sender quota, then send one more message with a
+		// fixed messageId. The refusal is retryable, so the same messageId
+		// must be admissible again: a dedup record would refuse the retry
+		// as a duplicate and the message would be lost.
+		b.setPhase("busy");
+		const fixed = "fixed-message-id";
+		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
+			await a.send({ target: "beta", text: `mail ${i}` });
+		}
+		let refused = "";
+		try {
+			await a.send({ target: "beta", text: "retry me", messageId: fixed });
+		} catch (error) {
+			refused = error instanceof DeliveryError ? error.code : "error";
+		}
+		expect(refused).toBe("queue_full");
+
+		// The retry carries the same messageId and text. It must not be
+		// refused as a duplicate; the queue is still full, so the retry is
+		// refused the same way, with a retryable code.
+		let retryCode = "";
+		try {
+			await a.send({ target: "beta", text: "retry me", messageId: fixed });
+			retryCode = "accepted";
+		} catch (error) {
+			retryCode = error instanceof DeliveryError ? error.code : "error";
+		}
+		expect(retryCode).toBe("queue_full");
+	});
+
+	test("a restored queue is trimmed to the per-sender cap", async () => {
+		const dir = tempDir("peer-e2e-restore-per-sender-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		// A queue written before the per-sender cap existed: seven rows from
+		// one sender. The restore path must keep at most the cap.
+		const sessionId = "sb";
+		const fileName = `${sessionId}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const rows = Array.from({ length: MAX_PENDING_PER_SENDER + 2 }, (_, index) => ({
+			key: `sb:m${index}`,
+			sender: {
+				id: "alpha",
+				instanceId: "alpha-1",
+				name: "alpha",
+				ref: "alpha",
+				cwd: "/tmp",
+				gitContext: null,
+			},
+			frame: {
+				v: 1,
+				type: "message",
+				requestId: `r${index}`,
+				messageId: `m${index}`,
+				text: `mail ${index}`,
+				summary: `mail ${index}`,
+				sentAt: 1,
+			},
+			details: {
+				from: {
+					id: "alpha",
+					instanceId: "alpha-1",
+					name: "alpha",
+					ref: "alpha",
+					cwd: "/tmp",
+					gitContext: null,
+				},
+				text: `mail ${index}`,
+				summary: `mail ${index}`,
+				messageId: `m${index}`,
+				sentAt: 1,
+			},
+			createdAt: Date.now(),
+			attempts: 0,
+		}));
+		writeFileSync(join(pendingDir, fileName), JSON.stringify({ sessionId, rows }), { mode: 0o600 });
+
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(MAX_PENDING_PER_SENDER);
+	});
+
 	test("a busy queue refuses a row that does not fit its byte budget", async () => {
 		const dir = tempDir("peer-e2e-busy-bytes-");
 		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
@@ -1246,8 +1341,10 @@ describe("peer service end to end", () => {
 		await a.start();
 		await b.start();
 
-		// A message at the wire limit is about 1 MB, so four of them
-		// exhaust the 4 MB budget before the per-sender cap does.
+		// Each row stores the message in both `frame` and `details`, so a
+		// 900k payload costs about 1.8 MB per row: only two rows fit under
+		// the 4 MB budget, and the third is refused by the byte cap, well
+		// before the per-sender cap of five rows would apply.
 		b.setPhase("busy");
 		const big = "x".repeat(900_000);
 		const statuses: string[] = [];
