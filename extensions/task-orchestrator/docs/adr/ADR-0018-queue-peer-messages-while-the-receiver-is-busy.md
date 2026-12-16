@@ -1,9 +1,11 @@
 # ADR-0018: Queue a peer message while the receiver is mid-turn
 
-Status: accepted (2026-12-03)
+Status: accepted (2026-12-03, amended same day after review)
 Scope: `task-orchestrator` extension — the inbound peer path
-(`peer/protocol.ts`, `peer/service.ts`, `peer/unified-inbox.ts`,
-`ui/message-section.ts`)
+(`peer/protocol.ts`, `peer/service.ts`, `peer/pending-hold.ts`,
+`peer/inbound-peer.ts`, `peer/inbound-ledger.ts`,
+`peer/unified-inbox.ts`, `ui/message-section.ts`, and the `peer` tool
+description in `index.ts`)
 
 ## Context
 
@@ -25,6 +27,12 @@ message, but a steer is accepted, so the outbox never sees a problem
 worth retrying. The refusal path existed for the latch, not for the
 busy case.
 
+A second, narrower race sat in the delivery layer: `inbound-peer.ts`
+buffers frames for a 50 ms batching window (ADR-0014) and then calls
+`pi.sendMessage(..., { deliverAs: "steer" })`. A turn that starts inside
+that window still received the message as a steer, because the service's
+phase check ran before the window closed.
+
 ## Decision
 
 **A message that arrives while the receiver is busy is queued and
@@ -33,30 +41,48 @@ receiver as a steer mid-turn.**
 
 1. `peer/service.ts` `deliver()` checks the phase before
    `host.canSubmit()`. A busy receiver pushes the row onto the existing
-   pending queue with `busy: true`, records the ledger state `"queued"`
-   and returns the `"queued"` receipt. The sender already treats
-   `"queued"` as a durable row it does not need to replay.
+   pending queue with `hold: "busy"` (the single persisted hold
+   discriminator in `peer/pending-hold.ts`; the inbox exposes it as the
+   `busy` flag), records the ledger state `"queued"` and returns the
+   `"queued"` receipt. The sender already treats `"queued"` as a durable
+   row it does not need to replay.
 2. The busy check sits above the `canSubmit()` check on purpose: a row
    that waits on a turn is not the same kind of wait as a row that waits
    on a latched receiver, and the two need different lifetimes.
-3. `flushPendingOnce()` returns without submitting while the phase is
-   `"busy"`. A flush that runs during a turn therefore never steers.
-   The flush stays serialized (`flushChain`), so a flush that follows the
-   turn's end finds an empty queue.
+3. `flushPendingOnce()` gates per row while the phase is `"busy"`: only
+   latch-held rows may submit (they were released by `resume()` or
+   `agent_start` into the turn that is starting); busy-held and plain
+   rows stay queued for the turn end. Expiry pruning runs before the
+   gate, so dead rows never count toward `MAX_PENDING` and a flush during
+   a long turn still collects them.
 4. `agent_settled` sets the phase to `"idle"` and then flushes, so a
    queued row lands at the turn boundary. `agent_start` sets the phase to
-   `"busy"`, which is why a row queued during the previous turn is never
-   delivered into the next one.
-5. A busy row survives longer than a plain queued row:
-   `BUSY_HOLD_TTL_MS` (1 h) instead of `QUEUE_TTL_MS` (30 s). The turn may
-   run long, and the sender already holds a `"queued"` receipt for the
-   row, so the row must not die with the plain queue TTL. The latched
-   row keeps its own, longer `LATCH_HOLD_TTL_MS` (24 h): it waits on the
-   latch, not on a turn.
-6. `PeerInbox.pending.rows` carries the new `busy` flag beside the
-   existing `held` flag, so the inbox text and the overlay can say which
-   wait a row is in: `held` renders as "held", `busy` as "queued:
-   receiver busy, delivers when its turn ends".
+   `"busy"`. `flushPending()` stays serialized through `flushChain`, so
+   flushes never overlap; a flush that starts during a turn submits only
+   the rows the per-row gate releases.
+5. A busy row's TTL is measured from the end of the turn it waited on,
+   not from arrival: `BUSY_HOLD_TTL_MS` (1 h) starts at the busy→idle
+   transition (`busyEndedAt`), and a row restored from disk anchors to
+   the service start, so a restart is itself a delivery opportunity. A
+   row cannot expire while its turn is still running. While the service
+   is stopped, a busy-held row is treated as latch-held — the latch
+   supersedes the busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
+6. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
+   of `"steer"`. While the receiver is streaming, the SDK queues the
+   message on the agent's follow-up queue, which is drained only when the
+   agent would otherwise stop — the turn boundary — so a turn that starts
+   inside the 50 ms batch window still receives the message at its end,
+   not mid-turn. While idle, `triggerTurn` still starts a run
+   immediately. `"nextTurn"` was rejected: it never starts a run on its
+   own, so an idle receiver's message would wait for an unrelated turn.
+7. `PeerInbox.pending.rows` carries the `busy` flag beside `held`, and
+   `peer/pending-hold.ts` keeps one persisted discriminator (`hold`)
+   with the legacy `held: true` shape still loadable. A busy row renders
+   as "queued: receiver busy, delivers when its turn ends"; a held row
+   renders as "held".
+8. The `peer` tool description no longer lists `busy` among the
+   refusals that keep a sent row: a busy receiver answers `"queued"`,
+   which the outbox already treats as durable.
 
 Nothing else changes. The inbound batching window (ADR-0014) is
 untouched: a queued row is still a single frame in the queue, and the
@@ -71,7 +97,13 @@ this ADR.
   being interrupted by it. A sender waiting on a reply waits longer, and
   the receipt says `"queued"`, not `"accepted"`.
 - A row queued behind a busy receiver that never ends its turn expires
-  after `BUSY_HOLD_TTL_MS`. The sender's outbox keeps its own copy of
-  the row, so the message is not lost: the sender can still resend.
-- `flushPending()` called by a host while the phase is busy is a no-op
-  for delivery. The host's own flush at turn end is what lands the rows.
+  `BUSY_HOLD_TTL_MS` after the turn ends. The sender's outbox keeps its
+  own copy of the row, so the message is not lost: the sender can still
+  resend.
+- A `followUp` enqueued in the narrow window between the agent loop's
+  last drain and `agent_settled` is picked up at the end of the next run
+  rather than immediately — a delayed delivery, never a mid-turn steer
+  and never a loss.
+- `flushPending()` called by a host while the phase is busy submits only
+  latch-held rows; busy and plain rows land on the flush that follows the
+  turn's end.

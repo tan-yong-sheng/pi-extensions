@@ -201,6 +201,14 @@ export function peerRowSummary(row: PeerOutboundRow): string {
 	return `${row.id} -> ${row.target}: ${row.state}${attempt}${next}${error}`;
 }
 
+/** The note that says why a waiting row waits. The latch wins over a busy
+ * turn: a latched row waits for the resume, a busy row for the turn to end. */
+function pendingHoldNote(row: { held: boolean; busy: boolean }): string {
+	if (row.held) return " (held: latched, delivers on next turn or peer action=resume)";
+	if (row.busy) return " (queued: receiver busy, delivers when its turn ends)";
+	return "";
+}
+
 /** One readable block for `peer action="inbox"`: who am I, what is waiting,
  * and what arrived recently.
  *
@@ -221,15 +229,11 @@ export function peerInboxText(
 		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
 	];
 	for (const row of pending.rows) {
-		const held = row.held
-			? " (held: latched, delivers on next turn or peer action=resume)"
-			: row.busy
-				? " (queued: receiver busy, delivers when its turn ends)"
-				: "";
+		const hold = pendingHoldNote(row);
 		const intent = intents.get(row.from.instanceId);
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${row.summary}`);
 		if (row.held || row.busy) lines.push(`    ${row.text}`);
 	}
 	lines.push(

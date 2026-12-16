@@ -453,9 +453,12 @@ export function createPeerService(opts: {
 				if (!validQueuedRow(row)) continue;
 				const r = row;
 				// A held row waited on the latch and a busy row waited on a
-				// turn, so both keep the long TTL.
-				const ttl = holdTtl(holdKind(r));
-				if (now - r.createdAt > ttl) continue;
+				// turn, so both keep the long TTL. A restored busy row's wait
+				// ended no later than this service's start, so anchor its TTL
+				// there: a restart is itself a delivery opportunity.
+				const kind = holdKind(r);
+				const anchor = kind === "busy" ? Math.max(r.createdAt, busyEndedAt) : r.createdAt;
+				if (now - anchor > holdTtl(kind)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				pending.push({
 					key: r.key,
@@ -464,7 +467,7 @@ export function createPeerService(opts: {
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
-					...holdField(holdKind(r)),
+					...holdField(kind),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -482,6 +485,12 @@ export function createPeerService(opts: {
 	let current: Peer | null = null;
 	const published = createPublishedReg((id) => registry.readPeer(id));
 	let phase: "idle" | "busy" = "idle";
+	// End of the most recent busy phase. A busy-held row's TTL is measured
+	// from here, not from arrival: the turn it waited on may run far longer
+	// than the TTL, and the wait is not the row's fault. Initialized to now
+	// so a busy row restored from disk gets a fresh window: the restart is
+	// itself a delivery opportunity.
+	let busyEndedAt = Date.now();
 	const publication = createPublication({ registry, cwd: opts.session.cwd, publish });
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
@@ -654,6 +663,8 @@ export function createPeerService(opts: {
 
 	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
 		const now = Date.now();
+		// Expired rows must not count toward the queue cap.
+		pruneExpired(now);
 		const details = detailsFor(sender, frame);
 		if (stopped) return holdRow("held", sender, frame, key, details, now);
 		if (shuttingDown) {
@@ -697,6 +708,39 @@ export function createPeerService(opts: {
 		return "queued";
 	}
 
+	// The latch supersedes the busy wait: while stopped, a busy-held row
+	// gets the latch's lifetime and label until resume() or the next run.
+	function effectiveHoldKind(row: { hold?: unknown; held?: unknown }): PendingHold | undefined {
+		const kind = holdKind(row);
+		return stopped && kind === "busy" ? "held" : kind;
+	}
+
+	// Expiry anchor for a row: a busy-held row's clock starts when its turn
+	// ended (or at service start for a row restored from disk), not when it
+	// arrived. While the phase is still busy its TTL has not started, so it
+	// cannot expire mid-turn.
+	function pendingRowExpired(row: PendingRow, now: number): boolean {
+		const kind = effectiveHoldKind(row);
+		if (kind === "busy" && phase === "busy") return false;
+		const anchor = kind === "busy" ? Math.max(row.createdAt, busyEndedAt) : row.createdAt;
+		return now - anchor > holdTtl(kind);
+	}
+
+	// Drop rows past their TTL wherever they are noticed: a dead row must
+	// not count toward MAX_PENDING or linger on disk until the next flush.
+	function pruneExpired(now: number) {
+		let removed = false;
+		for (let i = pending.length - 1; i >= 0; i -= 1) {
+			const row = pending[i]!;
+			if (!pendingRowExpired(row, now)) continue;
+			pending.splice(i, 1);
+			removed = true;
+			ledger.set(row.key, "expired", now);
+			settleInbound(row.sender, row.frame, "expired");
+		}
+		if (removed) persistPending();
+	}
+
 	async function flushPending(): Promise<void> {
 		const run = flushChain.then(() => flushPendingOnce());
 		flushChain = run.then(
@@ -707,11 +751,9 @@ export function createPeerService(opts: {
 	}
 
 	async function flushPendingOnce() {
-		if (stopped || shuttingDown || !host.canSubmit()) return;
-		// A busy receiver is never handed a steer: the rows wait for the
-		// turn to end, and agent_settled flushes them.
-		if (phase === "busy") return;
 		const now = Date.now();
+		pruneExpired(now);
+		if (stopped || shuttingDown || !host.canSubmit()) return;
 		// Submit every row before awaiting any of them: the delivery layer
 		// holds each frame for its batch window, so serial awaits would pay
 		// the window once per row and the frames could never share one
@@ -721,18 +763,10 @@ export function createPeerService(opts: {
 		// Walk pending in arrival order: a batch numbers its frames, so the
 		// delivery order must match the order the frames arrived.
 		for (const row of pending.slice()) {
-			// Expiry is measured from receipt, matching upstream's
-			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
-			// A held row waited on the latch, a busy row on the turn: both
-			// keep the long TTL.
-			const ttl = holdTtl(holdKind(row));
-			if (now - row.createdAt > ttl) {
-				const at = pending.indexOf(row);
-				if (at >= 0) pending.splice(at, 1);
-				ledger.set(row.key, "expired", now);
-				settleInbound(row.sender, row.frame, "expired");
-				continue;
-			}
+			// Mid-turn only latch-held rows may submit: resume() and
+			// agent_start release them into the turn that is starting.
+			// Busy-held and plain rows wait for the turn to end.
+			if (phase === "busy" && effectiveHoldKind(row) !== "held") continue;
 			let promise: Promise<unknown>;
 			try {
 				promise = Promise.resolve(host.submit(row.details));
@@ -962,7 +996,7 @@ export function createPeerService(opts: {
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,
-					...holdFlags(row),
+					...holdFlags({ hold: effectiveHoldKind(row) }),
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
@@ -992,6 +1026,9 @@ export function createPeerService(opts: {
 		registry,
 		setPhase(next, status) {
 			const changed = phase !== next;
+			// The turn is over: busy-held rows' TTL now runs from this
+			// boundary, not from when they arrived mid-turn.
+			if (changed && phase === "busy" && next === "idle") busyEndedAt = Date.now();
 			phase = next;
 			publish({ status: next });
 			// Tell live peers we went idle so their presence updates without

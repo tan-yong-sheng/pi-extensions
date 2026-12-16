@@ -2,8 +2,8 @@
 //
 // Receiver-side at-least-once ledger for inbound peer messages.
 //
-// Pi 1.7.0 delivers a custom `pi.sendMessage(..., { deliverAs: "steer" })`
-// through the agent-core steering queue while the agent is streaming.
+// Pi 1.7.0 delivers a custom `pi.sendMessage(..., { deliverAs: "followUp" })`
+// through the agent-core follow-up queue while the agent is streaming.
 // `AgentSession.clearQueue()` — Escape, the dequeue key, tree navigation,
 // or a compaction-queue restore — destroys that queue without a return
 // value or an event, so the message never reaches the session transcript
@@ -12,8 +12,8 @@
 // The ledger records every submitted peer message so the host can confirm
 // delivery from the session entries. Only an aborted settle with no
 // transcript entry is treated as a drop: a normal settle leaves unconfirmed
-// records alone, because a steering message queued after the final poll is
-// still pending for the next run and re-injecting it would duplicate it.
+// records alone, because a follow-up message queued after the final poll is
+// still pending for a later run and re-injecting it would duplicate it.
 //
 // The store is file-backed so a reload neither loses an inflight record nor
 // re-injects a message the transcript already confirms.

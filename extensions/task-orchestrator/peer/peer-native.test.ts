@@ -1165,4 +1165,83 @@ describe("peer service end to end", () => {
 		expect(history.find((row) => row.from.name === "alpha")?.text).toHaveLength(2000);
 		expect(history.find((row) => row.from.name === "gamma")?.text).toBe("from gamma");
 	});
+
+	test("a message sent while the receiver is busy is queued and delivered when its turn ends", async () => {
+		const dir = tempDir("peer-e2e-busy-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// The receiver is mid-turn: a steer would interrupt it, so the
+		// message waits for the turn to end. Every assertion below follows
+		// an awaited call, so no sleep is needed: send() resolves after the
+		// receiver's deliver() queued the row, and flushPending() resolves
+		// after every submission settled.
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "after your turn" });
+		expect(receipt.status).toBe("queued");
+		expect(received).toHaveLength(0);
+		expect(b.inbox().pending.count).toBe(1);
+		expect(b.inbox().pending.rows[0]?.busy).toBe(true);
+		expect(b.inbox().pending.rows[0]?.held).toBe(false);
+
+		// A flush while the turn is still running must not deliver.
+		await b.flushPending();
+		expect(received).toHaveLength(0);
+		expect(b.inbox().pending.count).toBe(1);
+
+		// The turn ends: the queued message lands.
+		b.setPhase("idle");
+		await b.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("after your turn");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("a busy-held row survives a receiver restart with its hold and TTL anchor intact", async () => {
+		const dir = tempDir("peer-e2e-busy-restart-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "busy mail" });
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.rows[0]?.busy).toBe(true);
+		await b.stop();
+
+		// A restart mid-turn reloads the row from disk. Its busy TTL
+		// anchors to the new service's start, so the wait during the
+		// restart does not count against it.
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+		expect(b2.inbox().pending.rows[0]?.busy).toBe(true);
+		expect(b2.inbox().pending.rows[0]?.held).toBe(false);
+
+		// Still mid-turn after the restart: a flush must not deliver.
+		b2.setPhase("busy");
+		await b2.flushPending();
+		expect(received).toHaveLength(0);
+
+		b2.setPhase("idle");
+		await b2.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("busy mail");
+	});
 });

@@ -33,10 +33,17 @@ export function holdTtl(kind: PendingHold | undefined): number {
 	return QUEUE_TTL_MS;
 }
 
-/** The reason a persisted row waits, or undefined for a plain queued row. */
-export function holdKind(row: { hold?: unknown; held?: unknown; busy?: unknown }): PendingHold | undefined {
-	if (row.hold === "held" || row.held === true) return "held";
-	if (row.hold === "busy" || row.busy === true) return "busy";
+/** The reason a persisted row waits, or undefined for a plain queued row.
+ * `held` is the legacy field of a row written before the busy hold
+ * existed; `hold` wins over it. An unrecognized `hold` value (a corrupt or
+ * forward-version file) reads as no hold, so the row gets the plain queue
+ * TTL instead of a long one. */
+export function holdKind(row: { hold?: unknown; held?: unknown }): PendingHold | undefined {
+	// `hold` is the discriminator and wins over the legacy `held` flag.
+	// The inbox's `busy` flag is view-only and is never persisted, so it is
+	// deliberately not read here.
+	if (row.hold === "held" || row.hold === "busy") return row.hold;
+	if (row.held === true) return "held";
 	return undefined;
 }
 
@@ -47,7 +54,7 @@ export function holdField(kind: PendingHold | undefined): { hold?: PendingHold }
 
 /** The inbox form of a row's hold: one flag per reason, so a viewer can
  * say which wait the row is in. */
-export function holdFlags(row: { hold?: unknown; held?: unknown; busy?: unknown }): {
+export function holdFlags(row: { hold?: unknown; held?: unknown }): {
 	held: boolean;
 	busy: boolean;
 } {

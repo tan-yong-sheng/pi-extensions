@@ -45,7 +45,7 @@ function sentLog() {
 	const sent: { message: InboundCustomMessage; options: unknown }[] = [];
 	return {
 		sent,
-		send: async (message: InboundCustomMessage, options: { triggerTurn: boolean; deliverAs: "steer" }) => {
+		send: async (message: InboundCustomMessage, options: { triggerTurn: boolean; deliverAs: "followUp" }) => {
 			sent.push({ message, options });
 		},
 	};
@@ -65,7 +65,7 @@ function delivery(agentDirPath: string, sessionId: string | null, send: ReturnTy
 }
 
 describe("peerMessageCustom", () => {
-	test("builds the steer message with authority and details", () => {
+	test("builds the peer message with authority and details", () => {
 		const message = peerMessageCustom(details("m1"), "AUTHORITY");
 		expect(message.customType).toBe("peer-message");
 		expect(message.display).toBe(true);
@@ -94,12 +94,12 @@ describe("PEER_AUTHORITY", () => {
 });
 
 describe("submit", () => {
-	test("sends with steer+triggerTurn and records the message", async () => {
+	test("sends with followUp+triggerTurn and records the message", async () => {
 		const dir = agentDir();
 		const { sent, send } = sentLog();
 		await delivery(dir, "s1", send).submit(details("m1"));
 		expect(sent).toHaveLength(1);
-		expect(sent[0]!.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
+		expect(sent[0]!.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 		// A reload keeps the record: a fresh delivery over the same dir sees it.
 		const { sent: sent2, send: send2 } = sentLog();
 		await delivery(dir, "s1", send2).reconcile(() => []);
@@ -327,7 +327,7 @@ describe("reconcile", () => {
 		await delivery(dir, "s1", send2).reconcile(() => []);
 		expect(sent2).toHaveLength(1);
 		expect(sent2[0]!.message).toEqual(peerMessageCustom(original, "AUTHORITY"));
-		expect(sent2[0]!.options).toEqual({ triggerTurn: true, deliverAs: "steer" });
+		expect(sent2[0]!.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
 	});
 
 	test("re-injection is capped at INBOUND_MAX_ATTEMPTS then dropped with a notify", async () => {

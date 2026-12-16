@@ -16,9 +16,19 @@ describe("pending hold", () => {
 
 	test("a row written before the busy hold existed still belongs to the latch", () => {
 		expect(holdKind({ held: true })).toBe("held");
-		expect(holdKind({ busy: true })).toBe("busy");
 		expect(holdKind({ hold: "busy" })).toBe("busy");
 		expect(holdKind({})).toBeUndefined();
+	});
+
+	test("the hold field wins over the legacy flag", () => {
+		expect(holdKind({ hold: "busy", held: true })).toBe("busy");
+		expect(holdKind({ hold: "held", held: true })).toBe("held");
+	});
+
+	test("an unrecognized hold reads as no hold, never a long one", () => {
+		expect(holdKind({ hold: "bogus" })).toBeUndefined();
+		expect(holdKind({ hold: 1 })).toBeUndefined();
+		expect(holdKind({ hold: "bogus", held: true })).toBe("held");
 	});
 
 	test("the inbox flags name the wait", () => {

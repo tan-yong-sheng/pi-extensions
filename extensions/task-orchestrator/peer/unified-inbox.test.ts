@@ -250,6 +250,25 @@ describe("unified inbox facade", () => {
 		expect(text).toContain("[relevant]");
 	});
 
+	test("a busy-held pending row says it waits for the turn to end", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-busy", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "busy note", text: "busy note body", createdAt: 1_700_000_000_000, held: false, busy: true },
+					{ messageId: "m-held", from: { name: "gamma", ref: "fedcba", instanceId: "inst-gamma" }, summary: "held note", text: "held note body", createdAt: 1_700_000_000_001, held: true, busy: false },
+				],
+				count: 2,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("(queued: receiver busy, delivers when its turn ends)");
+		expect(text).toContain("(held: latched, delivers on next turn or peer action=resume)");
+		// A held or busy row shows its full text under the summary line.
+		expect(text).toContain("busy note body");
+		expect(text).toContain("held note body");
+	});
+
 	test("formatOutboxRows carries target, status, attempts and last error", () => {
 		expect(formatOutboxRows(outboxRows([row()]))).toBe("peer  beta  pending  attempts=2  busy: peer is running");
 	});

@@ -8,7 +8,7 @@
 // this file pushes ~90 lines of policy back into index.ts, which the
 // file-token gate refuses to grow — the policy would become untested.
 //
-// Pi 1.7.0 delivers a queued custom message through the agent-core steering
+// Pi 1.7.0 delivers a queued custom message through the agent-core follow-up
 // queue, and `pi.sendMessage` resolving only means the message entered a
 // queue, not that it reached the transcript. The queue itself is
 // unobservable: Escape/dequeue destroys it (restoreQueuedMessagesToEditor →
@@ -70,7 +70,10 @@ export interface PeerMessageDetails {
 
 export type PeerMessageSend = (
 	message: InboundCustomMessage,
-	options: { triggerTurn: boolean; deliverAs: "steer" },
+	// followUp, not steer: a peer message must land at a turn boundary. If a
+	// turn starts while the frame sits in the batch window, followUp queues
+	// it for the end of that turn instead of interrupting it mid-turn.
+	options: { triggerTurn: boolean; deliverAs: "followUp" },
 	// pi.sendMessage returns void in Pi 1.7.0; awaiting it is still correct.
 ) => unknown;
 
@@ -83,7 +86,7 @@ export interface InboundPeerDelivery {
 	hasWork(): boolean;
 	/** Confirm delivered records and re-inject ledger records this process
 	 * never queued. Records this process queued are never re-injected: the
-	 * steering queue is unobservable, so the queue copy may have survived
+	 * follow-up queue is unobservable, so the queue copy may have survived
 	 * an abort and a re-inject would duplicate it. The transcript is read
 	 * through the provider, and only when a record can still be confirmed:
 	 * scanning every session entry is not free. */
@@ -179,7 +182,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 	// was loaded from the ledger file: the process that queued it is gone,
 	// so no queue copy of it survives and it has to be sent again. A record
 	// in this set still has its queue copy, so a normal settle leaves it
-	// alone (the steer is pending for the next run).
+	// alone (the message is pending for a later run).
 	const queuedHere = new Set<string>();
 	// Sends per message id that are running or have succeeded. A record is
 	// only removed when its send failed AND no other send for the same id
@@ -200,7 +203,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 	function submit(details: PeerMessageDetails): Promise<void> {
 		const message = peerMessageCustom(details, opts.authority);
 		// The record is written before the send: if the process exits after
-		// the steering queue accepted the message but before the record
+		// the follow-up queue accepted the message but before the record
 		// existed, the sender held a "queued" receipt and a later
 		// clearQueue() would lose the message with nothing to reconcile.
 		// A failed write is fatal here: sending without a durable record
@@ -268,7 +271,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 		message: InboundCustomMessage,
 	): Promise<void> {
 		try {
-			await opts.send(message, { triggerTurn: true, deliverAs: "steer" });
+			await opts.send(message, { triggerTurn: true, deliverAs: "followUp" });
 		} catch (error) {
 			// This catch only fires for a synchronous throw: pi's
 			// sendMessage swallows async failures (see the header
@@ -395,7 +398,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 				return;
 			}
 			// A record this process queued keeps its marker on every settle,
-			// aborted or not: the steering queue is unobservable, so its
+			// aborted or not: the follow-up queue is unobservable, so its
 			// queue copy may have survived the abort and re-injecting would
 			// duplicate it. Only a record loaded from the ledger file — a
 			// fresh process after /reload — has no queue copy and is
@@ -437,7 +440,7 @@ export function createInboundPeerDelivery(opts: InboundPeerOptions): InboundPeer
 							display: record.display,
 							details: record.details,
 						},
-						{ triggerTurn: true, deliverAs: "steer" },
+						{ triggerTurn: true, deliverAs: "followUp" },
 					);
 					queuedHere.add(record.messageId);
 				} catch (error) {
