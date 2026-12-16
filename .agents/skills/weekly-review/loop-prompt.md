@@ -50,8 +50,12 @@ model asked for and a shorter delay fires the pass more often than
 weekly.
 
 Stop condition: if this pass found no open issue or pull request that
-needs work, and no item from an earlier pass is still waiting, do no
-work and end the turn. Do not invent tasks to fill the pass. A
-fixed-interval loop keeps firing until the user ends it with
-`/loop stop`, so when passes keep finding nothing, say so in the reply
-and let the user decide whether to stop the loop.
+needs work, no item from an earlier pass is still waiting, and there are
+no merged commits since `<!-- reviewed-through: -->` in `LESSONS.md` to
+capture, do no work and end the turn. Do not invent tasks to fill the
+pass. A merged commit with no lesson captured yet is still work: run
+the lesson capture before stopping, because a pass that skips it leaves
+the lesson queue behind the cursor. A fixed-interval loop keeps firing
+until the user ends it with `/loop stop`, so when passes keep finding
+nothing, say so in the reply and let the user decide whether to stop
+the loop.
