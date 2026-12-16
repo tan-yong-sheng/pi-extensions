@@ -726,7 +726,6 @@ export function createPeerService(opts: {
 		now: number,
 	): ReceiptStatus {
 		const row = { key, sender, frame, details, createdAt: now, attempts: 0, hold: kind } as const;
-		const bytes = pendingRowBytes(row);
 		// The queue is shared, so one sender must not be able to fill it.
 		const fromSender = pending.filter((entry) => entry.sender.instanceId === sender.instanceId).length;
 		if (pending.length >= MAX_PENDING || fromSender >= MAX_PENDING_PER_SENDER) {
@@ -736,7 +735,10 @@ export function createPeerService(opts: {
 		}
 		// The queue is rewritten whole on every arrival, so the total bytes
 		// bound that cost. A row that does not fit is refused rather than
-		// admitted: the sender already has a retry path (queue_full).
+		// admitted: the sender already has a retry path (queue_full). The
+		// size is computed after the count checks so a refused row is not
+		// serialized for nothing.
+		const bytes = pendingRowBytes(row);
 		if (pendingBytes() + bytes > MAX_PENDING_BYTES) {
 			ledger.set(key, "queue_full", now);
 			recordInbound(sender, frame, details, "queue_full", now);

@@ -384,6 +384,28 @@ describe("inbox", () => {
 		expect(again.admitted).toBe(true);
 	});
 
+	test("release clears the dedup record but does not refund the rate token", () => {
+		const policy = createAdmissionPolicy();
+		// Spend 29 of the 30 burst tokens, committing each message.
+		for (let index = 0; index < 29; index += 1) {
+			const admission = policy.admit(sender, frame(`m${index}`, `body ${index}`), 1000);
+			expect(admission.admitted).toBe(true);
+			if (admission.admitted) admission.commit();
+		}
+		// The next frame spends the last token, then is released because the
+		// receiver refused it retryably (a full queue). Its dedup record goes
+		// away, but the token it cost stays spent.
+		const refused = policy.admit(sender, frame("retry", "retry body"), 1000);
+		expect(refused.admitted).toBe(true);
+		if (refused.admitted) {
+			refused.commit();
+			refused.release?.();
+		}
+		const retry = policy.admit(sender, frame("retry", "retry body"), 1000);
+		expect(retry.admitted).toBe(false);
+		if (!retry.admitted) expect(retry.reason).toBe("rate_limited");
+	});
+
 	test("status ledger keeps queued rows and evicts settled ones", () => {
 		const ledger = createStatusLedger();
 		ledger.set("s:m1", "queued", 1000);

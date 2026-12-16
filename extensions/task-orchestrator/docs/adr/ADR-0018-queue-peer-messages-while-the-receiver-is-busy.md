@@ -69,7 +69,9 @@ receiver as a steer mid-turn.**
    the message in its dedup window. The admission policy exposes a
    `release` that removes the dedup record again; without it the sender's
    durable retry (which carries the same `messageId`) would be refused as
-   a duplicate and the message would be lost instead of retried.
+   a duplicate and the message would be lost instead of retried. The
+   rate token stays spent: a refused frame still cost the receiver a
+   parse, and refunding it would let a sender bypass the rate limit.
 6. `agent_settled` sets the phase to `"idle"` and then flushes, so a
    queued row lands at the turn boundary. `agent_start` sets the phase to
    `"busy"`. `flushPending()` stays serialized through `flushChain`, so

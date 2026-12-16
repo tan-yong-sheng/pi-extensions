@@ -206,7 +206,8 @@ export type Admission =
 			 * refuses a message for a reason the sender retries on (a full
 			 * queue) must not leave the messageId in the dedup window: the
 			 * sender's durable retry would then be refused as a duplicate
-			 * and the message would be lost instead of retried. */
+			 * and the message would be lost instead of retried. The rate
+			 * token stays spent; `rollback` is the only refund path. */
 			release?: () => void;
 	  };
 
