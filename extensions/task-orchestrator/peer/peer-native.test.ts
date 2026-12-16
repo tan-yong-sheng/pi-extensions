@@ -15,6 +15,7 @@ import {
 	MAX_FRAME_BYTES,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	BUSY_HOLD_TTL_MS,
 	codePointLength,
 	encodeFrame,
 	frameReader,
@@ -1222,6 +1223,18 @@ describe("peer service end to end", () => {
 		expect(b.inbox().pending.rows[0]?.busy).toBe(true);
 		await b.stop();
 
+		// Age the persisted row past the busy TTL. A restart re-anchors the
+		// TTL to the new service's start, so a clock anchored to createdAt
+		// would drop the row here; the row must survive.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
 		// A restart mid-turn reloads the row from disk. Its busy TTL
 		// anchors to the new service's start, so the wait during the
 		// restart does not count against it.
@@ -1243,5 +1256,76 @@ describe("peer service end to end", () => {
 		await b2.flushPending();
 		expect(received).toHaveLength(1);
 		expect(received[0].text).toBe("busy mail");
+	});
+
+	test("a later turn does not restart a busy row's TTL clock", async () => {
+		const dir = tempDir("peer-e2e-busy-release-once-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "wait for me" });
+		expect(receipt.status).toBe("queued");
+		b.setPhase("idle");
+
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const first = (JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] }).rows[0]?.releaseAt;
+		expect(typeof first).toBe("number");
+
+		// A later turn must leave the stamp alone, so the row expires one
+		// hour after the turn it actually waited on.
+		b.setPhase("busy");
+		b.setPhase("idle");
+		const second = (JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] }).rows[0]?.releaseAt;
+		expect(second).toBe(first);
+	});
+
+	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {
+		const dir = tempDir("peer-e2e-busy-expired-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "stale busy mail" });
+		expect(receipt.status).toBe("queued");
+		await b.stop();
+
+		// The turn the row waited on ended, and the wait ran past the busy
+		// TTL before this restart: the row must not be reloaded.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		const stale = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		stored.rows[0]!.createdAt = stale - 1000;
+		stored.rows[0]!.releaseAt = stale;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(0);
 	});
 });

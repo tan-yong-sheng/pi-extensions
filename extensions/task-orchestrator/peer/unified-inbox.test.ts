@@ -264,9 +264,31 @@ describe("unified inbox facade", () => {
 		);
 		expect(text).toContain("(queued: receiver busy, delivers when its turn ends)");
 		expect(text).toContain("(held: latched, delivers on next turn or peer action=resume)");
+		// Each explanation is attached to its own row, not just present
+		// somewhere in the output.
+		const lines = text.split("\n");
+		const busyLine = lines.find((line) => line.includes("busy note"));
+		const heldLine = lines.find((line) => line.includes("held note"));
+		expect(busyLine).toContain("(queued: receiver busy, delivers when its turn ends)");
+		expect(heldLine).toContain("(held: latched, delivers on next turn or peer action=resume)");
 		// A held or busy row shows its full text under the summary line.
 		expect(text).toContain("busy note body");
 		expect(text).toContain("held note body");
+	});
+
+	test("a held or busy row's text is stripped of terminal escapes", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-ansi", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "ansi note", text: "\u001b[31mred\u001b[0m\u001b]8;;http://evil\u001b\\click\u001b]8;;\u001b\\", createdAt: 1_700_000_000_000, held: false, busy: true },
+				],
+				count: 1,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("redclick");
+		expect(text).not.toContain("\u001b");
 	});
 
 	test("formatOutboxRows carries target, status, attempts and last error", () => {

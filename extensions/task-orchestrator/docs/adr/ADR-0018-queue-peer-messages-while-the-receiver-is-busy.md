@@ -61,12 +61,14 @@ receiver as a steer mid-turn.**
    flushes never overlap; a flush that starts during a turn submits only
    the rows the per-row gate releases.
 5. A busy row's TTL is measured from the end of the turn it waited on,
-   not from arrival: `BUSY_HOLD_TTL_MS` (1 h) starts at the busy→idle
-   transition (`busyEndedAt`), and a row restored from disk anchors to
-   the service start, so a restart is itself a delivery opportunity. A
-   row cannot expire while its turn is still running. While the service
-   is stopped, a busy-held row is treated as latch-held — the latch
-   supersedes the busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
+   not from arrival: `BUSY_HOLD_TTL_MS` (1 h) starts at the first
+   busy→idle transition after the row arrived, stamped once on the row
+   itself (`releaseAt`), so a later turn cannot restart its clock. A row
+   restored from disk without a stamp anchors to the service start, so a
+   restart is itself a delivery opportunity. A row cannot expire while
+   its turn is still running. While the inbound latch is on (`stopped`),
+   a busy-held row is treated as latch-held — the latch supersedes the
+   busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
 6. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
    of `"steer"`. While the receiver is streaming, the SDK queues the
    message on the agent's follow-up queue, which is drained only when the

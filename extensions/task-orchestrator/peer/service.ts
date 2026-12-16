@@ -208,6 +208,10 @@ type PendingRow = {
 	 * mid-turn one. A row with a hold survives far longer than a plain
 	 * queued row: the receiver may come back hours later. */
 	hold?: PendingHold;
+	/** When the busy turn a "busy" row waited on ended. Stamped once, on
+	 * the first busy->idle transition after the row arrived, so a later
+	 * turn does not restart its TTL. Absent on a plain or held row. */
+	releaseAt?: number;
 };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
@@ -263,6 +267,9 @@ function validQueuedRow(row: unknown): row is PendingRow {
 	// encodeFrame counts the trailing LF, so the JSON alone must leave one
 	// byte of headroom under MAX_FRAME_BYTES.
 	if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) return false;
+	// A release stamp, when present, must be a real timestamp; anything else
+	// would make the expiry arithmetic NaN and never expire the row.
+	if (r.releaseAt !== undefined && (typeof r.releaseAt !== "number" || !Number.isFinite(r.releaseAt))) return false;
 	return true;
 }
 
@@ -387,12 +394,12 @@ export function createPeerService(opts: {
 		}
 	}
 
-	function persistPending() {
+	function persistPending(): boolean {
 		try {
 			if (pending.length === 0) {
 				rmSync(pendingFile, { force: true });
 				ensurePendingDirMode();
-				return;
+				return true;
 			}
 			mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
 			ensurePendingDirMode();
@@ -406,9 +413,20 @@ export function createPeerService(opts: {
 				// drop the persist and lose the queued rows.
 			}
 			renameSync(tmp, pendingFile);
+			return true;
 		} catch {
-			// Best-effort: the in-memory queue still works without it.
+			return false;
 		}
+	}
+
+	/** Push a row and persist it. A row that cannot be written is rolled
+	 * back: the "queued" receipt promises the message survives a restart,
+	 * so a failed write is a retryable queue_full, not a silent loss. */
+	function pushPending(row: PendingRow): boolean {
+		pending.push(row);
+		if (persistPending()) return true;
+		pending.pop();
+		return false;
 	}
 
 	function loadPending() {
@@ -453,11 +471,13 @@ export function createPeerService(opts: {
 				if (!validQueuedRow(row)) continue;
 				const r = row;
 				// A held row waited on the latch and a busy row waited on a
-				// turn, so both keep the long TTL. A restored busy row's wait
-				// ended no later than this service's start, so anchor its TTL
-				// there: a restart is itself a delivery opportunity.
+				// turn, so both keep the long TTL. A busy row whose turn end
+				// was recorded keeps that anchor; one restored without a stamp
+				// waited no later than this service's start, so anchor there:
+				// a restart is itself a delivery opportunity.
 				const kind = holdKind(r);
-				const anchor = kind === "busy" ? Math.max(r.createdAt, busyEndedAt) : r.createdAt;
+				const releaseAt = typeof r.releaseAt === "number" ? r.releaseAt : undefined;
+				const anchor = kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : r.createdAt;
 				if (now - anchor > holdTtl(kind)) continue;
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				pending.push({
@@ -468,6 +488,7 @@ export function createPeerService(opts: {
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
 					...holdField(kind),
+					...(kind === "busy" && releaseAt !== undefined ? { releaseAt } : {}),
 				});
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -485,12 +506,10 @@ export function createPeerService(opts: {
 	let current: Peer | null = null;
 	const published = createPublishedReg((id) => registry.readPeer(id));
 	let phase: "idle" | "busy" = "idle";
-	// End of the most recent busy phase. A busy-held row's TTL is measured
-	// from here, not from arrival: the turn it waited on may run far longer
-	// than the TTL, and the wait is not the row's fault. Initialized to now
-	// so a busy row restored from disk gets a fresh window: the restart is
-	// itself a delivery opportunity.
-	let busyEndedAt = Date.now();
+	// Service start. A busy row restored from disk without a recorded
+	// turn-end stamp gets a fresh window from here: the restart is itself a
+	// delivery opportunity.
+	const startedAt = Date.now();
 	const publication = createPublication({ registry, cwd: opts.session.cwd, publish });
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
@@ -655,7 +674,12 @@ export function createPeerService(opts: {
 			return "queue_full";
 		}
 		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, hold: kind });
-		persistPending();
+		if (!persistPending()) {
+			pending.pop();
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
 		return "queued";
@@ -701,8 +725,11 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0 });
-		persistPending();
+		if (!pushPending({ key, sender, frame, details, createdAt: now, attempts: 0 })) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
 		return "queued";
@@ -715,14 +742,15 @@ export function createPeerService(opts: {
 		return stopped && kind === "busy" ? "held" : kind;
 	}
 
-	// Expiry anchor for a row: a busy-held row's clock starts when its turn
-	// ended (or at service start for a row restored from disk), not when it
-	// arrived. While the phase is still busy its TTL has not started, so it
-	// cannot expire mid-turn.
+	// Expiry anchor for a row: a busy-held row's clock starts when the turn
+	// it waited on ended (stamped once per row), or at service start for a
+	// row restored from disk without a stamp, not when it arrived. While
+	// the phase is still busy its TTL has not started, so it cannot expire
+	// mid-turn.
 	function pendingRowExpired(row: PendingRow, now: number): boolean {
 		const kind = effectiveHoldKind(row);
 		if (kind === "busy" && phase === "busy") return false;
-		const anchor = kind === "busy" ? Math.max(row.createdAt, busyEndedAt) : row.createdAt;
+		const anchor = kind === "busy" ? Math.max(row.createdAt, row.releaseAt ?? startedAt) : row.createdAt;
 		return now - anchor > holdTtl(kind);
 	}
 
@@ -1026,9 +1054,20 @@ export function createPeerService(opts: {
 		registry,
 		setPhase(next, status) {
 			const changed = phase !== next;
-			// The turn is over: busy-held rows' TTL now runs from this
-			// boundary, not from when they arrived mid-turn.
-			if (changed && phase === "busy" && next === "idle") busyEndedAt = Date.now();
+			// The turn is over: stamp every busy-held row that has not been
+			// stamped yet, so its TTL runs from the turn it waited on and a
+			// later turn cannot restart that clock.
+			if (changed && phase === "busy" && next === "idle") {
+				const now = Date.now();
+				let stamped = false;
+				for (const row of pending) {
+					if (row.hold === "busy" && row.releaseAt === undefined) {
+						row.releaseAt = now;
+						stamped = true;
+					}
+				}
+				if (stamped) persistPending();
+			}
 			phase = next;
 			publish({ status: next });
 			// Tell live peers we went idle so their presence updates without
