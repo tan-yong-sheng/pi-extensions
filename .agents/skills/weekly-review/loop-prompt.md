@@ -37,8 +37,9 @@ waiting for the owner; do not merge it yourself. The merge guard refuses
 the merge command for such a PR without a recorded human approval, so a
 missing approval is a refusal, not a merge.
 
-This loop is weekly. Re-arm it with the fixed-interval form
-`/loop 7d <this prompt>`. Do not run it self-paced. The old reason for
+This loop is weekly. It is armed once with the fixed-interval form
+`/loop 7d <this prompt>` and then fires on its own; the agent cannot
+re-arm or stop it. Do not run it self-paced. The old reason for
 that rule is stale: a self-paced re-arm goes through `schedule_wakeup`,
 whose delay is clamped to 60-2073600 seconds (24 days), so a week
 (604800 seconds) is within reach and the delay itself is not the
@@ -49,8 +50,8 @@ model asked for and a shorter delay fires the pass more often than
 weekly.
 
 Stop condition: if this pass found no open issue or pull request that
-needs work, and no item from an earlier pass is still waiting, then do
-not re-arm the loop. Say that there is nothing to do and stop. A loop
-that re-arms with nothing to do produces no new evidence and only burns
-turns. Re-arm only after a pass that found work, with
-`/loop 7d <this prompt>`.
+needs work, and no item from an earlier pass is still waiting, do no
+work and end the turn. Do not invent tasks to fill the pass. A
+fixed-interval loop keeps firing until the user ends it with
+`/loop stop`, so when passes keep finding nothing, say so in the reply
+and let the user decide whether to stop the loop.
