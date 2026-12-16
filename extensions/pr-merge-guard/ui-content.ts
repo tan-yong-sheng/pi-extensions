@@ -144,10 +144,11 @@ async function fetchBlobTexts(
 /**
  * Classify executable-source paths by content: a file that imports the TUI
  * library or installs a rendered component is a surface. The current side of
- * a rename is read at the head; the previous side at the base. A file deleted
- * at the head is retried at the base, and a file that cannot be read at all
- * counts as a surface, because an unreadable file cannot be shown to be
- * non-rendered.
+ * a rename is read at the head; the previous side at the base. A modified
+ * file is read at both commits, because a change that removes the last
+ * renderer marker still changes what is rendered. A file deleted at the head
+ * is retried at the base, and a file that cannot be read at all counts as a
+ * surface, because an unreadable file cannot be shown to be non-rendered.
  */
 export async function contentSurfacePaths(
   owner: string,
@@ -157,6 +158,7 @@ export async function contentSurfacePaths(
   current: readonly string[],
   previous: readonly string[],
   deleted: readonly string[],
+  modified: readonly string[],
   runGh: GhRunner,
 ): Promise<{ paths: string[] } | { error: string }> {
   const reads: BlobRead[] = [];
@@ -166,11 +168,17 @@ export async function contentSurfacePaths(
     }
     for (const path of current) reads.push({ path, ref: headOid });
   }
-  if (previous.length > 0) {
+  // The base side of the change: the old path of a rename, and the old
+  // content of a modified file. A modification that drops the last renderer
+  // marker still changes what the user sees, so the old content decides
+  // whether the file was a surface at all.
+  const basePaths = new Set<string>(previous);
+  for (const path of modified) basePaths.add(path);
+  if (basePaths.size > 0) {
     if (!baseOid) {
-      return { error: "could not read the PR base commit, so the previous side of a rename cannot be classified" };
+      return { error: "could not read the PR base commit, so the previous side of a change cannot be classified" };
     }
-    for (const path of previous) reads.push({ path, ref: baseOid });
+    for (const path of basePaths) reads.push({ path, ref: baseOid });
   }
   if (reads.length > MAX_BLOB_READS) {
     // Too many executable-source files to read within a bounded check. The
@@ -201,7 +209,13 @@ export async function contentSurfacePaths(
   });
 
   if (missing.length > 0) {
-    if (!baseOid) {
+    // The retries are reads too, so they count against the same bound. A
+    // PR whose deletions would push the check past it is treated as a
+    // surface without the retry: the read stays within the advertised
+    // bound and the verdict stays on the safe side.
+    if (reads.length + missing.length > MAX_BLOB_READS) {
+      for (const entry of missing) surfaces.add(entry.path);
+    } else if (!baseOid) {
       // A deletion whose old content cannot be read cannot be shown to be
       // non-rendered.
       for (const entry of missing) surfaces.add(entry.path);

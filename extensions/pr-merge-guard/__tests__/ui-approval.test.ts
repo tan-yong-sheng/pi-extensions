@@ -169,6 +169,7 @@ describe("fetchPrFiles", () => {
       files: ["extensions/task-orchestrator/ui/message-section.ts", "extensions/task-orchestrator/peer/service.ts"],
       previousFiles: [],
       deletedFiles: [],
+      modifiedFiles: [],
       baseOid: null,
     });
     const bare: GhRunner = async () => ghOk(JSON.stringify([{ filename: "a/ui/x.ts" }]));
@@ -176,6 +177,7 @@ describe("fetchPrFiles", () => {
       files: ["a/ui/x.ts"],
       previousFiles: [],
       deletedFiles: [],
+      modifiedFiles: [],
       baseOid: null,
     });
   });
@@ -195,6 +197,7 @@ describe("fetchPrFiles", () => {
       files: ["a/b.ts"],
       previousFiles: [],
       deletedFiles: ["a/b.ts"],
+      modifiedFiles: [],
       baseOid: null,
     });
   });
@@ -219,7 +222,7 @@ describe("fetchPrFiles", () => {
     const runner: GhRunner = async () =>
       ghOk(JSON.stringify([[{ filename: "a/peer/service.ts" }], [{ filename: "a/ui/x.ts" }]]));
     const result = await fetchPrFiles("o", "r", 1, withMeta(2, runner));
-    expect(result).toEqual({ files: ["a/peer/service.ts", "a/ui/x.ts"], previousFiles: [], deletedFiles: [], baseOid: null });
+    expect(result).toEqual({ files: ["a/peer/service.ts", "a/ui/x.ts"], previousFiles: [], deletedFiles: [], modifiedFiles: [], baseOid: null });
   });
 
   it("fails closed when the file list is shorter than the changed-file count", async () => {

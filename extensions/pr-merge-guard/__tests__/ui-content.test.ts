@@ -254,6 +254,35 @@ describe("checkUiSurfaceApproval", () => {
     expect(reads).toBe(0);
   });
 
+  it("keeps the deletion retry inside the advertised read bound", async () => {
+    // Every deleted file costs a head read and a base retry, so a PR whose
+    // deletions would push the check past the bound is treated as a surface
+    // without the retry.
+    const deleted = JSON.stringify([
+      Array.from({ length: 150 }, (_, i) => ({ filename: `lib/del-${i}.ts`, status: "removed" })),
+    ]);
+    let reads = 0;
+    let baseReads = 0;
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(deleted);
+      if (joined.includes("object(expression:")) {
+        // Count the blobs, not the calls: the reads are batched.
+        reads += (joined.match(/object\(expression:/g) ?? []).length;
+        if (joined.includes("base1:")) baseReads += (joined.match(/object\(expression:/g) ?? []).length;
+        return ghOk(blobJson(null));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(150, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+    // The head reads happened; the base retries did not, because the
+    // retries would have taken the check past its bound.
+    expect(reads).toBe(150);
+    expect(baseReads).toBe(0);
+  });
+
   it("marks a failed content read as a lookup error, not a missing approval", async () => {
     const runner: GhRunner = async (args) => {
       const joined = args.join(" ");
@@ -339,5 +368,48 @@ describe("checkUiSurfaceApproval", () => {
     );
     expect(result.allow).toBe(true);
     expect(result.uiSurface).toBe(false);
+  });
+
+  it("classifies a modified file by its base content too", async () => {
+    // The head has no renderer marker, but the base had one: the change
+    // removes a rendered surface, so it still needs a human.
+    const modified = JSON.stringify([[{ filename: "lib/renderer.ts", status: "modified" }]]);
+    const seen: string[] = [];
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(modified);
+      if (joined.includes("object(expression:")) {
+        if (joined.includes('"base1:lib/renderer.ts"')) {
+          seen.push("base1:lib/renderer.ts");
+          return ghOk(blobJson("ctx.ui.setStatus(\"x\");\n"));
+        }
+        seen.push("head");
+        return ghOk(blobJson("export const plain = 1;\n"));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.paths).toContain("lib/renderer.ts");
+    expect(seen).toContain("base1:lib/renderer.ts");
+  });
+
+  it("does not read the base of an added file", async () => {
+    // An added file has no base blob: reading one would be a lookup error.
+    const added = JSON.stringify([[{ filename: "lib/added.ts", status: "added" }]]);
+    const seen: string[] = [];
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(added);
+      if (joined.includes("object(expression:")) {
+        seen.push(joined);
+        return ghOk(blobJson("export const plain = 1;\n"));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
+    expect(result.allow).toBe(true);
+    expect(result.uiSurface).toBe(false);
+    expect(seen.some((entry) => entry.includes("base1:"))).toBe(false);
   });
 });

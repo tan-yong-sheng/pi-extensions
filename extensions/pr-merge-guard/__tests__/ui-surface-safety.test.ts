@@ -62,6 +62,20 @@ describe("UI-surface classification fails closed", () => {
     expect(isUiSurfacePath("Dockerfile")).toBe(false);
   });
 
+  it("keeps a known config dotfile safe", () => {
+    expect(isUiSurfacePath(".gitignore")).toBe(false);
+    expect(isUiSurfacePath(".prettierrc")).toBe(false);
+    expect(isUiSurfacePath(".editorconfig")).toBe(false);
+  });
+
+  it("treats an unknown dotfile as a surface", () => {
+    // A dotfile is a config file by convention, not by guarantee: a file
+    // named `.html` or `.svg` would render.
+    expect(isUiSurfacePath(".html")).toBe(true);
+    expect(isUiSurfacePath(".svg")).toBe(true);
+    expect(isUiSurfacePath(".style")).toBe(true);
+  });
+
   it("treats a sourcemap as safe whatever the file it maps", () => {
     // The extension is the final suffix: `app.tsx.map` is `.map`, not `.tsx`.
     expect(isUiSurfacePath("dist/app.js.map")).toBe(false);

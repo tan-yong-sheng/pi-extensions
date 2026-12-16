@@ -138,6 +138,42 @@ const SAFE_EXTENSIONLESS = new Set([
   "procfile",
 ]);
 
+/**
+ * Dotfiles that are known to carry no rendered surface. A dotfile is a
+ * config file by convention, but the convention is not a guarantee: a file
+ * named `.html` or `.svg` would render, so only an explicit list of
+ * config names is exempt. Anything else is a surface, which is the safe
+ * side of the rule.
+ */
+const SAFE_DOTFILES = new Set([
+  ".gitignore",
+  ".gitattributes",
+  ".gitmodules",
+  ".editorconfig",
+  ".prettierrc",
+  ".prettierignore",
+  ".eslintrc",
+  ".eslintignore",
+  ".eslintrc.json",
+  ".eslintrc.js",
+  ".eslintrc.cjs",
+  ".eslintrc.yml",
+  ".eslintrc.yaml",
+  ".npmrc",
+  ".nvmrc",
+  ".node-version",
+  ".nvmrc",
+  ".bashrc",
+  ".bash_profile",
+  ".zshrc",
+  ".profile",
+  ".env",
+  ".env.example",
+  ".dockerignore",
+  ".npmignore",
+  ".gitleaks.toml",
+]);
+
 /** Path prefixes whose HTML is a document spec, not a shipped surface. */
 const DOC_PREFIXES = ["docs/", "doc/", "specs/"];
 
@@ -196,8 +232,10 @@ export function isUiSurfacePath(path: string): boolean {
 	if (ext !== "") return !SAFE_EXTENSIONS.has(ext);
 
 	// No extension: a dotfile (`.gitignore`, `.prettierrc`) is a config file,
-	// and only a known-safe name is not a surface.
-	if (file.startsWith(".")) return false;
+	// and only a known-safe name is not a surface. A dotfile with a name
+	// outside the list (`.html`, `.svg`) would render, so it stays a
+	// surface.
+	if (file.startsWith(".")) return !SAFE_DOTFILES.has(file.toLowerCase());
 	return !SAFE_EXTENSIONLESS.has(file.toLowerCase());
 }
 

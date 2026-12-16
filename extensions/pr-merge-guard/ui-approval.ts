@@ -111,7 +111,7 @@ export async function fetchPrFiles(
   number: number,
   runGh: GhRunner,
 ): Promise<
-  { files: string[]; previousFiles: string[]; deletedFiles: string[]; baseOid: string | null } | { error: string }
+  { files: string[]; previousFiles: string[]; deletedFiles: string[]; modifiedFiles: string[]; baseOid: string | null } | { error: string }
 > {
   // The changed-file count comes first: the files endpoint is capped, so the
   // list can be short of the real set and we need the count to notice.
@@ -152,6 +152,10 @@ export async function fetchPrFiles(
   // while any other file missing at the head is a read failure, not a
   // deletion, and must not be classified from its old contents.
   const deletedFiles: string[] = [];
+  // Files the PR modifies. Their old content decides whether they were a
+  // rendered surface at all: a change that drops the last renderer marker
+  // still changes what the user sees, so the base side is read too.
+  const modifiedFiles: string[] = [];
   // `--slurp` returns one array of pages; a runner that answers with a bare
   // page array is handled too. A malformed group or entry is a lookup error,
   // never an empty file list: treating it as "no UI files" would let a UI
@@ -166,8 +170,10 @@ export async function fetchPrFiles(
       }
       files.push(path);
       const entryStatus = (entry as { status?: unknown }).status;
-      if (typeof entryStatus === "string" && entryStatus.toLowerCase() === "removed") {
-        deletedFiles.push(path);
+      if (typeof entryStatus === "string") {
+        const status = entryStatus.toLowerCase();
+        if (status === "removed") deletedFiles.push(path);
+        else if (status === "modified") modifiedFiles.push(path);
       }
       const previous = (entry as { previous_filename?: unknown }).previous_filename;
       if (typeof previous === "string") {
@@ -196,7 +202,7 @@ export async function fetchPrFiles(
         `the list is incomplete, so the UI-surface policy cannot be verified`,
     };
   }
-  return { files, previousFiles, deletedFiles, baseOid: count.baseOid };
+  return { files, previousFiles, deletedFiles, modifiedFiles, baseOid: count.baseOid };
 }
 
 /**
@@ -419,7 +425,13 @@ export async function checkUiSurfaceApproval(
   const previousContent = fetched.previousFiles.filter(
     (path) => isExecutableSourcePath(path) && !isUiSurfacePath(path),
   );
-  if (currentContent.length > 0 || previousContent.length > 0) {
+  // A modified file is classified at both commits: dropping the last
+  // renderer marker changes what the user sees, so the old content decides
+  // whether the file was a surface.
+  const modifiedContent = fetched.modifiedFiles.filter(
+    (path) => isExecutableSourcePath(path) && !isUiSurfacePath(path),
+  );
+  if (currentContent.length > 0 || previousContent.length > 0 || modifiedContent.length > 0) {
     const content = await contentSurfacePaths(
       owner,
       repo,
@@ -428,6 +440,7 @@ export async function checkUiSurfaceApproval(
       currentContent,
       previousContent,
       fetched.deletedFiles,
+      modifiedContent,
       runGh,
     );
     if ("error" in content) {
