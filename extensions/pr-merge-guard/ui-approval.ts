@@ -35,6 +35,12 @@ const HUMAN_ASSOCIATIONS = new Set(["OWNER", "MEMBER"]);
 const REVIEWS_PAGE = 100;
 const REVIEWS_MAX_PAGES = 10;
 
+/** The GitHub changed-file endpoint returns at most 3000 files. */
+const FILES_MAX = 3000;
+
+/** How much of one path is shown in an agent-visible message. */
+const PATH_DISPLAY_MAX = 120;
+
 /** One review, as the guard reads it. */
 interface ReviewNode {
   state?: string | null;
@@ -52,6 +58,38 @@ const APPROVAL_QUERY =
   "pageInfo{hasNextPage endCursor}}" +
   "}}}";
 
+/**
+ * How many files the pull request changes, read from the PR itself.
+ *
+ * The changed-file endpoint returns at most 3000 entries, so a list without
+ * a count cannot be shown to be complete. A failed or unusable count is an
+ * error: the caller then treats the file list as unverified.
+ */
+export async function fetchPrChangedFileCount(
+  owner: string,
+  repo: string,
+  number: number,
+  runGh: GhRunner,
+): Promise<{ changedFiles: number } | { error: string }> {
+  const res = await runGh(["api", `repos/${owner}/${repo}/pulls/${number}`], undefined);
+  if (!res.ok) {
+    return { error: `gh api failed: ${(res.stderr || res.stdout || `exit ${res.code}`).trim().slice(0, 300)}` };
+  }
+  let parsed: { changed_files?: unknown };
+  try {
+    parsed = JSON.parse(res.stdout) as { changed_files?: unknown };
+  } catch {
+    return { error: "gh api returned non-JSON output for the changed-file count" };
+  }
+  if (typeof parsed?.changed_files !== "number" || !Number.isInteger(parsed.changed_files)) {
+    return { error: "gh api returned no usable changed_files count" };
+  }
+  if (parsed.changed_files <= 0) {
+    return { error: "gh api reported no changed files" };
+  }
+  return { changedFiles: parsed.changed_files };
+}
+
 /** The changed files of a pull request, across every page. */
 export async function fetchPrFiles(
   owner: string,
@@ -59,6 +97,19 @@ export async function fetchPrFiles(
   number: number,
   runGh: GhRunner,
 ): Promise<{ files: string[] } | { error: string }> {
+  // The changed-file count comes first: the files endpoint is capped, so the
+  // list can be short of the real set and we need the count to notice.
+  const count = await fetchPrChangedFileCount(owner, repo, number, runGh);
+  if ("error" in count) return { error: count.error };
+  const changedFiles = count.changedFiles;
+  if (changedFiles > FILES_MAX) {
+    return {
+      error:
+        `the PR changes ${changedFiles} files, more than the ${FILES_MAX} the changed-file endpoint returns; ` +
+        `the UI-surface policy cannot be verified on a truncated list`,
+    };
+  }
+
   const res = await runGh(
     ["api", `repos/${owner}/${repo}/pulls/${number}/files`, "--paginate", "--slurp"],
     undefined,
@@ -97,7 +148,34 @@ export async function fetchPrFiles(
   if (files.length === 0) {
     return { error: "gh api returned no changed files" };
   }
+  // The files endpoint caps at 3000 entries, and a truncated list would let
+  // a UI change hide behind the cap. Compare against the count the PR
+  // reports: a short list is an incomplete read, so fail closed.
+  if (files.length < changedFiles) {
+    return {
+      error:
+        `gh api returned ${files.length} changed files but the PR reports ${changedFiles}; ` +
+        `the list is incomplete, so the UI-surface policy cannot be verified`,
+    };
+  }
   return { files };
+}
+
+/**
+ * Render one attacker-controlled path safely for an agent-visible message.
+ *
+ * A PR filename is chosen by whoever opened the PR, and the block reason is
+ * read by an agent. Control characters and newlines would let a filename
+ * forge extra lines in that message, so they are stripped; the path is
+ * length-bounded and quoted so the reader can see exactly what was shown.
+ */
+export function safePathForDisplay(path: string): string {
+	const cleaned = path
+		// eslint-disable-next-line no-control-regex
+		.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?")
+		.trim();
+	const bounded = cleaned.length > PATH_DISPLAY_MAX ? `${cleaned.slice(0, PATH_DISPLAY_MAX)}...` : cleaned;
+	return `"${bounded}"`;
 }
 
 /** Who approved, if a human collaborator did. */
@@ -303,7 +381,7 @@ export async function checkUiSurfaceApproval(
       uiSurface: true,
       paths,
       reason:
-        `this PR changes a UI surface (${paths.slice(0, 3).join(", ")}), so it needs an explicit human approval: ` +
+        `this PR changes a UI surface (${paths.slice(0, 3).map(safePathForDisplay).join(", ")}), so it needs an explicit human approval: ` +
         `an APPROVED review from a repository collaborator, on this exact head commit (${headOid ?? "unknown"}), ` +
         `from someone other than the author. Ask a repository owner or member to approve the PR on GitHub, then retry the merge`,
     };

@@ -5,8 +5,10 @@ import type {
   GhResult,
 } from "../index.ts";
 import {
+  changedFiles,
   cwd,
   fakePi,
+  isPrMetadataCall,
 } from "./helpers.ts";
 
 describe("merge guard tool_call handler", () => {
@@ -37,9 +39,11 @@ describe("merge guard tool_call handler", () => {
 
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
-    prMergeGuard(pi, async (args) =>
-      args.join(" ").includes("/files") ? ghOk(NO_UI_FILES) : responder(args),
-    );
+    prMergeGuard(pi, async (args) => {
+      if (args.join(" ").includes("/files")) return ghOk(NO_UI_FILES);
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+      return responder(args);
+    });
     const event = { toolName: "bash", input: { command } };
     const result = await handlers[0](event, { cwd: "/sess" });
     return { event, result };
@@ -172,6 +176,7 @@ describe("merge guard covers every surface a merge command can arrive through", 
   const BLOCKED_FILES = JSON.stringify([[{ filename: "extensions/task-orchestrator/peer/service.ts" }]]);
   function ghResponder(args: string[]): GhResult {
     if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
+    if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
     return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : SNAPSHOT);
   }
 
@@ -196,6 +201,7 @@ describe("merge guard covers every surface a merge command can arrive through", 
   });
   function blockedResponder(args: string[]): GhResult {
     if (args.join(" ").includes("/files")) return ghOk(BLOCKED_FILES);
+    if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
     return ghOk(args.join(" ").includes("number:$number){headRefOid}") ? HEAD : BLOCKED);
   }
 
@@ -232,6 +238,7 @@ describe("merge guard covers every surface a merge command can arrive through", 
     const { named, pi } = fakePi();
     prMergeGuard(pi, async (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews"))
         return ghOk(

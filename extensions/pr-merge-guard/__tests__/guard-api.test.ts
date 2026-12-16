@@ -4,7 +4,9 @@ import type {
   GhResult,
 } from "../index.ts";
 import {
+  changedFiles,
   fakePi,
+  isPrMetadataCall,
 } from "./helpers.ts";
 
 describe("merge guard gh api routes", () => {
@@ -35,9 +37,11 @@ describe("merge guard gh api routes", () => {
 
   async function runHandler(command: string, responder: (args: string[]) => GhResult) {
     const { handlers, pi } = fakePi();
-    prMergeGuard(pi, async (args) =>
-      args.join(" ").includes("/files") ? ghOk(NO_UI_FILES) : responder(args),
-    );
+    prMergeGuard(pi, async (args) => {
+      if (args.join(" ").includes("/files")) return ghOk(NO_UI_FILES);
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+      return responder(args);
+    });
     const event = { toolName: "bash", input: { command } };
     const result = await handlers[0](event, { cwd: "/sess" });
     return { event, result };

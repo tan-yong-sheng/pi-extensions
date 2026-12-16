@@ -19,6 +19,19 @@ export function baseSnapshot(overrides: Partial<PrSnapshot> = {}): PrSnapshot {
   };
 }
 
+/** The PR metadata the guard reads to check the changed-file count. */
+export function changedFiles(count: number): string {
+  return JSON.stringify({ number: 132, changed_files: count });
+}
+
+/**
+ * True when the gh call is the pull-request metadata read: `api
+ * repos/<owner>/<repo>/pulls/<number>`, with no further path segment.
+ */
+export function isPrMetadataCall(args: readonly string[]): boolean {
+  return /^repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(args[1] ?? "");
+}
+
 export function fakePi() {
   const handlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = [];
   const named: Record<string, ((event: unknown, ctx: unknown) => Promise<unknown>)[]> = {};

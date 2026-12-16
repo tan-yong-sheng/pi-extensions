@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import prMergeGuard from "../index.ts";
 import type { GhResult } from "../index.ts";
-import { fakePi } from "./helpers.ts";
+import { changedFiles, fakePi, isPrMetadataCall } from "./helpers.ts";
 
 // The guard now reads the changed files of the PR and, for a UI change, the
 // reviews on it. These tests drive the whole tool_call path so the two new
@@ -60,7 +60,12 @@ async function runHandler(
   responder: (args: string[]) => GhResult,
 ): Promise<{ event: { toolName: string; input: { command: string } }; result: unknown }> {
   const { handlers, pi } = fakePi();
-  prMergeGuard(pi, async (args) => responder(args));
+  prMergeGuard(pi, async (args) => {
+    // The guard reads the PR metadata for the changed-file count; a test
+    // responder only has to answer the routes it cares about.
+    if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+    return responder(args);
+  });
   const event = { toolName: "bash", input: { command } };
   const result = await handlers[0](event, { cwd: "/sess" });
   return { event, result };
@@ -70,6 +75,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("allows a merge that touches no UI surface", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(NO_UI_FILES);
       return ghOk(SNAPSHOT);
@@ -80,6 +86,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("blocks a UI-surface merge that has no human approval", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews")) return ghOk(reviewsJson([]));
@@ -97,6 +104,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("blocks a UI-surface merge driven with --auto", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --auto", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews")) return ghOk(reviewsJson([]));
@@ -112,7 +120,8 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
       "gh api -X PUT repos/o/r/pulls/132/merge -f sha=aaaaaaaabbbb",
       (args) => {
         const joined = args.join(" ");
-        if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
+        if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
+      if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
         if (joined.includes("/files")) return ghOk(UI_FILES);
         if (joined.includes("reviews")) return ghOk(reviewsJson([]));
         return ghOk(SNAPSHOT);
@@ -126,6 +135,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("allows a UI-surface merge with a collaborator approval on the head", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));
@@ -137,6 +147,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("blocks a UI-surface merge whose approval is on an older head", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews"))
@@ -152,6 +163,7 @@ describe("merge guard UI-surface approval (tool_call path)", () => {
   it("blocks when the changed files cannot be read", async () => {
     const { result } = await runHandler("gh pr merge https://github.com/o/r/pull/132 --squash", (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return { ok: false, code: 1, stdout: "", stderr: "denied" };
       return ghOk(SNAPSHOT);
@@ -167,6 +179,7 @@ describe("merge guard UI-surface approval (user_bash path)", () => {
     const { named, pi } = fakePi();
     prMergeGuard(pi, async (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews")) return ghOk(reviewsJson([]));
@@ -186,6 +199,7 @@ describe("merge guard UI-surface approval (user_bash path)", () => {
     const { named, pi } = fakePi();
     prMergeGuard(pi, async (args) => {
       const joined = args.join(" ");
+      if (isPrMetadataCall(args)) return ghOk(changedFiles(1));
       if (joined.includes("number:$number){headRefOid}")) return ghOk(HEAD);
       if (joined.includes("/files")) return ghOk(UI_FILES);
       if (joined.includes("reviews")) return ghOk(reviewsJson([APPROVAL]));

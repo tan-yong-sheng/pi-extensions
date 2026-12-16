@@ -8,6 +8,7 @@ import {
   uiSurfacePaths,
 } from "../index.ts";
 import type { GhResult, GhRunner } from "../index.ts";
+import { isPrMetadataCall } from "./helpers.ts";
 
 function ghOk(stdout: string): GhResult {
   return { ok: true, code: 0, stdout, stderr: "" };
@@ -29,6 +30,18 @@ function reviewsJson(
   return JSON.stringify({
     data: { repository: { pullRequest: { author: { login: author }, reviews: { nodes: reviews, pageInfo } } } },
   });
+}
+
+
+/**
+ * Wrap a runner so the PR-metadata read (the changed-file count) is
+ * answered, and the wrapped runner answers everything else.
+ */
+function withMeta(count: number, inner: GhRunner): GhRunner {
+  return async (args, env) => {
+    if (isPrMetadataCall(args)) return ghOk(JSON.stringify({ changed_files: count }));
+    return inner(args, env);
+  };
 }
 
 function review(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -102,11 +115,11 @@ describe("isUiSurfacePath", () => {
 describe("fetchPrFiles", () => {
   it("reads a slurped page list and a bare page array", async () => {
     const slurped: GhRunner = async () => ghOk(FILES_UI);
-    expect(await fetchPrFiles("o", "r", 1, slurped)).toEqual({
+    expect(await fetchPrFiles("o", "r", 1, withMeta(2, slurped))).toEqual({
       files: ["extensions/task-orchestrator/ui/message-section.ts", "extensions/task-orchestrator/peer/service.ts"],
     });
     const bare: GhRunner = async () => ghOk(JSON.stringify([{ filename: "a/ui/x.ts" }]));
-    expect(await fetchPrFiles("o", "r", 1, bare)).toEqual({ files: ["a/ui/x.ts"] });
+    expect(await fetchPrFiles("o", "r", 1, withMeta(1, bare))).toEqual({ files: ["a/ui/x.ts"] });
   });
 
   it("fails closed on a malformed response instead of reading it as no UI files", async () => {
@@ -120,7 +133,7 @@ describe("fetchPrFiles", () => {
       JSON.stringify([]),
     ]) {
       const runner: GhRunner = async () => ghOk(stdout);
-      const result = await fetchPrFiles("o", "r", 1, runner);
+      const result = await fetchPrFiles("o", "r", 1, withMeta(1, runner));
       expect("error" in result).toBe(true);
     }
   });
@@ -128,8 +141,32 @@ describe("fetchPrFiles", () => {
   it("reads every page of a multi-page file list", async () => {
     const runner: GhRunner = async () =>
       ghOk(JSON.stringify([[{ filename: "a/peer/service.ts" }], [{ filename: "a/ui/x.ts" }]]));
-    const result = await fetchPrFiles("o", "r", 1, runner);
+    const result = await fetchPrFiles("o", "r", 1, withMeta(2, runner));
     expect(result).toEqual({ files: ["a/peer/service.ts", "a/ui/x.ts"] });
+  });
+
+  it("fails closed when the file list is shorter than the changed-file count", async () => {
+    // The endpoint caps at 3000 files; a short list means the read was
+    // truncated and a later UI change could be hiding behind the cap.
+    const runner: GhRunner = async () => ghOk(FILES_UI);
+    const result = await fetchPrFiles("o", "r", 1, withMeta(9, runner));
+    expect("error" in result).toBe(true);
+    if ("error" in result) expect(result.error).toContain("incomplete");
+  });
+
+  it("fails closed when the PR changes more files than the endpoint returns", async () => {
+    const runner: GhRunner = async () => ghOk(FILES_UI);
+    const result = await fetchPrFiles("o", "r", 1, withMeta(3001, runner));
+    expect("error" in result).toBe(true);
+    if ("error" in result) expect(result.error).toContain("3000");
+  });
+
+  it("fails closed when the changed-file count cannot be read", async () => {
+    const runner: GhRunner = async (args) =>
+      isPrMetadataCall(args) ? ghOk(JSON.stringify({ no_count: true })) : ghOk(FILES_UI);
+    const result = await fetchPrFiles("o", "r", 1, runner);
+    expect("error" in result).toBe(true);
+    if ("error" in result) expect(result.error).toContain("changed_files");
   });
 });
 
@@ -291,7 +328,7 @@ describe("checkUiSurfaceApproval", () => {
 
   it("allows a PR that touches no UI surface", async () => {
     const runner: GhRunner = async () => ghOk(FILES_NO_UI);
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(1, runner));
     expect(result.allow).toBe(true);
     expect(result.uiSurface).toBe(false);
   });
@@ -299,7 +336,7 @@ describe("checkUiSurfaceApproval", () => {
   it("refuses a UI PR without a human approval", async () => {
     const runner: GhRunner = async (args) =>
       args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk(reviewsJson([]));
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(2, runner));
     expect(result.allow).toBe(false);
     expect(result.uiSurface).toBe(true);
     expect(result.lookupError).toBeUndefined();
@@ -309,14 +346,14 @@ describe("checkUiSurfaceApproval", () => {
   it("allows a UI PR with a collaborator approval on the head", async () => {
     const runner: GhRunner = async (args) =>
       args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk(reviewsJson([review()]));
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(2, runner));
     expect(result.allow).toBe(true);
     expect(result.approver).toBe("owner");
   });
 
   it("marks a failed read as a lookup error, not a missing approval", async () => {
     const runner: GhRunner = async () => ({ ok: false, code: 1, stdout: "", stderr: "denied" });
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(1, runner));
     expect(result.allow).toBe(false);
     expect(result.lookupError).toBe(true);
     expect(result.reason).toContain("changed files");
@@ -324,7 +361,7 @@ describe("checkUiSurfaceApproval", () => {
 
   it("marks a malformed files response as a lookup error", async () => {
     const runner: GhRunner = async () => ghOk(JSON.stringify({ unexpected: true }));
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(1, runner));
     expect(result.allow).toBe(false);
     expect(result.lookupError).toBe(true);
   });
@@ -334,14 +371,14 @@ describe("checkUiSurfaceApproval", () => {
       args.join(" ").includes("/files")
         ? ghOk(FILES_UI)
         : { ok: false, code: 1, stdout: "", stderr: "denied" };
-    const failed = await checkUiSurfaceApproval("o", "r", 1, head, failing);
+    const failed = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(2, failing));
     expect(failed.allow).toBe(false);
     expect(failed.lookupError).toBe(true);
     expect(failed.reason).toContain("human approval");
 
     const notJson: GhRunner = async (args) =>
       args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk("not json");
-    const broken = await checkUiSurfaceApproval("o", "r", 1, head, notJson);
+    const broken = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(2, notJson));
     expect(broken.allow).toBe(false);
     expect(broken.lookupError).toBe(true);
   });
@@ -349,7 +386,7 @@ describe("checkUiSurfaceApproval", () => {
   it("reports the UI paths it found", async () => {
     const runner: GhRunner = async (args) =>
       args.join(" ").includes("/files") ? ghOk(FILES_UI) : ghOk(reviewsJson([]));
-    const result = await checkUiSurfaceApproval("o", "r", 1, head, runner);
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMeta(2, runner));
     expect(result.uiSurface).toBe(true);
     expect(result.paths).toEqual(["extensions/task-orchestrator/ui/message-section.ts"]);
   });

@@ -8,17 +8,110 @@
 //
 // The classification is static and path-based on purpose. A heuristic on the
 // diff content would let a UI change hide behind a refactor; a path rule is
-// predictable, reviewable, and fails closed for the paths we name.
+// predictable, reviewable, and fails closed.
+//
+// It fails closed by construction: a path type we do not recognize is a
+// surface, not a non-surface. An allowlist of "safe" types can only ever
+// narrow what needs a human; a new template, renderer or asset format is
+// then covered by default instead of waiting for someone to add it here.
 // ---------------------------------------------------------------------------
 
 /** Directory segments that hold rendered UI code. */
-const UI_DIR_SEGMENTS = new Set(["ui", "components", "styles", "css", "views", "templates"]);
+const UI_DIR_SEGMENTS = new Set([
+  "ui",
+  "components",
+  "styles",
+  "css",
+  "views",
+  "templates",
+  "render",
+  "renderer",
+  "tui",
+  "terminal",
+]);
 
 /** File extensions that carry a rendered surface. */
-const UI_EXTENSIONS = new Set([".tsx", ".jsx", ".vue", ".svelte", ".css", ".scss", ".less"]);
+const UI_EXTENSIONS = new Set([
+  ".tsx",
+  ".jsx",
+  ".mdx",
+  ".vue",
+  ".svelte",
+  ".css",
+  ".scss",
+  ".less",
+  ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+]);
 
 /** Extensions that render a surface but only inside a browser/app root. */
-const UI_TEMPLATES = new Set([".html"]);
+const UI_TEMPLATES = new Set([".html", ".htm"]);
+
+/**
+ * File types that never carry a rendered surface. This is the only
+ * allowlist in the classifier, and it is a list of things that are SAFE, not
+ * a list of things that are unsafe: anything outside it is treated as a
+ * surface. Adding a type here is a decision that the type cannot be
+ * rendered; leaving a type out only means it waits for a human.
+ */
+const SAFE_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx.map",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".jsonc",
+  ".md",
+  ".txt",
+  ".yml",
+  ".yaml",
+  ".toml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".sh",
+  ".bash",
+  ".py",
+  ".rb",
+  ".go",
+  ".rs",
+  ".java",
+  ".kt",
+  ".swift",
+  ".c",
+  ".h",
+  ".cc",
+  ".cpp",
+  ".hpp",
+  ".sql",
+  ".lock",
+  ".snap",
+  ".proto",
+  ".graphql",
+  ".gql",
+  ".env",
+  ".example",
+]);
+
+/** Extensionless files that are known to carry no rendered surface. */
+const SAFE_EXTENSIONLESS = new Set([
+  "license",
+  "licence",
+  "notice",
+  "authors",
+  "contributors",
+  "codeowners",
+  "makefile",
+  "dockerfile",
+  "justfile",
+  "procfile",
+]);
 
 /** Path prefixes whose HTML is a document spec, not a shipped surface. */
 const DOC_PREFIXES = ["docs/", "doc/", "specs/"];
@@ -47,39 +140,44 @@ function normalizeSegments(segments: readonly string[]): string[] | null {
 /** True when one changed path counts as a UI surface. */
 export function isUiSurfacePath(path: string): boolean {
 	const clean = path.replace(/^\.\//, "").replace(/^\/+/, "");
-	if (clean === "") return false;
+	// An empty or unreadable path cannot be shown to be non-rendered.
+	if (clean === "") return true;
 	const normalized = normalizeSegments(clean.split("/"));
 	// A path that escapes the root cannot be classified: treat it as a
 	// surface so the approval policy applies rather than being skipped.
 	if (normalized === null) return true;
 	const segments = normalized;
-  const file = segments[segments.length - 1] ?? "";
-  const dot = file.lastIndexOf(".");
-  const ext = dot >= 0 ? file.slice(dot).toLowerCase() : "";
+	const file = segments[segments.length - 1] ?? "";
+	const dot = file.lastIndexOf(".");
+	const ext = dot >= 0 ? file.slice(dot).toLowerCase() : "";
 
-  // A file under a UI directory is a surface, whatever its extension: the
-  // directory itself is the signal.
-  const inUiDir = segments.slice(0, -1).some((s) => UI_DIR_SEGMENTS.has(s.toLowerCase()));
-  if (inUiDir) return true;
+	// A file under a UI directory is a surface, whatever its extension: the
+	// directory itself is the signal.
+	const inUiDir = segments.slice(0, -1).some((s) => UI_DIR_SEGMENTS.has(s.toLowerCase()));
+	if (inUiDir) return true;
 
-  if (UI_EXTENSIONS.has(ext)) return true;
+	if (UI_EXTENSIONS.has(ext)) return true;
 
-  if (UI_TEMPLATES.has(ext)) {
-    // A spec document describes a surface; it does not change one. The
-    // check runs on the normalized path, so `docs/../src/app.html` is
-    // read as `src/app.html` and stays a shipped page.
-    const lower = segments.join("/").toLowerCase();
-    return !DOC_PREFIXES.some((p) => lower.includes(`/${p}`) || lower.startsWith(p));
-  }
-  return false;
+	if (UI_TEMPLATES.has(ext)) {
+		// A spec document describes a surface; it does not change one. The
+		// check runs on the normalized path, so `docs/../src/app.html` is
+		// read as `src/app.html` and stays a shipped page.
+		const lower = segments.join("/").toLowerCase();
+		return !DOC_PREFIXES.some((p) => lower.includes(`/${p}`) || lower.startsWith(p));
+	}
+
+	if (ext !== "") return !SAFE_EXTENSIONS.has(ext);
+
+	// No extension: only a known-safe name is not a surface.
+	return !SAFE_EXTENSIONLESS.has(file.toLowerCase());
 }
 
 /** The UI-surface paths among a list of changed files. */
 export function uiSurfacePaths(paths: readonly string[]): string[] {
-  return paths.filter((p) => isUiSurfacePath(p));
+	return paths.filter((p) => isUiSurfacePath(p));
 }
 
 /** True when any changed path is a UI surface. */
 export function hasUiSurface(paths: readonly string[]): boolean {
-  return paths.some((p) => isUiSurfacePath(p));
+	return paths.some((p) => isUiSurfacePath(p));
 }
