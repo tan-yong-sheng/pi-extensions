@@ -107,6 +107,14 @@ describe("isUiSurfacePath", () => {
     expect(isUiSurfacePath("docs/spec.html")).toBe(false);
   });
 
+  it("treats a dotfile as a config file, not as an unknown extension", () => {
+    // A leading dot is not an extension separator: `.gitignore` has no
+    // extension, so it must not be gated as an unknown file type.
+    expect(isUiSurfacePath(".gitignore")).toBe(false);
+    expect(isUiSurfacePath(".prettierrc")).toBe(false);
+    expect(isUiSurfacePath("extensions/.editorconfig")).toBe(false);
+  });
+
   it("matches directory segments case-insensitively but not as substrings", () => {
     expect(isUiSurfacePath("web/Button.TSX")).toBe(true);
     expect(isUiSurfacePath("UI/foo.ts")).toBe(true);

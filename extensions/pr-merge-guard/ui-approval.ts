@@ -27,7 +27,7 @@
 
 import type { GhRunner } from "../lib/pr-snapshot.ts";
 import { contentSurfacePaths } from "./ui-content.ts";
-import { hasUiSurface, isExecutableSourcePath, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
+import { isExecutableSourcePath, isUiSurfacePath, uiSurfacePaths } from "./ui-surface.ts";
 
 /** Collaborator associations that count as a human reviewer. */
 const HUMAN_ASSOCIATIONS = new Set(["OWNER", "MEMBER"]);
@@ -468,4 +468,4 @@ export async function checkUiSurfaceApproval(
   return { allow: true, uiSurface: true, paths, approver: approval.approver };
 }
 
-export { hasUiSurface };
+export { isExecutableSourcePath };

@@ -190,6 +190,26 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.paths).toContain("extensions/task-orchestrator/peer/service.ts");
   });
 
+  it("treats a PR with too many executable files as a surface without reading them", async () => {
+    const many = JSON.stringify(
+      [Array.from({ length: 201 }, (_, i) => ({ filename: `lib/file-${i}.ts` }))],
+    );
+    let reads = 0;
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(many);
+      if (joined.includes("object(expression:")) {
+        reads += 1;
+        return ghOk(blobJson("export const x = 1;\n"));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(201, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+    expect(reads).toBe(0);
+  });
+
   it("marks a failed content read as a lookup error, not a missing approval", async () => {
     const runner: GhRunner = async (args) => {
       const joined = args.join(" ");

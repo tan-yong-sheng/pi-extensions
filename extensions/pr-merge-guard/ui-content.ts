@@ -18,6 +18,14 @@ import type { GhRunner } from "../lib/pr-snapshot.ts";
 const BLOB_BATCH = 20;
 
 /**
+ * The most executable-source files read in one check. A PR that changes more
+ * than this is treated as a surface without reading it: the read is bounded,
+ * so a huge PR cannot stall the merge check or exhaust the API rate limit,
+ * and the verdict stays on the safe side.
+ */
+const MAX_BLOB_READS = 200;
+
+/**
  * Renderer markers in executable source. A source file can draw the terminal
  * UI by importing the TUI library or by calling a `ui.` method that installs
  * a widget, status line, editor component, editor text or an autocomplete
@@ -119,6 +127,12 @@ export async function contentSurfacePaths(
       return { error: "could not read the PR base commit, so the previous side of a rename cannot be classified" };
     }
     for (const path of previous) reads.push({ path, ref: baseOid });
+  }
+  if (reads.length > MAX_BLOB_READS) {
+    // Too many executable-source files to read within a bounded check. The
+    // PR is treated as a surface without reading it: the read stays bounded
+    // and the verdict stays on the safe side.
+    return { paths: [...new Set([...current, ...previous])] };
   }
   const first = await fetchBlobTexts(owner, repo, reads, runGh);
   if ("error" in first) return first;

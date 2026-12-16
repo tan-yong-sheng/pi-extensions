@@ -174,7 +174,9 @@ export function isUiSurfacePath(path: string): boolean {
 	const segments = normalized;
 	const file = segments[segments.length - 1] ?? "";
 	const dot = file.lastIndexOf(".");
-	const ext = dot >= 0 ? file.slice(dot).toLowerCase() : "";
+	// A leading dot is not an extension: `.gitignore` and `.prettierrc` are
+	// dotfile names, not files with an unknown extension.
+	const ext = dot > 0 ? file.slice(dot).toLowerCase() : "";
 
 	// A file under a UI directory is a surface, whatever its extension: the
 	// directory itself is the signal.
@@ -193,7 +195,9 @@ export function isUiSurfacePath(path: string): boolean {
 
 	if (ext !== "") return !SAFE_EXTENSIONS.has(ext);
 
-	// No extension: only a known-safe name is not a surface.
+	// No extension: a dotfile (`.gitignore`, `.prettierrc`) is a config file,
+	// and only a known-safe name is not a surface.
+	if (file.startsWith(".")) return false;
 	return !SAFE_EXTENSIONLESS.has(file.toLowerCase());
 }
 
