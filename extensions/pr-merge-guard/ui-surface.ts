@@ -231,6 +231,11 @@ function isDocPath(segments: readonly string[]): boolean {
 		// does not: the directory name alone is not evidence.
 		if (i === 0) return true;
 		if (i === 1 && DOC_ROOTS.has(dirs[0] ?? "")) return true;
+		// The task-orchestrator extension keeps its tracked specs (including
+		// one HTML visual spec) under its own docs directory. That is
+		// documentation, not a shipped page; other extensions' docs
+		// directories (e.g. extensions/lib/docs) are not exempt.
+		if (i === 2 && dirs[0] === "extensions" && dirs[1] === "task-orchestrator") return true;
 	}
 	return false;
 }

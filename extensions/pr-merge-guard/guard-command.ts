@@ -64,7 +64,7 @@ export function remediesFor(
   add(
     "unverifiable-route",
     `This merge route cannot be checked at all, so no policy could be enforced on it: merge PR ${n}${repo} with ` +
-      "`gh pr merge <n>` on github.com, where the guard can read the pull request.",
+      `\`gh pr merge ${n}${repo || " --repo <owner>/<repo>"}\` on github.com, where the guard can read the pull request.`,
   );
   return out;
 }

@@ -398,6 +398,16 @@ describe("per-reason remedies", () => {
     expect(line).toContain("--repo o/r");
   });
 
+  it("keeps the retry command on the named repository when the route is unverifiable", () => {
+    const [withSlug] = remediesFor(["unverifiable-route"], { number: 132, slug: "o/r" });
+    expect(withSlug).toContain("gh pr merge 132 --repo o/r");
+    // An unverifiable route returns before resolving the PR, so no slug is
+    // known: the remedy must still name a repo placeholder rather than let
+    // `gh pr merge` pick the current checkout's PR of the same number.
+    const [withoutSlug] = remediesFor(["unverifiable-route"], { number: 132 });
+    expect(withoutSlug).toContain("gh pr merge 132 --repo <owner>/<repo>");
+  });
+
   it("gives the generic lookup remedy regardless of the failure detail", () => {
     const [line] = remediesFor(
       ["ui-approval-lookup"],

@@ -136,6 +136,7 @@ describe("isUiSurfacePath", () => {
     expect(isUiSurfacePath("doc/spec.html")).toBe(false);
     expect(isUiSurfacePath("extensions/docs/spec.html")).toBe(false);
     expect(isUiSurfacePath("extensions/docs/adr/spec.html")).toBe(false);
+    expect(isUiSurfacePath("extensions/task-orchestrator/docs/specs/subagent-control-channel-visual.html")).toBe(false);
   });
 
   it("treats a documentation directory inside another root as a shipped page", () => {
