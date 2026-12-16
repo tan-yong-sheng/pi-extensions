@@ -372,19 +372,20 @@ describe("checkUiSurfaceApproval", () => {
 
   it("classifies a modified file by its base content too", async () => {
     // The head has no renderer marker, but the base had one: the change
-    // removes a rendered surface, so it still needs a human.
+    // removes a rendered surface, so it still needs a human. Both sides are
+    // read in one batched query, head alias f0 and base alias f1.
     const modified = JSON.stringify([[{ filename: "lib/renderer.ts", status: "modified" }]]);
     const seen: string[] = [];
     const runner: GhRunner = async (args) => {
       const joined = args.join(" ");
       if (joined.includes("/files")) return ghOk(modified);
       if (joined.includes("object(expression:")) {
-        if (joined.includes('"base1:lib/renderer.ts"')) {
-          seen.push("base1:lib/renderer.ts");
-          return ghOk(blobJson("ctx.ui.setStatus(\"x\");\n"));
-        }
-        seen.push("head");
-        return ghOk(blobJson("export const plain = 1;\n"));
+        if (joined.includes('"head1:lib/renderer.ts"')) seen.push("head1:lib/renderer.ts");
+        if (joined.includes('"base1:lib/renderer.ts"')) seen.push("base1:lib/renderer.ts");
+        return ghOk(JSON.stringify({ data: { repository: {
+          f0: { text: "export const plain = 1;\n" },
+          f1: { text: "ctx.ui.setStatus(\"x\");\n" },
+        } } }));
       }
       return ghOk(reviewsJson([]));
     };
@@ -392,6 +393,30 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.allow).toBe(false);
     expect(result.paths).toContain("lib/renderer.ts");
     expect(seen).toContain("base1:lib/renderer.ts");
+    expect(seen).toContain("head1:lib/renderer.ts");
+  });
+
+  it("classifies a changed-status file by its base content too", async () => {
+    const changed = JSON.stringify([[{ filename: "lib/renderer.ts", status: "changed" }]]);
+    const seen: string[] = [];
+    const runner: GhRunner = async (args) => {
+      const joined = args.join(" ");
+      if (joined.includes("/files")) return ghOk(changed);
+      if (joined.includes("object(expression:")) {
+        if (joined.includes('"head1:lib/renderer.ts"')) seen.push("head1:lib/renderer.ts");
+        if (joined.includes('"base1:lib/renderer.ts"')) seen.push("base1:lib/renderer.ts");
+        return ghOk(JSON.stringify({ data: { repository: {
+          f0: { text: "export const plain = 1;\n" },
+          f1: { text: "ctx.ui.setStatus(\"x\");\n" },
+        } } }));
+      }
+      return ghOk(reviewsJson([]));
+    };
+    const result = await checkUiSurfaceApproval("o", "r", 1, head, withMetaBase(1, "base1", runner));
+    expect(result.allow).toBe(false);
+    expect(result.paths).toContain("lib/renderer.ts");
+    expect(seen).toContain("base1:lib/renderer.ts");
+    expect(seen).toContain("head1:lib/renderer.ts");
   });
 
   it("does not read the base of an added file", async () => {

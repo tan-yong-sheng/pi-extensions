@@ -152,9 +152,10 @@ export async function fetchPrFiles(
   // while any other file missing at the head is a read failure, not a
   // deletion, and must not be classified from its old contents.
   const deletedFiles: string[] = [];
-  // Files the PR modifies. Their old content decides whether they were a
-  // rendered surface at all: a change that drops the last renderer marker
-  // still changes what the user sees, so the base side is read too.
+  // Files the PR modifies (GitHub reports these as `modified` or `changed`).
+  // Their old content decides whether they were a rendered surface at all:
+  // a change that drops the last renderer marker still changes what the
+  // user sees, so the base side is read too.
   const modifiedFiles: string[] = [];
   // `--slurp` returns one array of pages; a runner that answers with a bare
   // page array is handled too. A malformed group or entry is a lookup error,
@@ -173,7 +174,7 @@ export async function fetchPrFiles(
       if (typeof entryStatus === "string") {
         const status = entryStatus.toLowerCase();
         if (status === "removed") deletedFiles.push(path);
-        else if (status === "modified") modifiedFiles.push(path);
+        else if (status === "modified" || status === "changed") modifiedFiles.push(path);
       }
       const previous = (entry as { previous_filename?: unknown }).previous_filename;
       if (typeof previous === "string") {
