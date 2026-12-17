@@ -276,6 +276,25 @@ describe("unified inbox facade", () => {
 		expect(text).toContain("held note body");
 	});
 
+	test("a long busy body is bounded so the rows after it stay readable", () => {
+		const long = "x".repeat(50_000);
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-long", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "long note", text: long, createdAt: 1_700_000_000_000, held: false, busy: true },
+					{ messageId: "m-after", from: { name: "gamma", ref: "fedcba", instanceId: "inst-gamma" }, summary: "after note", text: "after body", createdAt: 1_700_000_000_001, held: false, busy: true },
+				],
+				count: 2,
+			}),
+			[],
+			"/work",
+		);
+		// The first body is cut, with a marker that says so.
+		expect(text).toContain("pending body truncated");
+		// The row after the long one is still printed.
+		expect(text).toContain("after body");
+	});
+
 	test("a held or busy row's text is stripped of terminal escapes", () => {
 		const text = peerInboxText(
 			snapshot({

@@ -14,7 +14,7 @@
 // inbox, nothing is queued on the send side, so a section for it would have
 // nothing to answer.
 
-import { stripTerminalSequences } from "../../lib/output-limits.ts";
+import { boundedText, stripTerminalSequences } from "../../lib/output-limits.ts";
 import { listControlInbox } from "../subagents/control-inbox.ts";
 import type { PeerOutboundRow } from "./peer-outbox.ts";
 import type { PublicPeer } from "./protocol.ts";
@@ -29,6 +29,19 @@ export type TransportFilter = Transport | "all";
  * multi-line message keeps its shape. */
 function safePeerText(text: string): string {
 	return stripTerminalSequences(text).replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
+}
+
+/** How many characters one waiting row's body may print.
+ *
+ * The inbox is printed as one block, so a single long body would eat the
+ * whole output cap and hide every row after it. The header still counts the
+ * rows, so the reader would see a count they cannot read. Each body is
+ * bounded on its own so a long message cannot push the later rows out. */
+const MAX_PENDING_BODY_CHARS = 2000;
+
+/** One waiting row's body, bounded so the rows after it stay readable. */
+function pendingBodyText(text: string): string {
+	return boundedText(safePeerText(text), MAX_PENDING_BODY_CHARS, "pending body");
 }
 
 /** How a sender's work relates to mine: a definite answer either way.
@@ -242,7 +255,7 @@ export function peerInboxText(
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
 		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${safePeerText(row.summary)}`);
-		if (row.held || row.busy) lines.push(`    ${safePeerText(row.text)}`);
+		if (row.held || row.busy) lines.push(`    ${pendingBodyText(row.text)}`);
 	}
 	lines.push(
 		`Admission: ${admission.senders} tracked senders, ${admission.seen} seen messages, outbound budget ${admission.outboundBudget}`,

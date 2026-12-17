@@ -64,7 +64,10 @@ receiver as a steer mid-turn.**
    is refused with `"queue_full"`, which the sender already retries. The
    same per-sender cap is applied when a queue is restored from disk: a
    queue written before the cap existed is trimmed to it, so one sender
-   cannot occupy the shared queue across a restart.
+   cannot occupy the shared queue across a restart. The byte cap bounds
+   NEW arrivals only: a restored row was already confirmed to its sender
+   as `"queued"`, and the sender settles that receipt as sent, so dropping
+   it on restore would lose the message for good.
 5. A `"queue_full"` refusal is retryable, so the receiver does not keep
    the message in its dedup window. The admission policy exposes a
    `release` that removes the dedup record again; without it the sender's
@@ -87,7 +90,10 @@ receiver as a steer mid-turn.**
    delivery attempt pending in it. A row that arrived during the current
    turn cannot expire while that turn is still running. A plain row parked
    through a busy turn keeps the same `releaseAt` stamp, so its short queue
-   TTL also runs from the turn boundary rather than from its arrival.
+   TTL also runs from the turn boundary rather than from its arrival. The
+   stamp is written after admission, so every row's byte count includes
+   the stamp's room: the charged bytes are never below the bytes the row
+   occupies on disk.
    While the inbound latch is on (`stopped`),
    a busy-held row is treated as latch-held — the latch supersedes the
    busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
@@ -107,6 +113,9 @@ receiver as a steer mid-turn.**
 10. The `peer` tool description no longer lists `busy` among the
    refusals that keep a sent row: a busy receiver answers `"queued"`,
    which the outbox already treats as durable.
+11. The inbox prints a waiting row's body through a per-row bound, so a
+   long body cannot consume the whole output cap and hide the rows after
+   it. The bound carries an explicit truncation marker.
 
 Nothing else changes. The inbound batching window (ADR-0014) is
 untouched: a queued row is still a single frame in the queue, and the

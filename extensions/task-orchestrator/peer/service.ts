@@ -234,15 +234,27 @@ function pendingFileBudgetBytes(): number {
 	return MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
 }
 
-/** Bytes one pending row occupies on disk. The queue is persisted as one
- * JSON document, so this is the row's share of that document. */
-function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
-	return Buffer.byteLength(JSON.stringify(row)) + 1;
-}
-
 /** A row as it is stored on disk: the same as a live row, minus the
  * per-process fields (`restored`) and the derived byte count. */
-type StoredPendingRow = Omit<PendingRow, "bytes" | "restored">;
+export type StoredPendingRow = Omit<PendingRow, "bytes" | "restored">;
+
+/** Bytes one pending row occupies on disk.
+ *
+ * The row is measured with its turn-end stamp already in place. The stamp
+ * is written when the turn ends, so a row that is admitted against the
+ * byte cap must still fit after it grows: counting it in advance keeps the
+ * cached byte count equal to the row's real cost on disk. The placeholder
+ * carries a full-width timestamp, so the count is never below the cost.
+ * Exported for tests: the guarantee is that the charged bytes are never
+ * below the stored bytes. */
+export function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
+	return Buffer.byteLength(JSON.stringify({ ...row, releaseAt: row.releaseAt ?? STAMP_PLACEHOLDER })) + 1;
+}
+
+/** A placeholder turn-end stamp used for the byte count. It carries a
+ * full-width timestamp, so a row that later gets a real stamp never grows
+ * past the count that was charged for it. */
+const STAMP_PLACEHOLDER = 1_700_000_000_000;
 
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
@@ -544,8 +556,13 @@ export function createPeerService(opts: {
 				// The byte count is the stored shape: the process-only
 				// `restored` flag is not written to disk, so counting it would
 				// charge every restored row for bytes it never occupies.
+				// The byte cap bounds NEW arrivals. A row that was already
+				// confirmed to the sender as "queued" is kept on restore even
+				// when it does not fit: dropping it would lose a message the
+				// sender was told was safe, and the sender settles the
+				// receipt as sent, so it never retries. The file-size check
+				// above and the row cap keep the restore bounded.
 				const bytes = pendingRowBytes(stored);
-				if (pendingBytes() + bytes > MAX_PENDING_BYTES) break; // byte cap, same as deliver()
 				pending.push({ ...stored, restored: true, bytes });
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
@@ -1185,6 +1202,10 @@ export function createPeerService(opts: {
 					// their own latch TTL.
 					if (effectiveHoldKind(row) !== "held" && row.releaseAt === undefined) {
 						row.releaseAt = now;
+						// The stamp's room is reserved in the row's byte
+						// count, so the cached count stays correct and the
+						// queue does not grow past the byte cap behind the
+						// accounting's back.
 						stamped = true;
 					}
 				}
