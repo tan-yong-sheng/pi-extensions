@@ -68,14 +68,25 @@ const RENDERER_METHODS = [
 const RENDERER_MARKER = new RegExp(
 	[
 		"@earendil-works/pi-tui",
-		// A qualified call, whatever the receiver: `ctx.ui.setWidget(`,
-		// `statusUi.setWidget(`, `ctx.ui?.setWidget(`.
-		`(?:\\.|\\?\\.|!|\\?\\!)\\s*(?:${RENDERER_METHODS})\\s*(?:<[^>]*>\\s*)?\\(`,
-		// An unqualified call: the method was pulled out of the UI context.
+		// A qualified member reference, whatever the receiver:
+		// `ctx.ui.setWidget(`, `statusUi.setWidget(`, `ctx.ui?.setWidget?.(`,
+		// `ctx.ui!.setWidget(`, or a reference saved to a variable
+		// (`const draw = ctx.ui.setWidget`). Matching the member reference
+		// rather than only the call also catches an alias.
+		`[!?]*\\.\\s*(?:${RENDERER_METHODS})\\b`,
+		// A bracket member reference: `ctx.ui["setWidget"]`,
+		// `ctx.ui['setWidget']`, or a backtick-quoted key. The quoted method
+		// name is the marker, whether it is called or saved as a value.
+		`\\[\\s*["'\\x60](?:${RENDERER_METHODS})["'\\x60]\\s*\\]`,
+		// An unqualified call, including an optional call (`setWidget?.(`).
 		// A declaration is excluded by the shape that follows the argument
 		// list: a body (`{`) or a return type (`:`) means it is a signature,
 		// not a call.
-		`(?<![.\\w])(?:${RENDERER_METHODS})\\s*(?:<[^>]*>\\s*)?\\((?![^()]*\\)\\s*[:{])`,
+		`(?<![.\\w$])(?:${RENDERER_METHODS})\\s*(?:<[^>]*>\\s*)?(?:\\?\\.\\s*)?\\((?![^()]*\\)\\s*[:{])`,
+		// An unqualified reference used as a value or alias: destructuring
+		// (`{ setWidget }`), assignment (`= setWidget`), argument
+		// (`(setWidget`), or a return.
+		`(?<![.\\w$])(?:\\{|\\}|=|,|\\(|\\[|\\breturn\\b|\\bawait\\b)\\s*(?:${RENDERER_METHODS})\\b`,
 	].join("|"),
 );
 

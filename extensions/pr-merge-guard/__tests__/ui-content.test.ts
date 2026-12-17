@@ -211,6 +211,46 @@ describe("checkUiSurfaceApproval", () => {
     expect(result.uiSurface).toBe(true);
   });
 
+  it("gates a renderer reached through bracket member access", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'ctx.ui["setWidget"]("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
+  it("gates a renderer called through optional call syntax", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'ctx.ui.setWidget?.("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
+  it("gates a renderer reached through an aliased method reference", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'const draw = ctx.ui.setWidget;\ndraw("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
+  it("gates a renderer reached through an unqualified method alias", async () => {
+    const renderer = JSON.stringify([[{ filename: "extensions/lib/helper.ts" }]]);
+    const result = await checkUiSurfaceApproval(
+      "o", "r", 1, head,
+      withMeta(1, surfaceRunner(renderer, reviewsJson([]), 'const { setWidget } = ctx.ui;\nconst draw = setWidget;\ndraw("k", undefined);\n')),
+    );
+    expect(result.allow).toBe(false);
+    expect(result.uiSurface).toBe(true);
+  });
+
   it("does not treat a declared UI method as a renderer", async () => {
     // A mock that declares the method renders nothing.
     const renderer = JSON.stringify([[{ filename: "extensions/lib/mock.ts" }]]);
