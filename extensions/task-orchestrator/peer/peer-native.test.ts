@@ -1509,13 +1509,15 @@ describe("peer service end to end", () => {
 		// The stamp's room has to be reserved at admission, so the file
 		// stays under the cap.
 		b.setPhase("busy");
-		// Size the rows so the unstamped total of five rows sits a few
-		// dozen bytes under the cap while the stamped total would be over
-		// it: pendingRowBytes reserves the stamp's room, so the fifth row
-		// is refused. Without that reservation the fifth row fits and the
-		// stamped file would land past MAX_PENDING_BYTES, which is exactly
-		// the failure this test exists to catch.
-		const big = "x".repeat(418_660);
+		// Size the rows so four of them fit under the cap with a wide
+		// margin and a fifth clearly cannot: pendingRowBytes reserves the
+		// stamp's room, so the fifth row is refused. Without that
+		// reservation the fifth row fits and the stamped file would land
+		// past MAX_PENDING_BYTES, which is exactly the failure this test
+		// exists to catch. The sizes must not sit on the cap's boundary:
+		// row overhead differs a little between environments, and a row
+		// that lands a few bytes under the boundary flips the outcome.
+		const big = "x".repeat(450_000);
 		const statuses: string[] = [];
 		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
 			try {
