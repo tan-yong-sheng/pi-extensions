@@ -39,6 +39,14 @@ export const MAX_FRAME_BYTES = 1_048_576;
 export const MAX_MESSAGE_CHARS = 1_000_000;
 export const MAX_REGISTRATION_BYTES = 64 * 1024;
 export const MAX_PENDING = 50;
+/** Rows one sender may hold in the pending queue. The queue is shared, so a
+ * single sender that fills every slot would starve the other peers for the
+ * length of the receiver's turn. */
+export const MAX_PENDING_PER_SENDER = 5;
+/** Total bytes one pending queue may hold. The queue is rewritten whole on
+ * every arrival, so an unbounded queue means an unbounded synchronous write
+ * per message. */
+export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 export const TOTAL_BUDGET = 256;
 export const QUEUE_TTL_MS = 30_000;
 
@@ -47,6 +55,12 @@ export const QUEUE_TTL_MS = 30_000;
  * steering queue may be gone); that mail must not die with the 30s queue
  * TTL, because the receiver may come back minutes or hours later. */
 export const LATCH_HOLD_TTL_MS = 24 * 60 * 60_000;
+
+/** How long a row queued behind a busy receiver survives. The receiver is
+ * mid-turn: the turn may run for a long time, and the sender already got a
+ * "queued" receipt for the row, so it must not die with the 30s queue TTL. */
+export const BUSY_HOLD_TTL_MS = 60 * 60_000;
+
 export const MAX_TRACKED_SENDERS = 256;
 export const MAX_SEEN_MESSAGES = 512;
 /** Rows the inbox read returns at most, whatever the caller asks for. */
@@ -184,7 +198,20 @@ export type SenderState = { tokens: number; updatedAt: number };
  * commit, otherwise a duplicate replay slips through. */
 export type Admission =
 	| { admitted: false; reason: "duplicate" | "rate_limited" }
-	| { admitted: true; commit: () => void; rollback: () => void };
+	| {
+			admitted: true;
+			commit: () => void;
+			rollback: () => void;
+			/** Undo the dedup record that `commit` wrote. A receiver that
+			 * refuses a message for a reason the sender retries on (a full
+			 * queue) must not leave the messageId in the dedup window: the
+			 * sender's durable retry would then be refused as a duplicate
+			 * and the message would be lost instead of retried. The rate
+			 * token stays spent; `rollback` is the only refund path. Call it
+			 * after `commit`, never instead of it: the order is commit,
+			 * then deliver, then release on a retryable refusal. */
+			release?: () => void;
+	  };
 
 /** Receipt-unknown codes mean the caller cannot tell whether the receiver
  * took the message; they are never retried automatically. */
@@ -198,6 +225,14 @@ const RECEIPT_UNKNOWN = new Set([
 ]);
 
 const RETRYABLE = new Set(["busy", "queue_full", "rate_limited", "timeout", "connection_closed", "cancelled", "transport_error"]);
+
+/** The receipt statuses a sender retries on. This is the one list: the
+ * receiver marks the response retryable from it, decides whether the
+ * dedup record must be released from it, and the durable outbox keeps the
+ * row for exactly these codes. Adding a status here without updating the
+ * release rule is what dropped messages before, so the three uses share
+ * this set instead of three hand-kept copies. */
+export const RETRYABLE_RECEIPT_CODES = new Set(["busy", "queue_full", "rate_limited"]);
 
 export class DeliveryError extends Error {
 	readonly state: string;

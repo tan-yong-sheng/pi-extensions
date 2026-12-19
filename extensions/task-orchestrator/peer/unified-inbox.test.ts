@@ -22,7 +22,7 @@ function snapshot(overrides: Partial<PeerInbox["pending"]> = {}): PeerInbox {
 		pending: {
 			count: 1,
 			rows: [
-				{ messageId: "m-1", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "hello from beta", text: "hello from beta", createdAt: 1_700_000_000_000, held: false },
+				{ messageId: "m-1", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "hello from beta", text: "hello from beta", createdAt: 1_700_000_000_000, held: false, busy: false },
 			],
 			...overrides,
 		},
@@ -248,6 +248,85 @@ describe("unified inbox facade", () => {
 			"/work",
 		);
 		expect(text).toContain("[relevant]");
+	});
+
+	test("a busy-held pending row says it waits for the turn to end", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-busy", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "busy note", text: "busy note body", createdAt: 1_700_000_000_000, held: false, busy: true },
+					{ messageId: "m-held", from: { name: "gamma", ref: "fedcba", instanceId: "inst-gamma" }, summary: "held note", text: "held note body", createdAt: 1_700_000_000_001, held: true, busy: false },
+				],
+				count: 2,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("(queued: receiver busy, delivers when its turn ends)");
+		expect(text).toContain("(held: latched, delivers on next turn or peer action=resume)");
+		// Each explanation is attached to its own row, not just present
+		// somewhere in the output.
+		const lines = text.split("\n");
+		const busyLine = lines.find((line) => line.includes("busy note"));
+		const heldLine = lines.find((line) => line.includes("held note"));
+		expect(busyLine).toContain("(queued: receiver busy, delivers when its turn ends)");
+		expect(heldLine).toContain("(held: latched, delivers on next turn or peer action=resume)");
+		// A held or busy row shows its full text under the summary line.
+		expect(text).toContain("busy note body");
+		expect(text).toContain("held note body");
+	});
+
+	test("a long busy body is bounded so the rows after it stay readable", () => {
+		const long = "x".repeat(50_000);
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-long", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "long note", text: long, createdAt: 1_700_000_000_000, held: false, busy: true },
+					{ messageId: "m-after", from: { name: "gamma", ref: "fedcba", instanceId: "inst-gamma" }, summary: "after note", text: "after body", createdAt: 1_700_000_000_001, held: false, busy: true },
+				],
+				count: 2,
+			}),
+			[],
+			"/work",
+		);
+		// The first body is cut, with a marker that says so.
+		expect(text).toContain("pending body truncated");
+		// The cut is real: no run of body characters past the 2000-char
+		// bound survives, so the marker is not printed next to the whole
+		// 50k body.
+		expect(text).not.toContain("x".repeat(2001));
+		// The row after the long one is still printed.
+		expect(text).toContain("after body");
+	});
+
+	test("a held or busy row's text is stripped of terminal escapes", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-ansi", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "ansi note", text: "\u001b[31mred\u001b[0m\u001b]8;;http://evil\u001b\\click\u001b]8;;\u001b\\", createdAt: 1_700_000_000_000, held: false, busy: true },
+				],
+				count: 1,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("redclick");
+		expect(text).not.toContain("\u001b");
+	});
+
+	test("a row's summary is stripped of terminal escapes too", () => {
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-sum", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "\u001b[31mred\u001b[0m summary", text: "body", createdAt: 1_700_000_000_000, held: false, busy: true },
+				],
+				count: 1,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("red summary");
+		expect(text).not.toContain("\u001b");
 	});
 
 	test("formatOutboxRows carries target, status, attempts and last error", () => {

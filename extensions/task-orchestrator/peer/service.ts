@@ -8,12 +8,12 @@ import {
 	HEARTBEAT_MS,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_PENDING_BYTES,
+	MAX_PENDING_PER_SENDER,
 	MAX_REGISTRATION_BYTES,
 	MAX_FRAME_BYTES,
 	MAX_SEEN_INBOX_ROWS,
 	MAX_SUMMARY_CODE_POINTS,
-	LATCH_HOLD_TTL_MS,
-	QUEUE_TTL_MS,
 	SEND_TIMEOUT_MS,
 	TOTAL_BUDGET,
 	cleanLine,
@@ -31,6 +31,11 @@ import {
 	type Peer,
 	type PeerStatus,
 	type PublicPeer,
+	BUSY_HOLD_TTL_MS,
+	LATCH_HOLD_TTL_MS,
+	MAX_TIMESTAMP_MS,
+	QUEUE_TTL_MS,
+	validTimestamp,
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication, type PeerIntent } from "./publication.ts";
@@ -45,6 +50,7 @@ import {
 	type NotifyNote,
 } from "./notify-status.ts";
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
+import { holdField, holdFlags, holdKind, holdTtl, type PendingHold } from "./pending-hold.ts";
 import { exchange, listenPeer, type PeerServer, type ReceiptStatus } from "./link.ts";
 import { notFoundRefusal } from "./refusal-text.ts";
 import { peerRefFor, targetSafeRefs, withSafeRefs, type DisplayPeer } from "./display-identity.ts";
@@ -73,6 +79,8 @@ export type PeerInbox = {
 			/** True while the row waits on the latch rather than on a busy
 			 * agent. A held row survives far longer than a queued one. */
 			held: boolean;
+			/** True while the row waits for the receiver's turn to end. */
+			busy: boolean;
 		}>;
 	};
 	admission: { senders: number; seen: number; outboundBudget: number };
@@ -203,11 +211,22 @@ type PendingRow = {
 	details: IncomingDetails;
 	createdAt: number;
 	attempts: number;
-	/** Held because the receiver was latched when the message arrived.
-	 * A held row survives far longer than a normal queued row: the
-	 * receiver may come back hours later, and the sender already got a
-	 * "queued" receipt for it. */
-	held?: boolean;
+	/** Why the row waits: "held" for a latched receiver, "busy" for a
+	 * mid-turn one. A row with a hold survives far longer than a plain
+	 * queued row: the receiver may come back hours later. */
+	hold?: PendingHold;
+	/** When the busy turn a "busy" row waited on ended. Stamped once, on
+	 * the first busy->idle transition after the row arrived, so a later
+	 * turn does not restart its TTL. Absent on a row that never waited on
+	 * a turn, or on a held row. */
+	releaseAt?: number;
+	/** True when the row was restored from disk. A restored row arrived
+	 * before the current turn, so it has no delivery attempt pending in
+	 * it and the busy TTL can expire it mid-turn. */
+	restored?: boolean;
+	/** Bytes the row occupies in the persisted queue. The queue is rewritten
+	 * whole on every arrival, so the total is what bounds that cost. */
+	bytes: number;
 };
 
 /** Each pending row stores the sender twice (`sender` and `details.from`),
@@ -217,12 +236,36 @@ function pendingFileBudgetBytes(): number {
 	return MAX_PENDING * (2 * MAX_FRAME_BYTES + 2 * MAX_REGISTRATION_BYTES) + MAX_REGISTRATION_BYTES;
 }
 
+/** A row as it is stored on disk: the same as a live row, minus the
+ * per-process fields (`restored`) and the derived byte count. */
+export type StoredPendingRow = Omit<PendingRow, "bytes" | "restored">;
+
+/** Bytes one pending row occupies on disk.
+ *
+ * The row is measured with its turn-end stamp already in place. The stamp
+ * is written when the turn ends, so a row that is admitted against the
+ * byte cap must still fit after it grows: counting it in advance keeps the
+ * cached byte count equal to the row's real cost on disk. The placeholder
+ * carries a full-width timestamp, so the count is never below the cost.
+ * Exported for tests: the guarantee is that the charged bytes are never
+ * below the stored bytes. */
+export function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
+	return Buffer.byteLength(JSON.stringify({ ...row, releaseAt: row.releaseAt ?? STAMP_PLACEHOLDER })) + 1;
+}
+
+/** A placeholder turn-end stamp used for the byte count. It is the widest
+ * timestamp the protocol accepts (`MAX_TIMESTAMP_MS`, 16 digits), so the
+ * charged count covers a real stamp whatever the clock says: a 13-digit
+ * `Date.now()` is narrower, and a mocked or future clock cannot widen the
+ * reserved room. */
+const STAMP_PLACEHOLDER = MAX_TIMESTAMP_MS;
+
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
  * reaches the queue. */
-function validQueuedRow(row: unknown): row is PendingRow {
+function validQueuedRow(row: unknown): row is StoredPendingRow {
 	if (typeof row !== "object" || row === null) return false;
-	const r = row as Partial<PendingRow>;
+	const r = row as Partial<StoredPendingRow>;
 	if (
 		typeof r.key !== "string" ||
 		typeof r.sender?.instanceId !== "string" ||
@@ -263,6 +306,14 @@ function validQueuedRow(row: unknown): row is PendingRow {
 	// encodeFrame counts the trailing LF, so the JSON alone must leave one
 	// byte of headroom under MAX_FRAME_BYTES.
 	if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) return false;
+	// A release stamp, when present, must be a real timestamp; anything else
+	// would make the expiry arithmetic NaN and never expire the row.
+	if (r.releaseAt !== undefined && !validTimestamp(r.releaseAt)) return false;
+	// The hold is read from disk, so it is untrusted input like every other
+	// field: only the two known kinds are accepted. An unknown value is
+	// rejected instead of read as "no hold", so a corrupt file cannot turn
+	// into a row that waits on the long latch lifetime.
+	if (r.hold !== undefined && r.hold !== "held" && r.hold !== "busy") return false;
 	return true;
 }
 
@@ -387,18 +438,28 @@ export function createPeerService(opts: {
 		}
 	}
 
-	function persistPending() {
+	function persistPending(): boolean {
 		try {
 			if (pending.length === 0) {
 				rmSync(pendingFile, { force: true });
 				ensurePendingDirMode();
-				return;
+				return true;
 			}
 			mkdirSync(pendingDir, { recursive: true, mode: 0o700 });
 			ensurePendingDirMode();
 			const tmp = `${pendingFile}.tmp`;
 			rmSync(tmp, { force: true });
-			writeFileSync(tmp, JSON.stringify({ sessionId: opts.session.id, rows: pending }), { mode: 0o600 });
+			// `restored` is a property of this process's read, not of the
+			// row: it is not written back to disk. `bytes` is recomputed
+			// on load, so the disk copy does not carry it either.
+			writeFileSync(
+				tmp,
+				JSON.stringify({
+					sessionId: opts.session.id,
+					rows: pending.map(({ restored: _restored, bytes: _bytes, ...row }) => row),
+				}),
+				{ mode: 0o600 },
+			);
 			try {
 				chmodSync(tmp, 0o600);
 			} catch {
@@ -406,9 +467,27 @@ export function createPeerService(opts: {
 				// drop the persist and lose the queued rows.
 			}
 			renameSync(tmp, pendingFile);
+			return true;
 		} catch {
-			// Best-effort: the in-memory queue still works without it.
+			return false;
 		}
+	}
+
+	/** Push a row and persist it. A row that cannot be written is rolled
+	 * back: the "queued" receipt promises the message survives a restart,
+	 * so a failed write is a retryable queue_full, not a silent loss. */
+	function pushPending(row: PendingRow): boolean {
+		pending.push(row);
+		if (persistPending()) return true;
+		pending.pop();
+		return false;
+	}
+
+	/** Total bytes the pending queue occupies. */
+	function pendingBytes(): number {
+		let total = 0;
+		for (const row of pending) total += row.bytes;
+		return total;
 	}
 
 	function loadPending() {
@@ -452,19 +531,52 @@ export function createPeerService(opts: {
 			for (const row of raw.rows) {
 				if (!validQueuedRow(row)) continue;
 				const r = row;
-				// A held row waited on the latch, so it keeps the long TTL.
-				const ttl = r.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
-				if (now - r.createdAt > ttl) continue;
+				// A held row waited on the latch and a busy row waited on a
+				// turn, so both keep the long TTL. A busy row whose turn end
+				// was recorded keeps that anchor; one restored without a stamp
+				// waited no later than this service's start, so anchor there:
+				// a restart is itself a delivery opportunity. A plain row
+				// parked through a busy turn was stamped with the turn end,
+				// so it keeps that anchor too: its short queue TTL runs from
+				// the turn boundary, not from an arrival that happened while
+				// delivery was impossible.
+				const kind = holdKind(r);
+				const releaseAt = typeof r.releaseAt === "number" ? r.releaseAt : undefined;
+				const anchor =
+					kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : (releaseAt ?? r.createdAt);
+				if (now - anchor > holdTtl(kind)) continue;
+				// The queue cap truncates the rest of the file: the queue is
+				// shared, so the first rows in the file keep the slots. The
+				// per-sender cap below skips a sender instead, so one
+				// over-quota sender cannot push every later sender out.
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
-				pending.push({
+				// A queue written before the per-sender cap existed can hold
+				// more rows from one sender than the cap allows. Restore
+				// within the cap: skip the excess rows instead of letting
+				// one sender occupy the shared queue after a restart.
+				const fromSender = pending.filter((entry) => entry.sender.instanceId === r.sender.instanceId).length;
+				if (fromSender >= MAX_PENDING_PER_SENDER) continue;
+				const stored: StoredPendingRow = {
 					key: r.key,
 					sender: r.sender,
 					frame: r.frame,
 					details: r.details,
 					createdAt: r.createdAt,
 					attempts: typeof r.attempts === "number" ? r.attempts : 0,
-					...(r.held === true ? { held: true } : {}),
-				});
+					...holdField(kind),
+					...(releaseAt !== undefined ? { releaseAt } : {}),
+				};
+				// The byte count is the stored shape: the process-only
+				// `restored` flag is not written to disk, so counting it would
+				// charge every restored row for bytes it never occupies.
+				// The byte cap bounds NEW arrivals. A row that was already
+				// confirmed to the sender as "queued" is kept on restore even
+				// when it does not fit: dropping it would lose a message the
+				// sender was told was safe, and the sender settles the
+				// receipt as sent, so it never retries. The file-size check
+				// above and the row cap keep the restore bounded.
+				const bytes = pendingRowBytes(stored);
+				pending.push({ ...stored, restored: true, bytes });
 				recordInbound(r.sender, r.frame, r.details, "queued", r.createdAt);
 			}
 			persistPending();
@@ -481,6 +593,10 @@ export function createPeerService(opts: {
 	let current: Peer | null = null;
 	const published = createPublishedReg((id) => registry.readPeer(id));
 	let phase: "idle" | "busy" = "idle";
+	// Service start. A busy row restored from disk without a recorded
+	// turn-end stamp gets a fresh window from here: the restart is itself a
+	// delivery opportunity.
+	const startedAt = Date.now();
 	const publication = createPublication({ registry, cwd: opts.session.cwd, publish });
 	let inbound: "accept" | "refuse" = "accept";
 	let stopped = false;
@@ -630,21 +746,39 @@ export function createPeerService(opts: {
 	}
 
 	// Holding, not dropping, keeps the sender's "queued" receipt true: the
-	// message lands once the latch clears.
-	function holdForLatch(
+	// message lands once the latch clears, or once the busy turn ends.
+	function holdRow(
+		kind: PendingHold,
 		sender: PublicPeer,
 		frame: MessageFrame,
 		key: string,
 		details: IncomingDetails,
 		now: number,
 	): ReceiptStatus {
-		if (pending.length >= MAX_PENDING) {
+		const row = { key, sender, frame, details, createdAt: now, attempts: 0, hold: kind } as const;
+		// The queue is shared, so one sender must not be able to fill it.
+		const fromSender = pending.filter((entry) => entry.sender.instanceId === sender.instanceId).length;
+		if (pending.length >= MAX_PENDING || fromSender >= MAX_PENDING_PER_SENDER) {
 			ledger.set(key, "queue_full", now);
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0, held: true });
-		persistPending();
+		// The queue is rewritten whole on every arrival, so the total bytes
+		// bound that cost. A row that does not fit is refused rather than
+		// admitted: the sender already has a retry path (queue_full). The
+		// size is computed after the count checks so a refused row is not
+		// serialized for nothing.
+		const bytes = pendingRowBytes(row);
+		if (pendingBytes() + bytes > MAX_PENDING_BYTES) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
+		if (!pushPending({ ...row, bytes })) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
 		return "queued";
@@ -652,8 +786,10 @@ export function createPeerService(opts: {
 
 	async function deliver(sender: PublicPeer, frame: MessageFrame, key: string): Promise<ReceiptStatus> {
 		const now = Date.now();
+		// Expired rows must not count toward the queue cap.
+		pruneExpired(now);
 		const details = detailsFor(sender, frame);
-		if (stopped) return holdForLatch(sender, frame, key, details, now);
+		if (stopped) return holdRow("held", sender, frame, key, details, now);
 		if (shuttingDown) {
 			ledger.set(key, "dropped", now);
 			recordInbound(sender, frame, details, "dropped", now);
@@ -664,6 +800,9 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "refused", now);
 			return "refused";
 		}
+		// Mid-turn: a steer would interrupt the turn, so the message waits
+		// for the turn to end.
+		if (phase === "busy") return holdRow("busy", sender, frame, key, details, now);
 		if (host.canSubmit()) {
 			// Record before the await: a submission still in flight must be
 			// visible, and arrival order must not depend on which submit
@@ -685,11 +824,84 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ key, sender, frame, details, createdAt: now, attempts: 0 });
-		persistPending();
+		const plain = { key, sender, frame, details, createdAt: now, attempts: 0 } as const;
+		const plainBytes = pendingRowBytes(plain);
+		const fromSender = pending.filter((entry) => entry.sender.instanceId === sender.instanceId).length;
+		if (fromSender >= MAX_PENDING_PER_SENDER || pendingBytes() + plainBytes > MAX_PENDING_BYTES) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
+		if (!pushPending({ ...plain, bytes: plainBytes })) {
+			ledger.set(key, "queue_full", now);
+			recordInbound(sender, frame, details, "queue_full", now);
+			return "queue_full";
+		}
 		ledger.set(key, "queued", now);
 		recordInbound(sender, frame, details, "queued", now);
 		return "queued";
+	}
+
+	// The latch supersedes the busy wait: while stopped, a busy-held row
+	// gets the latch's lifetime and label until resume() or the next run.
+	function effectiveHoldKind(row: { hold?: unknown; held?: unknown }): PendingHold | undefined {
+		const kind = holdKind(row);
+		return stopped && kind === "busy" ? "held" : kind;
+	}
+
+	// The latch's own clock starts when it engages, not when a row
+	// arrived: a busy row that waited on a turn for an hour must not have
+	// that hour charged against the latch's day when the latch engages.
+	// Rows that arrived while already latched keep their arrival anchor.
+	let latchedAt: number | undefined;
+	function latchAnchor(row: PendingRow): number {
+		return holdKind(row) === "held" ? row.createdAt : (latchedAt ?? row.createdAt);
+	}
+
+	// Expiry anchor for a row: a busy-held row's clock starts when the turn
+	// it waited on ended (stamped once per row), or at service start for a
+	// row restored from disk without a stamp, not when it arrived. While
+	// the phase is still busy its TTL has not started, so it cannot expire
+	// mid-turn.
+	function pendingRowExpired(row: PendingRow, now: number): boolean {
+		const kind = effectiveHoldKind(row);
+		// Only latch-held rows can expire mid-turn: they are the only rows
+		// a turn can still submit. Busy-held and plain rows wait on the
+		// turn boundary, so expiring one mid-turn would drop a message
+		// that never got a delivery attempt.
+		if (phase === "busy" && kind !== "held") {
+			// A row restored from disk did not arrive during the current
+			// turn, so it has no delivery attempt pending here: its busy
+			// TTL, anchored at the service start, still applies and the
+			// row can expire while the turn runs on.
+			if (kind === "busy" && row.restored === true) {
+				return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;
+			}
+			return false;
+		}
+		if (kind === "held") return now - latchAnchor(row) > LATCH_HOLD_TTL_MS;
+		if (kind === "busy") {
+			return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;
+		}
+		// A plain row parked through a busy turn was stamped with the
+		// turn end, so its short queue TTL runs from there rather than
+		// from an arrival that happened while delivery was impossible.
+		return now - (row.releaseAt ?? row.createdAt) > QUEUE_TTL_MS;
+	}
+
+	// Drop rows past their TTL wherever they are noticed: a dead row must
+	// not count toward MAX_PENDING or linger on disk until the next flush.
+	function pruneExpired(now: number) {
+		let removed = false;
+		for (let i = pending.length - 1; i >= 0; i -= 1) {
+			const row = pending[i]!;
+			if (!pendingRowExpired(row, now)) continue;
+			pending.splice(i, 1);
+			removed = true;
+			ledger.set(row.key, "expired", now);
+			settleInbound(row.sender, row.frame, "expired");
+		}
+		if (removed) persistPending();
 	}
 
 	async function flushPending(): Promise<void> {
@@ -702,8 +914,9 @@ export function createPeerService(opts: {
 	}
 
 	async function flushPendingOnce() {
-		if (stopped || shuttingDown || !host.canSubmit()) return;
 		const now = Date.now();
+		pruneExpired(now);
+		if (stopped || shuttingDown || !host.canSubmit()) return;
 		// Submit every row before awaiting any of them: the delivery layer
 		// holds each frame for its batch window, so serial awaits would pay
 		// the window once per row and the frames could never share one
@@ -713,16 +926,26 @@ export function createPeerService(opts: {
 		// Walk pending in arrival order: a batch numbers its frames, so the
 		// delivery order must match the order the frames arrived.
 		for (const row of pending.slice()) {
-			// Expiry is measured from receipt, matching upstream's
-			// min(now + TTL, sentAt + TTL) without trusting sender clocks.
-			// A held row gets the long TTL: it was waiting on the latch,
-			// not on a busy agent.
-			const ttl = row.held === true ? LATCH_HOLD_TTL_MS : QUEUE_TTL_MS;
-			if (now - row.createdAt > ttl) {
-				const at = pending.indexOf(row);
-				if (at >= 0) pending.splice(at, 1);
-				ledger.set(row.key, "expired", now);
+			// Mid-turn only latch-held rows may submit: resume() and
+			// agent_start release them into the turn that is starting.
+			// Busy-held and plain rows wait for the turn to end.
+			if (phase === "busy" && effectiveHoldKind(row) !== "held") continue;
+			// Expiry was checked once before this loop, but each submit
+			// awaits the delivery layer and a concurrent deliver() can
+			// prune the row. Never submit a row that is gone or past its
+			// TTL: the sender already got "queued", and submitting an
+			// expired row would overwrite its "expired" ledger state with
+			// "accepted".
+			if (!pending.includes(row)) continue;
+			if (pendingRowExpired(row, Date.now())) {
+				// The row expired between the pre-loop check and now:
+				// prune it here, so a stale row does not linger on disk
+				// or count toward the queue capacity.
+				const index = pending.indexOf(row);
+				if (index >= 0) pending.splice(index, 1);
+				ledger.set(row.key, "expired", Date.now());
 				settleInbound(row.sender, row.frame, "expired");
+				persistPending();
 				continue;
 			}
 			let promise: Promise<unknown>;
@@ -922,6 +1145,10 @@ export function createPeerService(opts: {
 	}
 
 	function inbox(limit = 10): PeerInbox {
+		// Expiry is enforced wherever the queue is noticed, reads
+		// included: a row past its TTL must not stay visible (or count
+		// toward the cap) until the next flush.
+		pruneExpired(Date.now());
 		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
 		// Refs are computed without the git metadata `list()` attaches: this
 		// read runs on every footer refresh and must stay cheap.
@@ -954,7 +1181,7 @@ export function createPeerService(opts: {
 					summary: row.details.summary,
 					text: row.details.text,
 					createdAt: row.createdAt,
-					held: row.held === true,
+					...holdFlags({ hold: effectiveHoldKind(row) }),
 				})),
 			},
 			admission: { ...admission.stats(), outboundBudget: budget },
@@ -984,6 +1211,39 @@ export function createPeerService(opts: {
 		registry,
 		setPhase(next, status) {
 			const changed = phase !== next;
+			// The turn is over: stamp every busy-held row that has not been
+			// stamped yet, so its TTL runs from the turn it waited on and a
+			// later turn cannot restart that clock.
+			if (changed && phase === "busy" && next === "idle") {
+				const now = Date.now();
+				// Expire restored busy rows past their service-start deadline
+				// while the phase is still busy, before the turn-end stamp
+				// gives them a fresh anchor.
+				pruneExpired(now);
+				let stamped = false;
+				for (const row of pending) {
+					// Stamp every row that waited on this turn, busy-held
+					// and plain alike, once: its TTL runs from the turn it
+					// waited on, so a long turn cannot expire a message
+					// that never got a delivery attempt, and a later turn
+					// cannot restart that clock. Latch-held rows keep
+					// their own latch TTL.
+					// Stamp by the persisted hold, not the effective one:
+					// a latch on at the turn end must not stop a busy-held
+					// row from being stamped, or after resume() its TTL
+					// would anchor at the service start instead of this
+					// turn end.
+					if (holdKind(row) !== "held" && row.releaseAt === undefined) {
+						row.releaseAt = now;
+						// The stamp's room is reserved in the row's byte
+						// count, so the cached count stays correct and the
+						// queue does not grow past the byte cap behind the
+						// accounting's back.
+						stamped = true;
+					}
+				}
+				if (stamped) persistPending();
+			}
 			phase = next;
 			publish({ status: next });
 			// Tell live peers we went idle so their presence updates without
@@ -1006,6 +1266,7 @@ export function createPeerService(opts: {
 		abortIntent: publication.abortIntent,
 		resume() {
 			stopped = false;
+			latchedAt = undefined;
 			host.notify("Peer inbound resumed; latched refusals cleared.");
 			// Held mail exists precisely because the latch blocked it;
 			// clearing the latch without flushing would leave it parked
@@ -1015,6 +1276,7 @@ export function createPeerService(opts: {
 		latch() {
 			if (stopped) return;
 			stopped = true;
+			latchedAt ??= Date.now();
 			host.notify(
 				"Peer inbound latched after an observed cancellation; peer messages are held until peer action=resume (or the next run).",
 			);

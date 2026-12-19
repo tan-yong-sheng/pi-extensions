@@ -13,8 +13,12 @@ import {
 	CAPABILITY,
 	DeliveryError,
 	MAX_FRAME_BYTES,
+	MAX_PENDING_BYTES,
 	MAX_MESSAGE_CHARS,
 	MAX_PENDING,
+	MAX_PENDING_PER_SENDER,
+	BUSY_HOLD_TTL_MS,
+	QUEUE_TTL_MS,
 	codePointLength,
 	encodeFrame,
 	frameReader,
@@ -27,8 +31,8 @@ import {
 } from "./protocol.ts";
 import { createPeerRegistry, peerPaths, processAlive } from "./registry.ts";
 import { createAdmissionPolicy, createStatusLedger } from "./inbox.ts";
-import { createPeerService, type PeerService, type PeerServiceHost } from "./service.ts";
-import type { IncomingDetails, Peer } from "./protocol.ts";
+import { createPeerService, pendingRowBytes, type PeerService, type PeerServiceHost } from "./service.ts";
+import type { IncomingDetails, Peer, PublicPeer } from "./protocol.ts";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -379,6 +383,28 @@ describe("inbox", () => {
 		if (admission.admitted) admission.rollback();
 		const again = policy.admit(sender, frame("m1"), 1000);
 		expect(again.admitted).toBe(true);
+	});
+
+	test("release clears the dedup record but does not refund the rate token", () => {
+		const policy = createAdmissionPolicy();
+		// Spend 29 of the 30 burst tokens, committing each message.
+		for (let index = 0; index < 29; index += 1) {
+			const admission = policy.admit(sender, frame(`m${index}`, `body ${index}`), 1000);
+			expect(admission.admitted).toBe(true);
+			if (admission.admitted) admission.commit();
+		}
+		// The next frame spends the last token, then is released because the
+		// receiver refused it retryably (a full queue). Its dedup record goes
+		// away, but the token it cost stays spent.
+		const refused = policy.admit(sender, frame("retry", "retry body"), 1000);
+		expect(refused.admitted).toBe(true);
+		if (refused.admitted) {
+			refused.commit();
+			refused.release?.();
+		}
+		const retry = policy.admit(sender, frame("retry", "retry body"), 1000);
+		expect(retry.admitted).toBe(false);
+		if (!retry.admitted) expect(retry.reason).toBe("rate_limited");
 	});
 
 	test("status ledger keeps queued rows and evicts settled ones", () => {
@@ -886,9 +912,9 @@ describe("peer service end to end", () => {
 		};
 		const row = (n: number) => ({
 			key: `m-${n}`,
-			sender,
+			sender: { ...sender, instanceId: `ia-${n}` },
 			frame: { v: 1, type: "message", requestId: `r-${n}`, messageId: `m-${n}`, text: `msg ${n}`, summary: `msg ${n}`, sentAt: Date.now() },
-			details: { from: sender, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
+			details: { from: { ...sender, instanceId: `ia-${n}` }, text: `msg ${n}`, summary: `msg ${n}`, messageId: `m-${n}`, sentAt: Date.now() },
 			createdAt: Date.now(),
 			attempts: 0,
 		});
@@ -1164,5 +1190,647 @@ describe("peer service end to end", () => {
 		expect(history).toHaveLength(2);
 		expect(history.find((row) => row.from.name === "alpha")?.text).toHaveLength(2000);
 		expect(history.find((row) => row.from.name === "gamma")?.text).toBe("from gamma");
+	});
+
+	test("a message sent while the receiver is busy is queued and delivered when its turn ends", async () => {
+		const dir = tempDir("peer-e2e-busy-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// The receiver is mid-turn: a steer would interrupt it, so the
+		// message waits for the turn to end. Every assertion below follows
+		// an awaited call, so no sleep is needed: send() resolves after the
+		// receiver's deliver() queued the row, and flushPending() resolves
+		// after every submission settled.
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "after your turn" });
+		expect(receipt.status).toBe("queued");
+		expect(received).toHaveLength(0);
+		expect(b.inbox().pending.count).toBe(1);
+		expect(b.inbox().pending.rows[0]?.busy).toBe(true);
+		expect(b.inbox().pending.rows[0]?.held).toBe(false);
+
+		// A flush while the turn is still running must not deliver.
+		await b.flushPending();
+		expect(received).toHaveLength(0);
+		expect(b.inbox().pending.count).toBe(1);
+
+		// The turn ends: the queued message lands.
+		b.setPhase("idle");
+		await b.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("after your turn");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("a sender cannot fill the shared pending queue while the receiver is busy", async () => {
+		const dir = tempDir("peer-e2e-busy-per-sender-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// The receiver is mid-turn, so every message waits in the shared
+		// queue. One sender must not be able to occupy all of it.
+		b.setPhase("busy");
+		const statuses: string[] = [];
+		for (let i = 0; i < MAX_PENDING_PER_SENDER + 2; i += 1) {
+			try {
+				statuses.push((await a.send({ target: "beta", text: `mail ${i}` })).status);
+			} catch (error) {
+				// A refused receipt is an error on the sender side.
+				statuses.push(error instanceof DeliveryError ? error.code : "error");
+			}
+		}
+		expect(statuses.filter((status) => status === "queued")).toHaveLength(MAX_PENDING_PER_SENDER);
+		expect(statuses.filter((status) => status === "queue_full")).toHaveLength(2);
+		expect(b.inbox().pending.count).toBe(MAX_PENDING_PER_SENDER);
+	});
+
+	test("a queue_full refusal stays admissible so the sender's retry is not refused as a duplicate", async () => {
+		const dir = tempDir("peer-e2e-queue-full-retry-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// Fill the per-sender quota, then send one more message with a
+		// fixed messageId. The refusal is retryable, so the same messageId
+		// must be admissible again: a dedup record would refuse the retry
+		// as a duplicate and the message would be lost.
+		b.setPhase("busy");
+		const fixed = "fixed-message-id";
+		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
+			await a.send({ target: "beta", text: `mail ${i}` });
+		}
+		let refused = "";
+		try {
+			await a.send({ target: "beta", text: "retry me", messageId: fixed });
+		} catch (error) {
+			refused = error instanceof DeliveryError ? error.code : "error";
+		}
+		expect(refused).toBe("queue_full");
+
+		// The retry carries the same messageId and text. It must not be
+		// refused as a duplicate; the queue is still full, so the retry is
+		// refused the same way, with a retryable code.
+		let retryCode = "";
+		try {
+			await a.send({ target: "beta", text: "retry me", messageId: fixed });
+			retryCode = "accepted";
+		} catch (error) {
+			retryCode = error instanceof DeliveryError ? error.code : "error";
+		}
+		expect(retryCode).toBe("queue_full");
+	});
+
+	test("the charged bytes of a row cover the turn-end stamp it gets later", () => {
+		const sender: PublicPeer = {
+			version: 2,
+			protocol: 1,
+			id: "alpha",
+			instanceId: "alpha-1",
+			name: "alpha",
+			cwd: "/tmp",
+			pid: 1,
+			startedAt: 1,
+			updatedAt: 1,
+			status: "idle",
+			inbound: "accept",
+			socketPath: "/tmp/alpha.sock",
+			ref: "alpha",
+		};
+		const row = {
+			key: "sb:m0",
+			sender,
+			frame: {
+				v: 1 as const,
+				type: "message" as const,
+				requestId: "r0",
+				messageId: "m0",
+				text: "mail",
+				summary: "mail",
+				sentAt: 1,
+			},
+			details: {
+				from: sender,
+				text: "mail",
+				summary: "mail",
+				messageId: "m0",
+				sentAt: 1,
+			},
+			createdAt: 1,
+			attempts: 0,
+		};
+		const charged = pendingRowBytes(row);
+		// The stamp is written after admission, so the charged count has to
+		// cover the row once the stamp is on it. Measure the row as it will
+		// actually be stored: a real 13-digit stamp, serialized with every
+		// other field, must fit in the charged budget. Comparing two
+		// `pendingRowBytes` calls would be vacuous, because both use the
+		// same placeholder.
+		const storedBytes = Buffer.byteLength(JSON.stringify({ ...row, releaseAt: Date.now() })) + 1;
+		expect(storedBytes).toBeLessThanOrEqual(charged);
+		// And the reserve is real: the unstamped row alone is smaller than
+		// the charged count, so the difference is the stamp's room.
+		expect(charged).toBeGreaterThan(Buffer.byteLength(JSON.stringify(row)) + 1);
+	});
+
+	test("a restored queue keeps a row the sender was already told was queued", async () => {
+		const dir = tempDir("peer-e2e-restore-keeps-confirmed-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		// A queue written before the byte cap existed: two confirmed rows
+		// whose total size is over the byte cap. The restore path must keep
+		// both: the sender was told "queued" and settles that receipt as
+		// sent, so dropping a row would lose the message for good.
+		const sessionId = "sb";
+		const fileName = `${sessionId}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const big = "y".repeat(MAX_MESSAGE_CHARS);
+		const rows = [0, 1, 2, 3, 4].map((index) => ({
+			key: `sb:m${index}`,
+			sender: {
+				id: "alpha",
+				instanceId: "alpha-1",
+				name: "alpha",
+				ref: "alpha",
+				cwd: "/tmp",
+				gitContext: null,
+			},
+			frame: {
+				v: 1,
+				type: "message",
+				requestId: `r${index}`,
+				messageId: `m${index}`,
+				text: big,
+				summary: `mail ${index}`,
+				sentAt: 1,
+			},
+			details: {
+				from: {
+					id: "alpha",
+					instanceId: "alpha-1",
+					name: "alpha",
+					ref: "alpha",
+					cwd: "/tmp",
+					gitContext: null,
+				},
+				text: big,
+				summary: `mail ${index}`,
+				messageId: `m${index}`,
+				sentAt: 1,
+			},
+			createdAt: Date.now(),
+			attempts: 0,
+		}));
+		writeFileSync(join(pendingDir, fileName), JSON.stringify({ sessionId, rows }), { mode: 0o600 });
+
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(5);
+	});
+
+	test("a restored queue is trimmed to the per-sender cap", async () => {
+		const dir = tempDir("peer-e2e-restore-per-sender-");
+		const pendingDir = join(dir, "peer-pending");
+		mkdirSync(pendingDir, { recursive: true });
+		// A queue written before the per-sender cap existed: seven rows from
+		// one sender. The restore path must keep at most the cap.
+		const sessionId = "sb";
+		const fileName = `${sessionId}-${createHash("sha256").update(sessionId).digest("hex").slice(0, 12)}.json`;
+		const rows = Array.from({ length: MAX_PENDING_PER_SENDER + 2 }, (_, index) => ({
+			key: `sb:m${index}`,
+			sender: {
+				id: "alpha",
+				instanceId: "alpha-1",
+				name: "alpha",
+				ref: "alpha",
+				cwd: "/tmp",
+				gitContext: null,
+			},
+			frame: {
+				v: 1,
+				type: "message",
+				requestId: `r${index}`,
+				messageId: `m${index}`,
+				text: `mail ${index}`,
+				summary: `mail ${index}`,
+				sentAt: 1,
+			},
+			details: {
+				from: {
+					id: "alpha",
+					instanceId: "alpha-1",
+					name: "alpha",
+					ref: "alpha",
+					cwd: "/tmp",
+					gitContext: null,
+				},
+				text: `mail ${index}`,
+				summary: `mail ${index}`,
+				messageId: `m${index}`,
+				sentAt: 1,
+			},
+			createdAt: Date.now(),
+			attempts: 0,
+		}));
+		writeFileSync(join(pendingDir, fileName), JSON.stringify({ sessionId, rows }), { mode: 0o600 });
+
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: sessionId, name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await b.stop();
+		});
+		await b.start();
+		expect(b.inbox().pending.count).toBe(MAX_PENDING_PER_SENDER);
+	});
+
+	test("a busy queue refuses a row that does not fit its byte budget", async () => {
+		const dir = tempDir("peer-e2e-busy-bytes-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// Each row stores the message in both `frame` and `details`, so a
+		// 900k payload costs about 1.8 MB per row: only two rows fit under
+		// the 4 MB budget, and the third is refused by the byte cap, well
+		// before the per-sender cap of five rows would apply.
+		b.setPhase("busy");
+		const big = "x".repeat(900_000);
+		const statuses: string[] = [];
+		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
+			try {
+				statuses.push((await a.send({ target: "beta", text: `${i}:${big}` })).status);
+			} catch (error) {
+				statuses.push(error instanceof DeliveryError ? error.code : "error");
+			}
+		}
+		// Exactly two rows fit under the 4 MB budget, so the last three
+		// sends are refused and the queue holds exactly the two survivors.
+		expect(statuses).toEqual(["queued", "queued", "queue_full", "queue_full", "queue_full"]);
+		expect(b.inbox().pending.count).toBe(2);
+	});
+
+	test("the turn-end stamp does not push the persisted queue past the byte cap", async () => {
+		const dir = tempDir("peer-e2e-stamp-bytes-");
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", []) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// Fill the queue to just under the byte cap with big rows, then end
+		// the turn: every row gets a turn-end stamp, which grows the file.
+		// The stamp's room has to be reserved at admission, so the file
+		// stays under the cap.
+		b.setPhase("busy");
+		// Size the rows so the pre-stamp total sits within the stamp
+		// headroom of the cap: 900k rows leave ~590 KB headroom, which a
+		// 13-digit releaseAt (~30 bytes each) cannot exhaust even if
+		// pendingRowBytes reserves no room for the stamp.
+		const big = "x".repeat(950_000);
+		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
+			try {
+				await a.send({ target: "beta", text: `${i}:${big}` });
+			} catch (error) {
+				// The byte cap refuses the later rows; that is the point of
+				// the test, so a refusal is expected here.
+				expect(error instanceof DeliveryError ? error.code : "error").toBe("queue_full");
+			}
+		}
+		b.setPhase("idle");
+
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] };
+		expect(stored.rows.length).toBeGreaterThan(0);
+		expect(stored.rows.every((row) => typeof row.releaseAt === "number")).toBe(true);
+		expect(statSync(pendingPath).size).toBeLessThanOrEqual(MAX_PENDING_BYTES);
+	});
+
+	test("a plain row parked through a busy turn is not expired at the turn end", async () => {
+		const dir = tempDir("peer-e2e-plain-busy-");
+		const received: IncomingDetails[] = [];
+		// The receiver cannot take rows right now, so a message that
+		// arrives while idle waits as a plain queued row with the short
+		// queue TTL.
+		let canSubmit = false;
+		const plainHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: plainHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		const receipt = await a.send({ target: "beta", text: "plain mail" });
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.rows[0]?.busy).toBe(false);
+		expect(b.inbox().pending.rows[0]?.held).toBe(false);
+
+		// A turn starts and runs longer than the plain queue TTL. The row
+		// cannot be submitted mid-turn, so it must not expire mid-turn
+		// either: expiring it would drop a message that never got a
+		// delivery attempt.
+		b.setPhase("busy");
+		const realNow = Date.now;
+		try {
+			Date.now = () => realNow() + QUEUE_TTL_MS + 1000;
+			await b.flushPending();
+			expect(b.inbox().pending.count).toBe(1);
+			// The turn ends while the clock is still advanced: the turn-end
+			// stamp has to be the real turn end, so the stamp is taken
+			// inside the advanced clock. A stamp taken later would start
+			// the row's TTL at a moment the row never saw.
+			b.setPhase("idle");
+		} finally {
+			Date.now = realNow;
+		}
+
+		// The turn ends: the row's TTL restarts from the turn end, and it
+		// delivers once the host can submit again.
+		canSubmit = true;
+		await b.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("plain mail");
+		expect(b.inbox().pending.count).toBe(0);
+	});
+
+	test("a busy-held row survives a receiver restart with its hold and TTL anchor intact", async () => {
+		const dir = tempDir("peer-e2e-busy-restart-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "busy mail" });
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.rows[0]?.busy).toBe(true);
+		await b.stop();
+
+		// Age the persisted row past the busy TTL. A restart re-anchors the
+		// TTL to the new service's start, so a clock anchored to createdAt
+		// would drop the row here; the row must survive.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		// A restart mid-turn reloads the row from disk. Its busy TTL
+		// anchors to the new service's start, so the wait during the
+		// restart does not count against it.
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+		expect(b2.inbox().pending.rows[0]?.busy).toBe(true);
+		expect(b2.inbox().pending.rows[0]?.held).toBe(false);
+
+		// Still mid-turn after the restart: a flush must not deliver.
+		b2.setPhase("busy");
+		await b2.flushPending();
+		expect(received).toHaveLength(0);
+
+		b2.setPhase("idle");
+		await b2.flushPending();
+		expect(received).toHaveLength(1);
+		expect(received[0].text).toBe("busy mail");
+	});
+
+	test("a later turn does not restart a busy row's TTL clock", async () => {
+		const dir = tempDir("peer-e2e-busy-release-once-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "wait for me" });
+		expect(receipt.status).toBe("queued");
+		b.setPhase("idle");
+
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const first = (JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] }).rows[0]?.releaseAt;
+		expect(typeof first).toBe("number");
+
+		// A later turn must leave the stamp alone, so the row expires one
+		// hour after the turn it actually waited on.
+		b.setPhase("busy");
+		b.setPhase("idle");
+		const second = (JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] }).rows[0]?.releaseAt;
+		expect(second).toBe(first);
+	});
+
+	test("a plain row parked through a busy turn keeps its turn-end anchor across a restart", async () => {
+		const dir = tempDir("peer-e2e-plain-restart-");
+		const received: IncomingDetails[] = [];
+		// The receiver cannot take rows right now, so the message arrives as
+		// a plain queued row, not a busy-held one. A busy row carries a
+		// one-hour TTL, so a test that only saw a busy row could not tell a
+		// plain-row restore that ignores the turn-end stamp from one that
+		// honors it.
+		let canSubmit = false;
+		const plainHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: plainHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		// The row arrives while the receiver is idle but cannot submit, so
+		// it waits as a plain queued row with the short queue TTL.
+		const receipt = await a.send({ target: "beta", text: "plain mail" });
+		expect(receipt.status).toBe("queued");
+		expect(b.inbox().pending.rows[0]?.busy).toBe(false);
+		expect(b.inbox().pending.rows[0]?.held).toBe(false);
+
+		// A turn starts and runs past the plain queue TTL. The row must not
+		// expire mid-turn, and the turn end stamps its anchor.
+		b.setPhase("busy");
+		const realNow = Date.now;
+		try {
+			Date.now = () => realNow() + QUEUE_TTL_MS + 1000;
+			await b.flushPending();
+			expect(b.inbox().pending.count).toBe(1);
+			b.setPhase("idle");
+		} finally {
+			Date.now = realNow;
+		}
+
+		// Age the persisted row past the plain queue TTL, but keep the
+		// stamped turn end inside it: the row must survive the restart,
+		// because its TTL runs from the turn end, not from its arrival.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - QUEUE_TTL_MS - 1000;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+	});
+
+	test("a busy row restored from disk expires mid-turn once its busy TTL is up", async () => {
+		const dir = tempDir("peer-e2e-busy-restored-expire-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "busy mail" });
+		expect(receipt.status).toBe("queued");
+		await b.stop();
+
+		// Age the row past the busy TTL without a recorded turn end: a
+		// restored row anchors at the service start, so it is dropped.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		stored.rows[0]!.createdAt = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		delete stored.rows[0]!.releaseAt;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		// The row is loaded (the restart re-anchors its TTL), and then the
+		// busy TTL expires it while the turn is still running.
+		expect(b2.inbox().pending.count).toBe(1);
+		b2.setPhase("busy");
+		const realNow = Date.now;
+		try {
+			Date.now = () => realNow() + BUSY_HOLD_TTL_MS + 1000;
+			await b2.flushPending();
+			expect(b2.inbox().pending.count).toBe(0);
+			expect(received).toHaveLength(0);
+		} finally {
+			Date.now = realNow;
+		}
+	});
+
+	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {
+		const dir = tempDir("peer-e2e-busy-expired-");
+		const received: IncomingDetails[] = [];
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "stale busy mail" });
+		expect(receipt.status).toBe("queued");
+		await b.stop();
+
+		// The turn the row waited on ended, and the wait ran past the busy
+		// TTL before this restart: the row must not be reloaded.
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { createdAt: number; releaseAt?: number }[] };
+		const stale = Date.now() - BUSY_HOLD_TTL_MS - 1000;
+		stored.rows[0]!.createdAt = stale - 1000;
+		stored.rows[0]!.releaseAt = stale;
+		writeFileSync(pendingPath, JSON.stringify(stored));
+
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(0);
 	});
 });

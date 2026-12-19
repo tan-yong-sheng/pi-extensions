@@ -4,7 +4,7 @@ import { FakeTaskBackend } from "../backend/task-backend.ts";
 import { TaskInspector } from "./background-task-inspector.ts";
 import type { PeerInbox, PeerInboundRecord } from "../peer/service.ts";
 import type { PeerOutboundRow } from "../peer/peer-outbox.ts";
-import { messageBodyRows, messageCounts, messageDocRows, messagePaneRows, messageRows, messageSectionTitle, messageStamp, MESSAGE_OUTBOX_ROW_CAP, type PeerMessages } from "./message-section.ts";
+import { messageBodyRows, messageCounts, messageDocRows, messagePaneRows, messageRows, messageSectionTitle, messageStamp, MESSAGE_OUTBOX_ROW_CAP, pendingMessageRows, type PeerMessages } from "./message-section.ts";
 import { MessagePane } from "./message-pane.ts";
 
 /** Identity theme: `fg(color, text)` returns text, `bold(text)` returns text. */
@@ -88,13 +88,37 @@ const queued = (count: number, rows = 2): PeerMessages => ({
 			summary: `queued ${index}`,
 			text: `queued ${index}`,
 			createdAt: 1_700_000_000_000 + index,
-			held: false,
+			held: false, busy: false,
 		})),
 	}),
 	outbox: [],
 });
 
 describe("message-section rows", () => {
+	test("pending inbound rows report held, busy or plain queue state", () => {
+		const pendingRow = (messageId: string, held: boolean, busy: boolean) => ({
+			messageId,
+			from: { name: "beta", ref: "a1b2", instanceId: "inst-beta" },
+			summary: messageId,
+			text: messageId,
+			createdAt: 1_700_000_000_000,
+			held,
+			busy,
+		});
+		const rows = pendingMessageRows({
+			inbox: inboxWith([], {
+				count: 3,
+				rows: [
+					pendingRow("m-held", true, false),
+					pendingRow("m-busy", false, true),
+					pendingRow("m-plain", false, false),
+				],
+			}),
+			outbox: [],
+		});
+		expect(rows.map((row) => row.state)).toEqual(["held", "busy", "queued"]);
+	});
+
 	test("messageDocRows is empty when there are no messages", () => {
 		expect(messageDocRows(messageRows(messages()), 80, theme)).toEqual([]);
 	});

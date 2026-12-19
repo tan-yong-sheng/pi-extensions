@@ -33,6 +33,7 @@ import {
 	type ResponseFrame,
 } from "./protocol.ts";
 import type { Admission } from "./protocol.ts";
+import { RETRYABLE_RECEIPT_CODES } from "./protocol.ts";
 
 /** Refuse a socket path that is not exactly the one this peer registered,
  * is a symlink, is not a socket, is group/world accessible, or belongs to
@@ -194,6 +195,19 @@ export type ReceiptStatus =
 
 export const RECEIPT_OK = new Set<ReceiptStatus>(["accepted", "submitted", "queued"]);
 
+/** Statuses the sender retries on (see `RETRYABLE_RECEIPT_CODES` in
+ * protocol.ts). A refusal with one of these codes means the message did
+ * not land, so the receiver must not keep it in its dedup window: the
+ * sender's retry carries the same messageId.
+ *
+ * This set is the shared one, not a second hand-kept list: a retryable
+ * refusal returned after the commit has to be released from the dedup
+ * window, and a list kept apart from the codes the receiver actually
+ * returns would miss one. `busy` and `rate_limited` are refused before
+ * `commit`, so they never reach the release below and releasing them
+ * would be a no-op. */
+export const RETRYABLE_REFUSALS: ReadonlySet<string> = RETRYABLE_RECEIPT_CODES;
+
 export type ConnectionHost = {
 	/** This session's own registration, or null when not registered. */
 	current(): Peer | null;
@@ -255,7 +269,7 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			capabilities: [CAPABILITY],
 			code: status,
 			state: status,
-			retryable: !ok && ["busy", "queue_full", "rate_limited"].includes(status),
+			retryable: !ok && RETRYABLE_RECEIPT_CODES.has(status),
 			next: ok
 				? "Query status on this incarnation; admission/submission is not processing or durable delivery"
 				: new DeliveryError(status, error ?? status).next,
@@ -346,6 +360,15 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			void host
 				.deliver(sender, frame, messageKey)
 				.then((status) => {
+					// A retryable refusal (a full queue) leaves the message
+					// undelivered, but the sender keeps the row pending and
+					// retries it with the same messageId. The dedup record
+					// written above would refuse that retry as a duplicate
+					// and drop the message, so release it for exactly those
+					// statuses.
+					if (!RECEIPT_OK.has(status) && RETRYABLE_REFUSALS.has(status)) {
+						admission.release?.();
+					}
 					respond(frame.requestId, RECEIPT_OK.has(status), status);
 					socket.end();
 				})
