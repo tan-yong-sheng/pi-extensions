@@ -38,13 +38,20 @@ function safePeerText(text: string): string {
  * rows, so the reader would see a count they cannot read. Each body is
  * bounded on its own so a long message cannot push the later rows out. */
 const MAX_PENDING_BODY_CHARS = 2000;
+/** A body is rendered as indented lines, so it also needs a line cap:
+ * 2,000 newline characters would produce 2,000 output lines and push the
+ * rows after it out of the footer. */
+const MAX_PENDING_BODY_LINES = 20;
 /** A summary is one line of the row, so it is bounded tighter than a body:
  * past this it would push the rows after it out of the footer. */
 const MAX_PENDING_SUMMARY_CHARS = 200;
 
 /** One waiting row's body, bounded so the rows after it stay readable. */
 function pendingBodyText(text: string): string {
-	return boundedText(safePeerText(text), MAX_PENDING_BODY_CHARS, "pending body");
+	const bounded = boundedText(safePeerText(text), MAX_PENDING_BODY_CHARS, "pending body");
+	const lines = bounded.split("\n");
+	if (lines.length <= MAX_PENDING_BODY_LINES) return bounded;
+	return lines.slice(0, MAX_PENDING_BODY_LINES).join("\n") + `\n[${lines.length - MAX_PENDING_BODY_LINES} more lines]`;
 }
 
 function pendingSummaryText(summary: string): string {

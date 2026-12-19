@@ -1509,7 +1509,11 @@ describe("peer service end to end", () => {
 		// The stamp's room has to be reserved at admission, so the file
 		// stays under the cap.
 		b.setPhase("busy");
-		const big = "x".repeat(900_000);
+		// Size the rows so the pre-stamp total sits within the stamp
+		// headroom of the cap: 900k rows leave ~590 KB headroom, which a
+		// 13-digit releaseAt (~30 bytes each) cannot exhaust even if
+		// pendingRowBytes reserves no room for the stamp.
+		const big = "x".repeat(950_000);
 		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
 			try {
 				await a.send({ target: "beta", text: `${i}:${big}` });

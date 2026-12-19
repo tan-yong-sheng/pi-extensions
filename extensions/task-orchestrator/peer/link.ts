@@ -198,10 +198,15 @@ export const RECEIPT_OK = new Set<ReceiptStatus>(["accepted", "submitted", "queu
 /** Statuses the sender retries on (see `RETRYABLE_RECEIPT_CODES` in
  * protocol.ts). A refusal with one of these codes means the message did
  * not land, so the receiver must not keep it in its dedup window: the
- * sender's retry carries the same messageId. Only a subset of the
- * retryable statuses needs the dedup record released: `busy` and
- * `rate_limited` are refused before `commit`, so no record exists. */
-export const RETRYABLE_REFUSALS = new Set<ReceiptStatus>(["queue_full"]);
+ * sender's retry carries the same messageId.
+ *
+ * This set is the shared one, not a second hand-kept list: a retryable
+ * refusal returned after the commit has to be released from the dedup
+ * window, and a list kept apart from the codes the receiver actually
+ * returns would miss one. `busy` and `rate_limited` are refused before
+ * `commit`, so they never reach the release below and releasing them
+ * would be a no-op. */
+export const RETRYABLE_REFUSALS: ReadonlySet<string> = RETRYABLE_RECEIPT_CODES;
 
 export type ConnectionHost = {
 	/** This session's own registration, or null when not registered. */

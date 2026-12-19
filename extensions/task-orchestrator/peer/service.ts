@@ -33,7 +33,9 @@ import {
 	type PublicPeer,
 	BUSY_HOLD_TTL_MS,
 	LATCH_HOLD_TTL_MS,
+	MAX_TIMESTAMP_MS,
 	QUEUE_TTL_MS,
+	validTimestamp,
 } from "./protocol.ts";
 import { createPeerRegistry, processAlive, type PeerRegistry } from "./registry.ts";
 import { createPublication, type PeerIntent } from "./publication.ts";
@@ -256,7 +258,7 @@ export function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
  * charged count covers a real stamp whatever the clock says: a 13-digit
  * `Date.now()` is narrower, and a mocked or future clock cannot widen the
  * reserved room. */
-const STAMP_PLACEHOLDER = 8_640_000_000_000_000;
+const STAMP_PLACEHOLDER = MAX_TIMESTAMP_MS;
 
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
@@ -306,7 +308,7 @@ function validQueuedRow(row: unknown): row is StoredPendingRow {
 	if (Buffer.byteLength(JSON.stringify(r.frame)) + 1 > MAX_FRAME_BYTES) return false;
 	// A release stamp, when present, must be a real timestamp; anything else
 	// would make the expiry arithmetic NaN and never expire the row.
-	if (r.releaseAt !== undefined && (typeof r.releaseAt !== "number" || !Number.isFinite(r.releaseAt))) return false;
+	if (r.releaseAt !== undefined && !validTimestamp(r.releaseAt)) return false;
 	// The hold is read from disk, so it is untrusted input like every other
 	// field: only the two known kinds are accepted. An unknown value is
 	// rejected instead of read as "no hold", so a corrupt file cannot turn
@@ -772,9 +774,7 @@ export function createPeerService(opts: {
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";
 		}
-		pending.push({ ...row, bytes });
-		if (!persistPending()) {
-			pending.pop();
+		if (!pushPending({ ...row, bytes })) {
 			ledger.set(key, "queue_full", now);
 			recordInbound(sender, frame, details, "queue_full", now);
 			return "queue_full";

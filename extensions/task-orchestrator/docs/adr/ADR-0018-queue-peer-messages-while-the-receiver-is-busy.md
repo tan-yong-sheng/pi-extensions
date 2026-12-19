@@ -69,7 +69,9 @@ receiver as a steer mid-turn.**
    `MAX_PENDING` is truncated to it. The byte cap bounds
    NEW arrivals only: a restored row was already confirmed to its sender
    as `"queued"`, and the sender settles that receipt as sent, so dropping
-   it on restore would lose the message for good.
+   it on restore would lose the message for good. The same reasoning
+   applies to the row-count caps: restored rows are exempt from
+   truncation because their senders already hold a durable receipt.
 5. A `"queue_full"` refusal is retryable, so the receiver does not keep
    the message in its dedup window. The admission policy exposes a
    `release` that removes the dedup record again; without it the sender's
@@ -104,6 +106,11 @@ receiver as a steer mid-turn.**
    that wait against the latch's day. A row that arrived while already
    latched keeps its arrival anchor. The row's persisted `hold` is never
    rewritten, so `resume()` hands it back as the busy row it always was.
+   A plain queued row (no hold) keeps its short `QUEUE_TTL_MS` even
+   while the latch is on: the latch stops delivery, but the row's
+   lifetime is unchanged. If the latch outlasts the queue TTL, the row
+   expires despite the sender's `"queued"` receipt — the sender's
+   outbox retains the copy and can retry after `resume()`.
 8. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
    of `"steer"`. While the receiver is streaming, the SDK queues the
    message on the agent's follow-up queue, which is drained only when the
