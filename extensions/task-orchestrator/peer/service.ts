@@ -310,10 +310,10 @@ function validQueuedRow(row: unknown): row is StoredPendingRow {
 	// would make the expiry arithmetic NaN and never expire the row.
 	if (r.releaseAt !== undefined && !validTimestamp(r.releaseAt)) return false;
 	// The hold is read from disk, so it is untrusted input like every other
-	// field: only the two known kinds are accepted. An unknown value is
-	// rejected instead of read as "no hold", so a corrupt file cannot turn
-	// into a row that waits on the long latch lifetime.
-	if (r.hold !== undefined && r.hold !== "held" && r.hold !== "busy") return false;
+	// field. An unknown hold value is not a reason to drop the row: the
+	// contract in `pending-hold.ts` reads an unrecognized `hold` as "no
+	// hold", so the row waits the short queue TTL. Dropping it here would
+	// lose a message the sender was already told was "queued".
 	return true;
 }
 
@@ -606,6 +606,9 @@ export function createPeerService(opts: {
 	// concurrent pass could submit the same pending row twice. Each flush
 	// waits for the previous one instead of running beside it.
 	let flushChain: Promise<void> = Promise.resolve();
+	/** Rows whose submission is in flight. They are delivered or about to
+	 * be, so a prune must not mark them "expired" underneath the submit. */
+	const inFlight = new Set<PendingRow>();
 	let server: PeerServer | null = null;
 	let heartbeat: NodeJS.Timeout | null = null;
 	let budget = TOTAL_BUDGET;
@@ -895,6 +898,12 @@ export function createPeerService(opts: {
 		let removed = false;
 		for (let i = pending.length - 1; i >= 0; i -= 1) {
 			const row = pending[i]!;
+			// A row whose submission is in flight is already delivered or
+			// about to be: pruning it would mark it "expired" while the
+			// submit resolves, and the bookkeeping pass would then write
+			// "accepted" over it. The inbox would show a transient
+			// "expired" for a delivered message.
+			if (inFlight.has(row)) continue;
 			if (!pendingRowExpired(row, now)) continue;
 			pending.splice(i, 1);
 			removed = true;
@@ -954,6 +963,9 @@ export function createPeerService(opts: {
 			} catch (error) {
 				promise = Promise.reject(error);
 			}
+			// The row is in flight from here until the bookkeeping pass
+			// below: a prune in that window must not mark it "expired".
+			inFlight.add(row);
 			submissions.push({ row, promise });
 		}
 		const results = await Promise.allSettled(submissions.map((s) => s.promise));
@@ -969,6 +981,7 @@ export function createPeerService(opts: {
 		for (let i = 0; i < submissions.length; i += 1) {
 			const { row } = submissions[i]!;
 			const result = results[i]!;
+			inFlight.delete(row);
 			const at = pending.indexOf(row);
 			if (result.status === "fulfilled") {
 				if (at >= 0) pending.splice(at, 1);
