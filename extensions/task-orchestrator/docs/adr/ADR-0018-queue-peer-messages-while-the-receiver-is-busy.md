@@ -62,19 +62,18 @@ receiver as a steer mid-turn.**
    `MAX_PENDING_BYTES` (4 MB in total, so a peer cannot force an
    unbounded synchronous rewrite of the queue). A row that does not fit
    is refused with `"queue_full"`, which the sender already retries. The
-   same per-sender cap is applied when a queue is restored from disk: a
-   queue written before the cap existed is trimmed to it, so one sender
-   cannot occupy the shared queue across a restart. The queue-wide row
-   cap is enforced on restore too: a file with more rows than
-   `MAX_PENDING` is truncated to it. The byte cap bounds
-   NEW arrivals only: a restored row was already confirmed to its sender
-   as `"queued"`, and the sender settles that receipt as sent, so dropping
-   it on restore would lose the message for good. The same reasoning
-   applies to the row-count caps: restored rows are exempt from
-   truncation because their senders already hold a durable receipt.
-   An oversized file (larger than `MAX_FRAME_BYTES`) is rejected before
-   parsing and restores no rows; the cap applies to successfully parsed
-   rows only.
+   row-count caps are applied when a queue is restored from disk: the
+   queue-wide cap truncates the rest of the file, and a sender with more
+   rows than `MAX_PENDING_PER_SENDER` has the excess rows skipped while
+   later senders still restore, so one sender cannot occupy the shared
+   queue across a restart. The byte cap is the exception: it bounds NEW
+   arrivals only. A restored row was already confirmed to its sender as
+   `"queued"`, and the sender settles that receipt as sent, so dropping
+   it on restore would lose the message for good; the file-size check
+   and the row caps still bound what a restore can hold. An oversized
+   file (larger than the pending-file budget, not one frame) is rejected
+   before parsing and restores no rows; the caps apply to successfully
+   parsed rows only.
 5. A `"queue_full"` refusal is retryable, so the receiver does not keep
    the message in its dedup window. The admission policy exposes a
    `release` that removes the dedup record again; without it the sender's

@@ -86,4 +86,58 @@ describe("peer latch hold", () => {
 			Date.now = realNow;
 		}
 	});
+
+	test("a restored busy row keeps its service-start deadline instead of a turn-end stamp", async () => {
+		const dir = tempDir("peer-e2e-busy-restored-nostamp-");
+		const received: IncomingDetails[] = [];
+		let canSubmit = false;
+		const gatedHost: PeerServiceHost = {
+			name: "beta",
+			submit(details) {
+				received.push(details);
+			},
+			canSubmit: () => canSubmit,
+			authority: (details) => `authority:${details.from.name}`,
+			notify: () => {},
+		};
+		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
+		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: gatedHost });
+		cleanups.push(async () => {
+			await a.stop();
+			await b.stop();
+		});
+		await a.start();
+		await b.start();
+
+		b.setPhase("busy");
+		const receipt = await a.send({ target: "beta", text: "busy mail" });
+		expect(receipt.status).toBe("queued");
+		await b.stop();
+
+		// The row is restored without a turn-end stamp: it anchors at the
+		// service start, not at a turn it never saw.
+		const b2 = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: gatedHost });
+		cleanups.push(async () => {
+			await b2.stop();
+		});
+		await b2.start();
+		expect(b2.inbox().pending.count).toBe(1);
+
+		// A busy -> idle transition must not stamp it: the stamp would move
+		// its deadline from the service start to this turn's end and hand
+		// it a second full busy TTL.
+		b2.setPhase("busy");
+		b2.setPhase("idle");
+		const pendingPath = join(
+			dir,
+			"peer-pending",
+			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
+		);
+		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] };
+		expect(stored.rows[0]!.releaseAt).toBeUndefined();
+
+		canSubmit = true;
+		await b2.flushPending();
+		expect(received).toHaveLength(1);
+	});
 });

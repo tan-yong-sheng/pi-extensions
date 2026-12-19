@@ -299,6 +299,25 @@ describe("unified inbox facade", () => {
 		expect(text).toContain("after body");
 	});
 
+	test("the line cap and the character cap report separately", () => {
+		// 25 lines of 200 chars: over both the 20-line cap and the 2000-char
+		// cap. The character-truncation marker must not be counted as a
+		// message line, and the line notice must still print.
+		const body = Array.from({ length: 25 }, () => "y".repeat(200)).join("\n");
+		const text = peerInboxText(
+			snapshot({
+				rows: [
+					{ messageId: "m-both", from: { name: "beta", ref: "def456", instanceId: "inst-beta" }, summary: "both caps", text: body, createdAt: 1_700_000_000_000, held: false, busy: true },
+				],
+				count: 1,
+			}),
+			[],
+			"/work",
+		);
+		expect(text).toContain("pending body truncated");
+		expect(text).toContain("[5 more lines]");
+	});
+
 	test("a held or busy row's text is stripped of terminal escapes", () => {
 		const text = peerInboxText(
 			snapshot({

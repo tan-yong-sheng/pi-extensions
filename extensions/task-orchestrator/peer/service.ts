@@ -1246,7 +1246,13 @@ export function createPeerService(opts: {
 					// row from being stamped, or after resume() its TTL
 					// would anchor at the service start instead of this
 					// turn end.
-					if (holdKind(row) !== "held" && row.releaseAt === undefined) {
+					// A restored busy row is the exception: it was loaded
+					// mid-service and already anchors at the service start,
+					// so this turn is not one it waited on. Stamping it
+					// would move its deadline to this turn's end and hand
+					// it a second full busy TTL.
+					const kind = holdKind(row);
+					if (kind !== "held" && row.releaseAt === undefined && !(row.restored === true && kind === "busy")) {
 						row.releaseAt = now;
 						// The stamp's room is reserved in the row's byte
 						// count, so the cached count stays correct and the

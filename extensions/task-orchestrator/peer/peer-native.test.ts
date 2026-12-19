@@ -1509,20 +1509,24 @@ describe("peer service end to end", () => {
 		// The stamp's room has to be reserved at admission, so the file
 		// stays under the cap.
 		b.setPhase("busy");
-		// Size the rows so the pre-stamp total sits within the stamp
-		// headroom of the cap: 900k rows leave ~590 KB headroom, which a
-		// 13-digit releaseAt (~30 bytes each) cannot exhaust even if
-		// pendingRowBytes reserves no room for the stamp.
-		const big = "x".repeat(950_000);
+		// Size the rows so the unstamped total of five rows sits a few
+		// dozen bytes under the cap while the stamped total would be over
+		// it: pendingRowBytes reserves the stamp's room, so the fifth row
+		// is refused. Without that reservation the fifth row fits and the
+		// stamped file would land past MAX_PENDING_BYTES, which is exactly
+		// the failure this test exists to catch.
+		const big = "x".repeat(418_660);
+		const statuses: string[] = [];
 		for (let i = 0; i < MAX_PENDING_PER_SENDER; i += 1) {
 			try {
-				await a.send({ target: "beta", text: `${i}:${big}` });
+				statuses.push((await a.send({ target: "beta", text: `${i}:${big}` })).status);
 			} catch (error) {
-				// The byte cap refuses the later rows; that is the point of
+				// The byte cap refuses the fifth row; that is the point of
 				// the test, so a refusal is expected here.
-				expect(error instanceof DeliveryError ? error.code : "error").toBe("queue_full");
+				statuses.push(error instanceof DeliveryError ? error.code : "error");
 			}
 		}
+		expect(statuses).toEqual(["queued", "queued", "queued", "queued", "queue_full"]);
 		b.setPhase("idle");
 
 		const pendingPath = join(
@@ -1531,7 +1535,7 @@ describe("peer service end to end", () => {
 			`sb-${createHash("sha256").update("sb").digest("hex").slice(0, 12)}.json`,
 		);
 		const stored = JSON.parse(readFileSync(pendingPath, "utf8")) as { rows: { releaseAt?: number }[] };
-		expect(stored.rows.length).toBeGreaterThan(0);
+		expect(stored.rows).toHaveLength(4);
 		expect(stored.rows.every((row) => typeof row.releaseAt === "number")).toBe(true);
 		expect(statSync(pendingPath).size).toBeLessThanOrEqual(MAX_PENDING_BYTES);
 	});

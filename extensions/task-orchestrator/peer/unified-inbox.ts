@@ -48,10 +48,18 @@ const MAX_PENDING_SUMMARY_CHARS = 200;
 
 /** One waiting row's body, bounded so the rows after it stay readable. */
 function pendingBodyText(text: string): string {
-	const bounded = boundedText(safePeerText(text), MAX_PENDING_BODY_CHARS, "pending body");
-	const lines = bounded.split("\n");
-	if (lines.length <= MAX_PENDING_BODY_LINES) return bounded;
-	return lines.slice(0, MAX_PENDING_BODY_LINES).join("\n") + `\n[${lines.length - MAX_PENDING_BODY_LINES} more lines]`;
+	const safe = safePeerText(text);
+	// The line cap applies to the message's own lines, before the
+	// character bound, so the character-truncation notice is never counted
+	// as a message line and never swallowed by the line cap.
+	const sourceLines = safe.split("\n");
+	let body = safe;
+	let lineNotice = "";
+	if (sourceLines.length > MAX_PENDING_BODY_LINES) {
+		body = sourceLines.slice(0, MAX_PENDING_BODY_LINES).join("\n");
+		lineNotice = `\n[${sourceLines.length - MAX_PENDING_BODY_LINES} more lines]`;
+	}
+	return boundedText(body, MAX_PENDING_BODY_CHARS, "pending body") + lineNotice;
 }
 
 function pendingSummaryText(summary: string): string {

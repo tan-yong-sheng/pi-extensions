@@ -19,7 +19,10 @@
 //
 // The persisted row carries one `hold` field. A row written before the
 // busy hold existed carries `held: true` and no `hold`, so the latch still
-// owns it.
+// owns it. A row that carries a `hold` field this build does not recognize
+// (a corrupt or forward-version file) reads as no hold at all: the legacy
+// `held` flag is not consulted, so a bad `hold` cannot smuggle a row onto
+// the long latch TTL.
 
 import { BUSY_HOLD_TTL_MS, LATCH_HOLD_TTL_MS, QUEUE_TTL_MS } from "./protocol.ts";
 
@@ -35,14 +38,18 @@ export function holdTtl(kind: PendingHold | undefined): number {
 
 /** The reason a persisted row waits, or undefined for a plain queued row.
  * `held` is the legacy field of a row written before the busy hold
- * existed; `hold` wins over it. An unrecognized `hold` value (a corrupt or
- * forward-version file) reads as no hold, so the row gets the plain queue
+ * existed; `hold` wins over it. An unrecognized `hold` value reads as no
+ * hold and does not fall back to `held`, so the row gets the plain queue
  * TTL instead of a long one. */
 export function holdKind(row: { hold?: unknown; held?: unknown }): PendingHold | undefined {
 	// `hold` is the discriminator and wins over the legacy `held` flag.
 	// The inbox's `busy` flag is view-only and is never persisted, so it is
-	// deliberately not read here.
-	if (row.hold === "held" || row.hold === "busy") return row.hold;
+	// deliberately not read here. A present but unrecognized `hold` reads
+	// as no hold: falling back to `held` would hand a corrupt row the
+	// latch's day-long TTL.
+	if (row.hold !== undefined) {
+		return row.hold === "held" || row.hold === "busy" ? row.hold : undefined;
+	}
 	if (row.held === true) return "held";
 	return undefined;
 }

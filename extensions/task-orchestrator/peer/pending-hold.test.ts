@@ -28,7 +28,9 @@ describe("pending hold", () => {
 	test("an unrecognized hold reads as no hold, never a long one", () => {
 		expect(holdKind({ hold: "bogus" })).toBeUndefined();
 		expect(holdKind({ hold: 1 })).toBeUndefined();
-		expect(holdKind({ hold: "bogus", held: true })).toBe("held");
+		// A bad `hold` does not fall back to the legacy flag: the row gets
+		// the plain queue TTL, not the latch's.
+		expect(holdKind({ hold: "bogus", held: true })).toBeUndefined();
 	});
 
 	test("the inbox flags name the wait", () => {
