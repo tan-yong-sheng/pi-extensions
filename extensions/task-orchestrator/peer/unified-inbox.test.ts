@@ -291,6 +291,10 @@ describe("unified inbox facade", () => {
 		);
 		// The first body is cut, with a marker that says so.
 		expect(text).toContain("pending body truncated");
+		// The cut is real: no run of body characters past the 2000-char
+		// bound survives, so the marker is not printed next to the whole
+		// 50k body.
+		expect(text).not.toContain("x".repeat(2001));
 		// The row after the long one is still printed.
 		expect(text).toContain("after body");
 	});
