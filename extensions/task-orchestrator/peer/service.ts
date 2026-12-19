@@ -543,6 +543,10 @@ export function createPeerService(opts: {
 				const anchor =
 					kind === "busy" ? Math.max(r.createdAt, releaseAt ?? startedAt) : (releaseAt ?? r.createdAt);
 				if (now - anchor > holdTtl(kind)) continue;
+				// The queue cap truncates the rest of the file: the queue is
+				// shared, so the first rows in the file keep the slots. The
+				// per-sender cap below skips a sender instead, so one
+				// over-quota sender cannot push every later sender out.
 				if (pending.length >= MAX_PENDING) break; // queue cap, same as deliver()
 				// A queue written before the per-sender cap existed can hold
 				// more rows from one sender than the cap allows. Restore
