@@ -1262,6 +1262,7 @@ export function createPeerService(opts: {
 		abortIntent: publication.abortIntent,
 		resume() {
 			stopped = false;
+			latchedAt = undefined;
 			host.notify("Peer inbound resumed; latched refusals cleared.");
 			// Held mail exists precisely because the latch blocked it;
 			// clearing the latch without flushing would leave it parked
@@ -1271,6 +1272,7 @@ export function createPeerService(opts: {
 		latch() {
 			if (stopped) return;
 			stopped = true;
+			latchedAt ??= Date.now();
 			host.notify(
 				"Peer inbound latched after an observed cancellation; peer messages are held until peer action=resume (or the next run).",
 			);

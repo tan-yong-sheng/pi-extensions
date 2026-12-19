@@ -1339,9 +1339,16 @@ describe("peer service end to end", () => {
 		};
 		const charged = pendingRowBytes(row);
 		// The stamp is written after admission, so the charged count has to
-		// cover the row once the stamp is on it.
-		const stamped = pendingRowBytes({ ...row, releaseAt: Date.now() });
-		expect(stamped).toBeLessThanOrEqual(charged);
+		// cover the row once the stamp is on it. Measure the row as it will
+		// actually be stored: a real 13-digit stamp, serialized with every
+		// other field, must fit in the charged budget. Comparing two
+		// `pendingRowBytes` calls would be vacuous, because both use the
+		// same placeholder.
+		const storedBytes = Buffer.byteLength(JSON.stringify({ ...row, releaseAt: Date.now() })) + 1;
+		expect(storedBytes).toBeLessThanOrEqual(charged);
+		// And the reserve is real: the unstamped row alone is smaller than
+		// the charged count, so the difference is the stamp's room.
+		expect(charged).toBeGreaterThan(Buffer.byteLength(JSON.stringify(row)) + 1);
 	});
 
 	test("a restored queue keeps a row the sender was already told was queued", async () => {
