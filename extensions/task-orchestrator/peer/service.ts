@@ -849,6 +849,15 @@ export function createPeerService(opts: {
 		return stopped && kind === "busy" ? "held" : kind;
 	}
 
+	// The latch's own clock starts when it engages, not when a row
+	// arrived: a busy row that waited on a turn for an hour must not have
+	// that hour charged against the latch's day when the latch engages.
+	// Rows that arrived while already latched keep their arrival anchor.
+	let latchedAt: number | undefined;
+	function latchAnchor(row: PendingRow): number {
+		return holdKind(row) === "held" ? row.createdAt : (latchedAt ?? row.createdAt);
+	}
+
 	// Expiry anchor for a row: a busy-held row's clock starts when the turn
 	// it waited on ended (stamped once per row), or at service start for a
 	// row restored from disk without a stamp, not when it arrived. While
