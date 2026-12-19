@@ -207,7 +207,9 @@ export type Admission =
 			 * queue) must not leave the messageId in the dedup window: the
 			 * sender's durable retry would then be refused as a duplicate
 			 * and the message would be lost instead of retried. The rate
-			 * token stays spent; `rollback` is the only refund path. */
+			 * token stays spent; `rollback` is the only refund path. Call it
+			 * after `commit`, never instead of it: the order is commit,
+			 * then deliver, then release on a retryable refusal. */
 			release?: () => void;
 	  };
 
@@ -223,6 +225,14 @@ const RECEIPT_UNKNOWN = new Set([
 ]);
 
 const RETRYABLE = new Set(["busy", "queue_full", "rate_limited", "timeout", "connection_closed", "cancelled", "transport_error"]);
+
+/** The receipt statuses a sender retries on. This is the one list: the
+ * receiver marks the response retryable from it, decides whether the
+ * dedup record must be released from it, and the durable outbox keeps the
+ * row for exactly these codes. Adding a status here without updating the
+ * release rule is what dropped messages before, so the three uses share
+ * this set instead of three hand-kept copies. */
+export const RETRYABLE_RECEIPT_CODES = new Set(["busy", "queue_full", "rate_limited"]);
 
 export class DeliveryError extends Error {
 	readonly state: string;

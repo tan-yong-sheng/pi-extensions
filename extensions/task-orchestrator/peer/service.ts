@@ -251,10 +251,12 @@ export function pendingRowBytes(row: Omit<PendingRow, "bytes">): number {
 	return Buffer.byteLength(JSON.stringify({ ...row, releaseAt: row.releaseAt ?? STAMP_PLACEHOLDER })) + 1;
 }
 
-/** A placeholder turn-end stamp used for the byte count. It carries a
- * full-width timestamp, so a row that later gets a real stamp never grows
- * past the count that was charged for it. */
-const STAMP_PLACEHOLDER = 1_700_000_000_000;
+/** A placeholder turn-end stamp used for the byte count. It is the widest
+ * timestamp the protocol accepts (`MAX_TIMESTAMP_MS`, 16 digits), so the
+ * charged count covers a real stamp whatever the clock says: a 13-digit
+ * `Date.now()` is narrower, and a mocked or future clock cannot widen the
+ * reserved room. */
+const STAMP_PLACEHOLDER = 8_640_000_000_000_000;
 
 /** A row read back from disk is untrusted input: it must be well-formed and
  * inside the wire limits a live send would have enforced, or it never
@@ -305,6 +307,11 @@ function validQueuedRow(row: unknown): row is StoredPendingRow {
 	// A release stamp, when present, must be a real timestamp; anything else
 	// would make the expiry arithmetic NaN and never expire the row.
 	if (r.releaseAt !== undefined && (typeof r.releaseAt !== "number" || !Number.isFinite(r.releaseAt))) return false;
+	// The hold is read from disk, so it is untrusted input like every other
+	// field: only the two known kinds are accepted. An unknown value is
+	// rejected instead of read as "no hold", so a corrupt file cannot turn
+	// into a row that waits on the long latch lifetime.
+	if (r.hold !== undefined && r.hold !== "held" && r.hold !== "busy") return false;
 	return true;
 }
 

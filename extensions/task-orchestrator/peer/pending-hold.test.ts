@@ -35,6 +35,9 @@ describe("pending hold", () => {
 		expect(holdFlags({ hold: "held" })).toEqual({ held: true, busy: false });
 		expect(holdFlags({ hold: "busy" })).toEqual({ held: false, busy: true });
 		expect(holdFlags({})).toEqual({ held: false, busy: false });
+		// A legacy row carries only the `held` flag; the inbox reads it the
+		// same way `holdKind` does.
+		expect(holdFlags({ held: true })).toEqual({ held: true, busy: false });
 	});
 
 	test("a plain queued row persists no hold field", () => {

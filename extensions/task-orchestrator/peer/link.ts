@@ -33,6 +33,7 @@ import {
 	type ResponseFrame,
 } from "./protocol.ts";
 import type { Admission } from "./protocol.ts";
+import { RETRYABLE_RECEIPT_CODES } from "./protocol.ts";
 
 /** Refuse a socket path that is not exactly the one this peer registered,
  * is a symlink, is not a socket, is group/world accessible, or belongs to
@@ -194,9 +195,12 @@ export type ReceiptStatus =
 
 export const RECEIPT_OK = new Set<ReceiptStatus>(["accepted", "submitted", "queued"]);
 
-/** Statuses the sender retries on. A refusal with one of these codes means
- * the message did not land, so the receiver must not keep it in its dedup
- * window: the sender's retry carries the same messageId. */
+/** Statuses the sender retries on (see `RETRYABLE_RECEIPT_CODES` in
+ * protocol.ts). A refusal with one of these codes means the message did
+ * not land, so the receiver must not keep it in its dedup window: the
+ * sender's retry carries the same messageId. Only a subset of the
+ * retryable statuses needs the dedup record released: `busy` and
+ * `rate_limited` are refused before `commit`, so no record exists. */
 export const RETRYABLE_REFUSALS = new Set<ReceiptStatus>(["queue_full"]);
 
 export type ConnectionHost = {
@@ -260,7 +264,7 @@ export function handleConnection(socket: Socket, host: ConnectionHost) {
 			capabilities: [CAPABILITY],
 			code: status,
 			state: status,
-			retryable: !ok && ["busy", "queue_full", "rate_limited"].includes(status),
+			retryable: !ok && RETRYABLE_RECEIPT_CODES.has(status),
 			next: ok
 				? "Query status on this incarnation; admission/submission is not processing or durable delivery"
 				: new DeliveryError(status, error ?? status).next,

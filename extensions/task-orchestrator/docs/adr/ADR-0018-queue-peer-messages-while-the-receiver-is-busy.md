@@ -64,7 +64,9 @@ receiver as a steer mid-turn.**
    is refused with `"queue_full"`, which the sender already retries. The
    same per-sender cap is applied when a queue is restored from disk: a
    queue written before the cap existed is trimmed to it, so one sender
-   cannot occupy the shared queue across a restart. The byte cap bounds
+   cannot occupy the shared queue across a restart. The queue-wide row
+   cap is enforced on restore too: a file with more rows than
+   `MAX_PENDING` is truncated to it. The byte cap bounds
    NEW arrivals only: a restored row was already confirmed to its sender
    as `"queued"`, and the sender settles that receipt as sent, so dropping
    it on restore would lose the message for good.
@@ -96,7 +98,12 @@ receiver as a steer mid-turn.**
    occupies on disk.
    While the inbound latch is on (`stopped`),
    a busy-held row is treated as latch-held — the latch supersedes the
-   busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h).
+   busy wait and it gets `LATCH_HOLD_TTL_MS` (24 h). That latch lifetime
+   anchors at the moment the latch engaged (`latchedAt`), not at the
+   row's arrival: a busy row that already waited on a turn is not charged
+   that wait against the latch's day. A row that arrived while already
+   latched keeps its arrival anchor. The row's persisted `hold` is never
+   rewritten, so `resume()` hands it back as the busy row it always was.
 8. `peer/inbound-peer.ts` delivers with `deliverAs: "followUp"` instead
    of `"steer"`. While the receiver is streaming, the SDK queues the
    message on the agent's follow-up queue, which is drained only when the
@@ -113,9 +120,10 @@ receiver as a steer mid-turn.**
 10. The `peer` tool description no longer lists `busy` among the
    refusals that keep a sent row: a busy receiver answers `"queued"`,
    which the outbox already treats as durable.
-11. The inbox prints a waiting row's body through a per-row bound, so a
-   long body cannot consume the whole output cap and hide the rows after
-   it. The bound carries an explicit truncation marker.
+11. The inbox prints a waiting row's body and summary through per-row
+    bounds, so a long body or summary cannot consume the whole output cap
+    and hide the rows after it. The bounds carry an explicit truncation
+    marker.
 
 Nothing else changes. The inbound batching window (ADR-0014) is
 untouched: a queued row is still a single frame in the queue, and the
@@ -130,9 +138,11 @@ this ADR.
   being interrupted by it. A sender waiting on a reply waits longer, and
   the receipt says `"queued"`, not `"accepted"`.
 - A row queued behind a busy receiver that never ends its turn expires
-  `BUSY_HOLD_TTL_MS` after the turn ends. The sender's outbox keeps its
-  own copy of the row, so the message is not lost: the sender can still
-  resend.
+  `BUSY_HOLD_TTL_MS` after the turn it waited on ends — or, for a row
+  restored from disk without a turn-end stamp, `BUSY_HOLD_TTL_MS` after
+  the service started, which can be mid-turn (item 7). The sender's
+  outbox keeps its own copy of the row, so the message is not lost: the
+  sender can still resend.
 - A `followUp` enqueued in the narrow window between the agent loop's
   last drain and `agent_settled` is picked up at the end of the next run
   rather than immediately — a delayed delivery, never a mid-turn steer

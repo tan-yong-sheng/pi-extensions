@@ -38,10 +38,17 @@ function safePeerText(text: string): string {
  * rows, so the reader would see a count they cannot read. Each body is
  * bounded on its own so a long message cannot push the later rows out. */
 const MAX_PENDING_BODY_CHARS = 2000;
+/** A summary is one line of the row, so it is bounded tighter than a body:
+ * past this it would push the rows after it out of the footer. */
+const MAX_PENDING_SUMMARY_CHARS = 200;
 
 /** One waiting row's body, bounded so the rows after it stay readable. */
 function pendingBodyText(text: string): string {
 	return boundedText(safePeerText(text), MAX_PENDING_BODY_CHARS, "pending body");
+}
+
+function pendingSummaryText(summary: string): string {
+	return boundedText(safePeerText(summary), MAX_PENDING_SUMMARY_CHARS, "pending summary");
 }
 
 /** How a sender's work relates to mine: a definite answer either way.
@@ -254,7 +261,7 @@ export function peerInboxText(
 		const intent = intents.get(row.from.instanceId);
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${safePeerText(row.summary)}`);
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${pendingSummaryText(row.summary)}`);
 		if (row.held || row.busy) lines.push(`    ${pendingBodyText(row.text)}`);
 	}
 	lines.push(

@@ -1480,8 +1480,10 @@ describe("peer service end to end", () => {
 				statuses.push(error instanceof DeliveryError ? error.code : "error");
 			}
 		}
-		expect(statuses.filter((status) => status === "queue_full")).not.toHaveLength(0);
-		expect(b.inbox().pending.count).toBeLessThan(MAX_PENDING_PER_SENDER);
+		// Exactly two rows fit under the 4 MB budget, so the last three
+		// sends are refused and the queue holds exactly the two survivors.
+		expect(statuses).toEqual(["queued", "queued", "queue_full", "queue_full", "queue_full"]);
+		expect(b.inbox().pending.count).toBe(2);
 	});
 
 	test("the turn-end stamp does not push the persisted queue past the byte cap", async () => {
@@ -1783,7 +1785,8 @@ describe("peer service end to end", () => {
 		}
 	});
 
-	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {		const dir = tempDir("peer-e2e-busy-expired-");
+	test("a busy row whose recorded turn end is past the TTL is dropped at load", async () => {
+		const dir = tempDir("peer-e2e-busy-expired-");
 		const received: IncomingDetails[] = [];
 		const a = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sa", name: "alpha", cwd: "/tmp" }, host: host("alpha", []) });
 		const b = createPeerService({ agentDir: dir, tmpRoot: dir, session: { id: "sb", name: "beta", cwd: "/tmp" }, host: host("beta", received) });
