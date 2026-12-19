@@ -35,7 +35,7 @@ function sentLog() {
 	const sent: { message: InboundCustomMessage; options: unknown }[] = [];
 	return {
 		sent,
-		send: async (message: InboundCustomMessage, options: { triggerTurn: boolean; deliverAs: "steer" }) => {
+		send: async (message: InboundCustomMessage, options: { triggerTurn: boolean; deliverAs: "followUp" }) => {
 			sent.push({ message, options });
 		},
 	};

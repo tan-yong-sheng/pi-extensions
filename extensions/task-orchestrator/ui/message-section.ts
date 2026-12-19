@@ -21,6 +21,15 @@ export interface PeerMessages {
 	outbox?: readonly PeerOutboundRow[];
 }
 
+/** The state of an inbound row that waits on admission. The latch wins
+ * over a busy turn: a latched row waits for the resume, a busy row only
+ * for the turn to end. */
+function holdState(row: { held: boolean; busy: boolean }): string {
+	if (row.held) return "held";
+	if (row.busy) return "busy";
+	return "queued";
+}
+
 /** One message, from either direction, in a shape the pane can render. */
 export type MessageRow = {
 	/** "in" arrived from a peer; "out" left for one. */
@@ -140,7 +149,7 @@ function buildMessageRows(messages: PeerMessages): MessageRow[] {
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
-			state: row.held ? "held" : "queued",
+			state: holdState(row),
 			senderInstanceId: row.from.instanceId,
 		});
 	}
@@ -233,7 +242,7 @@ export function pendingMessageRows(messages: PeerMessages): MessageRow[] {
 			peer: peerLabel(row.from.name, row.from.ref),
 			summary: flat(bodyText(row.summary || row.text), 80),
 			text: bodyText(row.text),
-			state: row.held ? "held" : "queued",
+			state: holdState(row),
 			senderInstanceId: row.from.instanceId,
 		});
 	}

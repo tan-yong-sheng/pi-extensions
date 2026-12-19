@@ -14,6 +14,7 @@
 // inbox, nothing is queued on the send side, so a section for it would have
 // nothing to answer.
 
+import { boundedText, stripTerminalSequences } from "../../lib/output-limits.ts";
 import { listControlInbox } from "../subagents/control-inbox.ts";
 import type { PeerOutboundRow } from "./peer-outbox.ts";
 import type { PublicPeer } from "./protocol.ts";
@@ -22,6 +23,52 @@ import type { PeerInbox } from "./service.ts";
 
 export type Transport = "peer" | "subagent";
 export type TransportFilter = Transport | "all";
+
+/** Peer text is untrusted: strip terminal escape sequences and control
+ * characters before it lands in a tool result. Tabs and newlines stay, so a
+ * multi-line message keeps its shape. */
+function safePeerText(text: string): string {
+	return stripTerminalSequences(text).replace(/[\p{Cc}\p{Cf}]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""));
+}
+
+/** How many characters one waiting row's body may print.
+ *
+ * The inbox is printed as one block, so a single long body would eat the
+ * whole output cap and hide every row after it. The header still counts the
+ * rows, so the reader would see a count they cannot read. Each body is
+ * bounded on its own so a long message cannot push the later rows out. */
+const MAX_PENDING_BODY_CHARS = 2000;
+/** A body is rendered as indented lines, so it also needs a line cap:
+ * 2,000 newline characters would produce 2,000 output lines and push the
+ * rows after it out of the footer. */
+const MAX_PENDING_BODY_LINES = 20;
+/** A summary is one line of the row, so it is bounded tighter than a body:
+ * past this it would push the rows after it out of the footer. */
+const MAX_PENDING_SUMMARY_CHARS = 200;
+
+/** One waiting row's body, bounded so the rows after it stay readable. */
+function pendingBodyText(text: string): string {
+	const safe = safePeerText(text);
+	// The line cap applies to the message's own lines, before the
+	// character bound, so the character-truncation notice is never counted
+	// as a message line and never swallowed by the line cap.
+	const sourceLines = safe.split("\n");
+	let body = safe;
+	let lineNotice = "";
+	if (sourceLines.length > MAX_PENDING_BODY_LINES) {
+		body = sourceLines.slice(0, MAX_PENDING_BODY_LINES).join("\n");
+		lineNotice = `\n[${sourceLines.length - MAX_PENDING_BODY_LINES} more lines]`;
+	}
+	return boundedText(body, MAX_PENDING_BODY_CHARS, "pending body") + lineNotice;
+}
+
+function pendingSummaryText(summary: string): string {
+	const bounded = boundedText(safePeerText(summary), MAX_PENDING_SUMMARY_CHARS, "pending summary");
+	// The summary is one line of the row, so the truncation marker must be
+	// inline: boundedText inserts two newlines before its marker, which
+	// would split the row across three physical lines.
+	return bounded.replace(/\n\n\[/g, " [");
+}
 
 /** How a sender's work relates to mine: a definite answer either way.
  *
@@ -105,7 +152,7 @@ export function peerInboxRows(
 			transport: "peer" as const,
 			id: row.messageId,
 			from: row.from.name,
-			text: row.summary,
+			text: safePeerText(row.summary),
 			at: row.createdAt,
 			...(mark ? { relevance: mark } : {}),
 		};
@@ -201,6 +248,14 @@ export function peerRowSummary(row: PeerOutboundRow): string {
 	return `${row.id} -> ${row.target}: ${row.state}${attempt}${next}${error}`;
 }
 
+/** The note that says why a waiting row waits. The latch wins over a busy
+ * turn: a latched row waits for the resume, a busy row for the turn to end. */
+function pendingHoldNote(row: { held: boolean; busy: boolean }): string {
+	if (row.held) return " (held: latched, delivers on next turn or peer action=resume)";
+	if (row.busy) return " (queued: receiver busy, delivers when its turn ends)";
+	return "";
+}
+
 /** One readable block for `peer action="inbox"`: who am I, what is waiting,
  * and what arrived recently.
  *
@@ -221,12 +276,12 @@ export function peerInboxText(
 		`Pending inbound: ${pending.count}${pending.count > pending.rows.length ? ` (showing ${pending.rows.length})` : ""}`,
 	];
 	for (const row of pending.rows) {
-		const held = row.held ? " (held: latched, delivers on next turn or peer action=resume)" : "";
+		const hold = pendingHoldNote(row);
 		const intent = intents.get(row.from.instanceId);
 		const mark = intent ? MARKS[peerRelevance(intent, cwd, process.platform, selfPaths)] : undefined;
 		const tag = mark ? ` [${mark}]` : "";
-		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${held} ${row.summary}`);
-		if (row.held) lines.push(`    ${row.text}`);
+		lines.push(`  ${row.messageId} from ${row.from.name} [${row.from.ref}]${tag} ${new Date(row.createdAt).toISOString()}${hold} ${pendingSummaryText(row.summary)}`);
+		if (row.held || row.busy) lines.push(`    ${pendingBodyText(row.text)}`);
 	}
 	lines.push(
 		`Admission: ${admission.senders} tracked senders, ${admission.seen} seen messages, outbound budget ${admission.outboundBudget}`,

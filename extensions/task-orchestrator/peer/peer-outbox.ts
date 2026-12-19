@@ -29,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { bgTasksTmpDir } from "../model/task-state.ts";
+import { RETRYABLE_RECEIPT_CODES } from "./protocol.ts";
 
 /** Outbound row states.
  * - pending: waiting to be (re)attempted.
@@ -121,8 +122,11 @@ export const PEER_ROW_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const PEER_CLAIM_LEASE_MS = 60_000;
 
 /** Upstream error codes that mean "come back later": the receiver is busy,
- * its queue is full, or it is rate limiting. */
-export const PEER_RETRYABLE_CODES = new Set(["busy", "queue_full", "rate_limited"]);
+ * its queue is full, or it is rate limiting. One list with the receiver's
+ * retryable receipts (`RETRYABLE_RECEIPT_CODES` in protocol.ts): a code
+ * the receiver retries on but the outbox does not keep would lose the
+ * message. */
+export const PEER_RETRYABLE_CODES: ReadonlySet<string> = RETRYABLE_RECEIPT_CODES;
 
 /** Upstream error codes whose outcome is unknown: the message may or may
  * not have landed. The upstream transport says never auto-retry these. */
