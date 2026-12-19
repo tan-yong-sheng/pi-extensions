@@ -30,7 +30,33 @@ commits merged since `<!-- reviewed-through: -->` in `LESSONS.md`, record
 the lessons and their `Seen N×` day counts, and promote any lesson seen on
 3 or more distinct days into `extensions/CODING_STANDARDS.md`.
 
-This loop is weekly. Re-arm it with the fixed-interval form
-`/loop 7d <this prompt>`. Do not run it self-paced: a self-paced wake-up
-can only wait up to 3600 seconds, so it would fire hourly instead of
+A pull request whose diff touches a UI surface - a component, a style, a
+template, or terminal output - always waits for a human, at every risk
+tier. Leave it open with the review evidence attached and say that it is
+waiting for the owner; do not merge it yourself. This is your own rule
+to follow, not a gate the tooling enforces: the merge guard does not
+check for a UI surface, so nothing stops you from merging one. Your
+refusal is what holds the PR.
+
+This loop is weekly. It is armed once with the fixed-interval form
+`/loop 7d <this prompt>` and then fires on its own; you do not re-arm
+it, and only `/loop stop` ends it. Do not run it self-paced. The old
+reason for that rule is stale: a self-paced re-arm goes through `schedule_wakeup`,
+whose delay is clamped to 60-2073600 seconds (24 days), so a week
+(604800 seconds) is within reach and the delay itself is not the
+obstacle. The reason is the cadence: in the fixed form the scheduler
+owns the interval, while in the self-paced form the model picks the
+delay on every iteration, so the weekly cadence becomes whatever the
+model asked for and a shorter delay fires the pass more often than
 weekly.
+
+Stop condition: if this pass found no open issue or pull request that
+needs work, no item from an earlier pass is still waiting, and there are
+no merged commits since `<!-- reviewed-through: -->` in `LESSONS.md` to
+capture, do no work and end the turn. Do not invent tasks to fill the
+pass. A merged commit with no lesson captured yet is still work: run
+the lesson capture before stopping, because a pass that skips it leaves
+the lesson queue behind the cursor. A fixed-interval loop keeps firing
+until the user ends it with `/loop stop`, so when passes keep finding
+nothing, say so in the reply and let the user decide whether to stop
+the loop.
