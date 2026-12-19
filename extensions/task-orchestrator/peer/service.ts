@@ -879,7 +879,7 @@ export function createPeerService(opts: {
 			}
 			return false;
 		}
-		if (kind === "held") return now - row.createdAt > LATCH_HOLD_TTL_MS;
+		if (kind === "held") return now - latchAnchor(row) > LATCH_HOLD_TTL_MS;
 		if (kind === "busy") {
 			return now - Math.max(row.createdAt, row.releaseAt ?? startedAt) > BUSY_HOLD_TTL_MS;
 		}
@@ -1145,6 +1145,10 @@ export function createPeerService(opts: {
 	}
 
 	function inbox(limit = 10): PeerInbox {
+		// Expiry is enforced wherever the queue is noticed, reads
+		// included: a row past its TTL must not stay visible (or count
+		// toward the cap) until the next flush.
+		pruneExpired(Date.now());
 		const rows = Math.max(1, Math.min(limit, MAX_SEEN_INBOX_ROWS));
 		// Refs are computed without the git metadata `list()` attaches: this
 		// read runs on every footer refresh and must stay cheap.
@@ -1220,7 +1224,12 @@ export function createPeerService(opts: {
 					// that never got a delivery attempt, and a later turn
 					// cannot restart that clock. Latch-held rows keep
 					// their own latch TTL.
-					if (effectiveHoldKind(row) !== "held" && row.releaseAt === undefined) {
+					// Stamp by the persisted hold, not the effective one:
+					// a latch on at the turn end must not stop a busy-held
+					// row from being stamped, or after resume() its TTL
+					// would anchor at the service start instead of this
+					// turn end.
+					if (holdKind(row) !== "held" && row.releaseAt === undefined) {
 						row.releaseAt = now;
 						// The stamp's room is reserved in the row's byte
 						// count, so the cached count stays correct and the
