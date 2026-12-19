@@ -1216,6 +1216,10 @@ export function createPeerService(opts: {
 			// later turn cannot restart that clock.
 			if (changed && phase === "busy" && next === "idle") {
 				const now = Date.now();
+				// Expire restored busy rows past their service-start deadline
+				// while the phase is still busy, before the turn-end stamp
+				// gives them a fresh anchor.
+				pruneExpired(now);
 				let stamped = false;
 				for (const row of pending) {
 					// Stamp every row that waited on this turn, busy-held

@@ -72,6 +72,9 @@ receiver as a steer mid-turn.**
    it on restore would lose the message for good. The same reasoning
    applies to the row-count caps: restored rows are exempt from
    truncation because their senders already hold a durable receipt.
+   An oversized file (larger than `MAX_FRAME_BYTES`) is rejected before
+   parsing and restores no rows; the cap applies to successfully parsed
+   rows only.
 5. A `"queue_full"` refusal is retryable, so the receiver does not keep
    the message in its dedup window. The admission policy exposes a
    `release` that removes the dedup record again; without it the sender's

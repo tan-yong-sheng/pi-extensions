@@ -55,7 +55,11 @@ function pendingBodyText(text: string): string {
 }
 
 function pendingSummaryText(summary: string): string {
-	return boundedText(safePeerText(summary), MAX_PENDING_SUMMARY_CHARS, "pending summary");
+	const bounded = boundedText(safePeerText(summary), MAX_PENDING_SUMMARY_CHARS, "pending summary");
+	// The summary is one line of the row, so the truncation marker must be
+	// inline: boundedText inserts two newlines before its marker, which
+	// would split the row across three physical lines.
+	return bounded.replace(/\n\n\[/g, " [");
 }
 
 /** How a sender's work relates to mine: a definite answer either way.
